@@ -1,5 +1,19 @@
 # News
 
+## 0.13.1
+
+Range-fetched decoding covers gene stores too. Results are unchanged.
+
+### Features
+
+- `store::chunk_index`: `CellChunkIndex` now also indexes v5 gene stores, and
+  `CellChunkIndex::decode_genes()` decodes fetched gene chunks into CSC, with
+  an optional cell subset, matching `read_genes_sparse()` on the file.
+- `CellChunkIndex::decode_gene_chunks()` decodes fetched gene chunks into one
+  `CscGeneChunk` each, matching `read_gene_parallel()` on the file.
+- `decode_cells()` on a gene store and `decode_genes()` on a cell store return
+  `ReaderModeMismatch`.
+
 ## 0.13.0
 
 SEACells reports its errors instead of panicking. Results are unchanged at the
