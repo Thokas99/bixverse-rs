@@ -3,6 +3,16 @@
 Versions here track the Python package, not the `bixverse-rs` crate. A wheel
 reports the crate it vendored as `bixverse.__core_version__`.
 
+## 0.5.1
+
+Builds against the `bixverse-rs` workspace at 0.14.0.
+
+**Fixes**
+
+- `bv.qc.run_cell_qc` with `groups` is much faster. Results are unchanged.
+- `bv.qc.run_cell_qc` no longer fails on a float32 metric with more than one
+  group.
+
 ## 0.5.0
 
 Builds against the `bixverse-rs` workspace at 0.14.0 (ann-search-rs 0.14.0,
