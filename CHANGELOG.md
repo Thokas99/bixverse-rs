@@ -23,6 +23,9 @@ and the sc_analysis::milo module layout.
 - `sc_analysis::milo` exports neighbourhood construction, DA summaries,
   grouping and per-neighbourhood and group DE. `sc_analysis::milo_r` remains
   available for existing callers.
+- `store::convert::upgrade_store_to_v5_with_target` upgrades a v3 or v4 store
+  whose header lacks the target size (written before the field existed), so
+  its verbatim norms drop instead of widening to f32. Reads are unchanged.
 
 ## 0.14.0
 
