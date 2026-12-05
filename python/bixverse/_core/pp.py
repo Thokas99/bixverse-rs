@@ -218,17 +218,18 @@ def _factor_codes(values: pl.Series, name: str) -> tuple[np.ndarray, list[str]]:
     if values.null_count():
         raise ValueError(f"Column '{name}' holds missing values.")
     if isinstance(values.dtype, pl.Enum):
-        present = set(values.cast(pl.String).to_list())
-        levels = [c for c in values.dtype.categories.to_list() if c in present]
-        lookup = {v: i for i, v in enumerate(levels)}
-        codes = [lookup[v] for v in values.cast(pl.String).to_list()]
-    else:
-        raw = values.to_list()
-        uniq = sorted(set(raw))
-        lookup = {v: i for i, v in enumerate(uniq)}
-        codes = [lookup[v] for v in raw]
-        levels = [f"{v:.15g}" if isinstance(v, float) else str(v) for v in uniq]
-    return np.asarray(codes, dtype=np.uint32), levels
+        physical = values.to_physical().to_numpy()
+        used = np.unique(physical)
+        remap = np.zeros(len(values.dtype.categories), dtype=np.uint32)
+        remap[used] = np.arange(len(used), dtype=np.uint32)
+        categories = values.dtype.categories.to_list()
+        return remap[physical], [categories[i] for i in used]
+    if isinstance(values.dtype, pl.Categorical):
+        values = values.cast(pl.String)
+    codes = (values.rank("dense") - 1).cast(pl.UInt32).to_numpy()
+    uniq = values.unique().sort().to_list()
+    levels = [f"{v:.15g}" if isinstance(v, float) else str(v) for v in uniq]
+    return codes, levels
 
 
 @beartype

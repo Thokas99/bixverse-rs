@@ -26,6 +26,7 @@ from beartype import beartype
 
 from bixverse import _bixverse
 from bixverse._core.de import MiloR, get_index_cells
+from bixverse._core.factor import format_labels, label_codes
 from bixverse._core.metacells import MetaCells
 from bixverse._core.multimodal import (
     Modality,
@@ -123,15 +124,13 @@ def _with_obs(
 
 
 @beartype
-def _r_labels(values: pl.Series) -> list[str | None]:
+def _r_labels(values: pl.Series) -> pl.Series:
     """Labels as strings: `TRUE` / `FALSE`, floats to 15 significant digits."""
-    dtype = values.dtype
-    raw = values.to_list()
-    if dtype == pl.Boolean:
-        return [None if v is None else ("TRUE" if v else "FALSE") for v in raw]
-    if dtype.is_float():
-        return [None if v is None else f"{v:.15g}" for v in raw]
-    return [None if v is None else str(v) for v in raw]
+    if values.dtype == pl.Boolean:
+        return format_labels(values, lambda v: "TRUE" if v else "FALSE")
+    if values.dtype.is_float():
+        return format_labels(values, lambda v: f"{v:.15g}")
+    return format_labels(values, str)
 
 
 @beartype
@@ -145,13 +144,10 @@ def _as_factor(values: pl.Series) -> tuple[np.ndarray, list[str]]:
     if isinstance(values.dtype, pl.Enum):
         levels = [str(c) for c in values.dtype.categories.to_list()]
     elif values.dtype.is_numeric() or values.dtype == pl.Boolean:
-        uniq = _r_labels(values.drop_nulls().unique().sort())
-        levels = [v for v in uniq if v is not None]
+        levels = _r_labels(values.drop_nulls().unique().sort()).to_list()
     else:
-        levels = sorted({v for v in labels if v is not None})
-    lookup = {v: i for i, v in enumerate(levels)}
-    codes = np.asarray([-1 if v is None else lookup[v] for v in labels], dtype=np.int64)
-    return codes, levels
+        levels = labels.drop_nulls().unique().sort().to_list()
+    return label_codes(labels, levels), levels
 
 
 @beartype
@@ -727,9 +723,10 @@ def _edge_frame(
 ) -> pl.DataFrame:
     """The edge table, both ends looked up by node: `node_ids[k]` sits at
     `xy[k]` and is called `labels[k]`."""
-    pos = {v: k for k, v in enumerate(node_ids.tolist())}
-    a = np.asarray([pos[v] for v in i.tolist()], dtype=np.int64)
-    b = np.asarray([pos[v] for v in j.tolist()], dtype=np.int64)
+    # every end is a node: `_upper_edges` keeps only those
+    order = np.argsort(node_ids, kind="stable")
+    a = order[np.searchsorted(node_ids, i, sorter=order)].astype(np.int64)
+    b = order[np.searchsorted(node_ids, j, sorter=order)].astype(np.int64)
     return pl.DataFrame(
         {
             "from": labels.gather(a),
@@ -801,8 +798,7 @@ def extract_paga_plot_data(
     embd = extract_embedding_data(sc, embedding, obs_cols=obs_cols, modality=modality)
 
     lookup = {v: k for k, v in enumerate(levels)}
-    labels = _r_labels(embd[paga_col])
-    grp = np.asarray([lookup.get(v, -1) if v is not None else -1 for v in labels])
+    grp = label_codes(_r_labels(embd[paga_col]), levels)
     n_bad = int((grp < 0).sum())
     if n_bad:
         raise ValueError(

@@ -41,6 +41,7 @@ except ImportError as e:
     ) from e
 
 from bixverse._core.de import MiloR
+from bixverse._core.factor import split_by_label
 from bixverse._core.multimodal import Modality
 from bixverse._core.plot_data import (
     ExprModality,
@@ -235,11 +236,11 @@ def _is_discrete(s: pl.Series) -> bool:
 def _factor(s: pl.Series) -> tuple[np.ndarray, list[str]]:
     """Codes and the levels that occur, in level order."""
     codes, levels = _as_factor(s)
-    used = sorted(set(codes[codes >= 0].tolist()))
-    remap = {c: i for i, c in enumerate(used)}
-    return np.asarray([remap.get(c, -1) for c in codes.tolist()]), [
-        levels[c] for c in used
-    ]
+    used = np.unique(codes[codes >= 0])
+    remap = np.full(len(levels) + 1, -1, dtype=np.int64)
+    remap[used] = np.arange(len(used))
+    # code -1 reads the trailing -1
+    return remap[codes], [levels[c] for c in used]
 
 
 @beartype
@@ -1525,10 +1526,8 @@ def violin_plot(
     outlier_column = None
     if show_outlier:
         flags = np.zeros(df.height, dtype=bool)
-        groups = df[grouping_column].to_numpy()
         values = df[variable].cast(pl.Float64).to_numpy()
-        for g in dict.fromkeys(groups.tolist()):
-            idx = groups == g
+        for idx in split_by_label(df[grouping_column])[1]:
             flags[idx] = per_cell_qc_outlier(
                 values[idx], threshold=threshold, direction=direction
             ).outlier

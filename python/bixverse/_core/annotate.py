@@ -40,6 +40,7 @@ import polars as pl
 from beartype import beartype
 
 from bixverse import _bixverse
+from bixverse._core.factor import codes_to_labels
 from bixverse._core.integrate import (
     HARMONY_CELLS_PER_CLUSTER,
     HARMONY_MAX_CLUSTERS,
@@ -259,9 +260,7 @@ class SymphonyReference:
 @beartype
 def _sc_type_labels(idx: np.ndarray, cell_types: Sequence[str]) -> pl.Series:
     """0-based codes to names, `-1` to null."""
-    return pl.Series(
-        [cell_types[i] if i >= 0 else None for i in idx.tolist()], dtype=pl.String
-    )
+    return codes_to_labels(idx, cell_types)
 
 
 @beartype
@@ -955,9 +954,7 @@ def transfer_labels_symphony(
     )
     out = pl.DataFrame(
         {
-            f"predicted_{label_column}": pl.Series(
-                [levels[i] for i in pred.tolist()], dtype=pl.String
-            ),
+            f"predicted_{label_column}": codes_to_labels(pred, levels),
             f"confidence_{label_column}": conf,
         }
     )
@@ -1167,9 +1164,7 @@ def transfer_labels_seurat(
     top = scores.argmax(axis=1)
     out = pl.DataFrame(
         {
-            f"predicted_{label_column}": pl.Series(
-                [levels[i] for i in top.tolist()], dtype=pl.String
-            ),
+            f"predicted_{label_column}": codes_to_labels(top, levels),
             f"confidence_{label_column}": scores.max(axis=1).astype(np.float64),
         }
     )

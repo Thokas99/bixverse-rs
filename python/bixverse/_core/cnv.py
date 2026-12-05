@@ -25,6 +25,7 @@ import polars as pl
 from beartype import beartype
 
 from bixverse import _bixverse
+from bixverse._core.factor import label_codes
 from bixverse._core.repr import compact_repr
 from bixverse._core.single_cells import SingleCells, check_rna_counts
 from bixverse._validate import Verbose
@@ -236,18 +237,17 @@ def _reference(
             maintain_order="left",
         )[reference_key]
         .cast(pl.String)
-        .to_numpy()
     )
     groups = list(dict.fromkeys(reference_groups))
-    empty = [g for g in groups if not (labels == g).any()]
+    codes = label_codes(labels, groups)
+    present = set(np.unique(codes[codes >= 0]).tolist())
+    empty = [g for i, g in enumerate(groups) if i not in present]
     if empty:
         raise ValueError(f"No kept cell has {reference_key} in {empty}")
-    rows = np.flatnonzero(np.isin(labels, groups)).astype(np.uint32)
+    rows = np.flatnonzero(codes >= 0).astype(np.uint32)
     if pool:
         return rows, None, ("reference",)
-    lookup = {g: i for i, g in enumerate(groups)}
-    group = np.array([lookup[labels[r]] for r in rows], dtype=np.uint32)
-    return rows, group, tuple(groups)
+    return rows, codes[rows].astype(np.uint32), tuple(groups)
 
 
 @beartype

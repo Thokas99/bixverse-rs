@@ -27,6 +27,7 @@ import polars as pl
 from beartype import beartype
 
 from bixverse import _bixverse
+from bixverse._core.factor import label_codes, split_by_label
 from bixverse._core.metacells import MetaCells, csr_args
 from bixverse._core.repr import compact_repr
 from bixverse._core.single_cells import SingleCells
@@ -180,7 +181,7 @@ def _r_scale(x: np.ndarray) -> np.ndarray:
 
 
 @beartype
-def _labels(obs: pl.DataFrame, col: str) -> list[str | None]:
+def _labels(obs: pl.DataFrame, col: str) -> pl.Series:
     """A label column as text, nulls kept.
 
     Raises:
@@ -188,7 +189,7 @@ def _labels(obs: pl.DataFrame, col: str) -> list[str | None]:
     """
     if col not in obs.columns:
         raise KeyError(f"column '{col}' not found in obs")
-    return obs[col].cast(pl.String).to_list()
+    return obs[col].cast(pl.String)
 
 
 @beartype
@@ -265,14 +266,15 @@ def _prep_dialogue_inputs(
     labels = _labels(obs, cell_type_col)
     samples = _labels(obs, sample_col)
     ids = _labels(obs, cell_id_col)
-    missing_types = [ct for ct in cell_types if ct not in set(labels)]
+    by_type = dict(zip(*split_by_label(labels), strict=True))
+    missing_types = [ct for ct in cell_types if ct not in by_type]
     if missing_types:
         raise ValueError(
             f"`features` names cell types absent from `{cell_type_col}`: "
             f"{', '.join(missing_types)}."
         )
-    rows = {ct: [i for i, lab in enumerate(labels) if lab == ct] for ct in cell_types}
-    if any(samples[i] is None for r in rows.values() for i in r):
+    rows = {ct: by_type[ct] for ct in cell_types}
+    if any(samples.gather(r).null_count() for r in rows.values()):
         raise ValueError(f"`{sample_col}` holds missing values.")
 
     if quality_col is None:
@@ -283,14 +285,16 @@ def _prep_dialogue_inputs(
             raise ValueError(f"`{quality_col}` holds missing values.")
         quality = q.to_numpy()
 
-    cell_ids = [[str(ids[i]) for i in rows[ct]] for ct in cell_types]
+    cell_ids = [ids.gather(rows[ct]).to_list() for ct in cell_types]
     indices = [np.asarray(sc.cell_indices(cids), dtype=np.uint32) for cids in cell_ids]
     checked = [
         _check_features(features[ct], cids, ct, cell_id_col)
         for ct, cids in zip(cell_types, cell_ids, strict=True)
     ]
 
-    shared = set.intersection(*({samples[i] for i in rows[ct]} for ct in cell_types))
+    shared = set.intersection(
+        *(set(samples.gather(rows[ct]).unique().to_list()) for ct in cell_types)
+    )
     if len(shared) < DIALOGUE_MIN_SHARED_SAMPLES:
         raise ValueError(
             f"Only {len(shared)} sample(s) are present in every cell type, DIALOGUE "
@@ -298,14 +302,14 @@ def _prep_dialogue_inputs(
             "whether the rarer cell types were captured in every sample."
         )
 
-    sample_levels = sorted({s for s in samples if s is not None})
-    code = {s: i for i, s in enumerate(sample_levels)}
+    sample_levels = samples.drop_nulls().unique().sort().to_list()
+    code = label_codes(samples, sample_levels)
     n_slots = int(np.max(np.concatenate(indices))) + 1
     sample_ids = np.zeros(n_slots, dtype=np.uint32)
     cell_quality = np.zeros(n_slots, dtype=np.float64)
     for ct, idx in zip(cell_types, indices, strict=True):
         r = rows[ct]
-        sample_ids[idx] = [code[str(samples[i])] for i in r]
+        sample_ids[idx] = code[r]
         cell_quality[idx] = quality[r]
 
     return _Prepped(

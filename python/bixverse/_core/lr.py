@@ -662,14 +662,12 @@ def compute_expression_info(
         cols.append(condition_colname)
     obs = sc.obs(cols=list(dict.fromkeys(cols)), filtered=True)
     if condition_colname is not None:
-        cond = pl.Series(_as_character(obs[condition_colname]), dtype=pl.String)
+        cond = _as_character(obs[condition_colname])
         obs = obs.filter(cond == condition_oi)
     if obs.height == 0:
         raise ValueError("No cells remain after filtering by `to_keep` and condition.")
 
-    obs = obs.with_columns(
-        pl.Series("_lab", _as_character(obs[celltype_colname]), dtype=pl.String)
-    )
+    obs = obs.with_columns(_as_character(obs[celltype_colname]).alias("_lab"))
     levels = sorted(obs["_lab"].drop_nulls().unique().to_list())
     clusters = [
         obs.filter(pl.col("_lab") == cl)["cell_idx"].to_numpy().astype(np.uint32)
@@ -1224,9 +1222,7 @@ def cellphonedb(
         return np.asarray([pos[g] for g in genes], dtype=np.uint32)
 
     obs = sc.obs(cols=["cell_idx", celltype_colname], filtered=True)
-    obs = obs.with_columns(
-        pl.Series("_lab", _as_character(obs[celltype_colname]), dtype=pl.String)
-    )
+    obs = obs.with_columns(_as_character(obs[celltype_colname]).alias("_lab"))
     obs = obs.filter(pl.col("_lab").is_not_null())
     levels = sorted(obs["_lab"].unique().to_list())
     clusters = [

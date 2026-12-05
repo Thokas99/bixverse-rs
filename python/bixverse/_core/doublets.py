@@ -33,6 +33,7 @@ from beartype import beartype
 
 from bixverse import _bixverse
 from bixverse._core import db
+from bixverse._core.factor import format_labels, label_codes, split_by_label
 from bixverse._core.ingest import _prepare
 from bixverse._core.qc import _auto_streaming
 from bixverse._core.repr import compact_repr
@@ -103,9 +104,9 @@ def _call_summary(
     }
     if group_by is not None and cell_groups is not None:
         out["group_by"] = group_by
+        levels, members = split_by_label(pl.Series(cell_groups))
         out["doublets_per_group"] = {
-            g: int(calls[cell_groups == g].sum())
-            for g in dict.fromkeys(cell_groups.tolist())
+            g: int(calls[m].sum()) for g, m in zip(levels, members, strict=True)
         }
     return out
 
@@ -257,11 +258,11 @@ class ScDblFinderRes:
 
 
 @beartype
-def _as_character(values: pl.Series) -> list[str | None]:
+def _as_character(values: pl.Series) -> pl.Series:
     """Values as strings: floats at 15 significant digits, nulls kept."""
     if values.dtype.is_float():
-        return [None if v is None else f"{v:.15g}" for v in values.to_list()]
-    return [None if v is None else str(v) for v in values.cast(pl.String).to_list()]
+        return format_labels(values, lambda v: f"{v:.15g}")
+    return values.cast(pl.String)
 
 
 @beartype
@@ -299,16 +300,15 @@ def _split_by_group(
             stacklevel=3,
         )
     labels = _as_character(obs[group_by])
-    n_missing = sum(v is None for v in labels)
+    n_missing = labels.null_count()
     if n_missing:
         raise ValueError(
             f"Column '{group_by}' contains {n_missing} NA value(s); cannot group on it."
         )
     idx = obs["cell_idx"].to_numpy()
-    lab = np.asarray(labels)
+    levels, members = split_by_label(labels, sort=True)
     return {
-        g: idx[lab == g].astype(np.uint32)
-        for g in sorted({v for v in labels if v is not None})
+        str(g): idx[m].astype(np.uint32) for g, m in zip(levels, members, strict=True)
     }
 
 
@@ -393,9 +393,7 @@ def _run_grouped(
             bar.set_postfix_str(g)
             results[g] = run(group_cells, inner)
     all_cells = np.concatenate(list(groups.values()))
-    labels = np.concatenate(
-        [np.full(len(c), g, dtype=object) for g, c in groups.items()]
-    )
+    labels = np.repeat(np.asarray(list(groups)), [len(c) for c in groups.values()])
     return results, groups, np.argsort(all_cells, kind="stable"), labels
 
 
@@ -595,7 +593,7 @@ def call_doublets_manual(
         name = None
     else:
         assert res.cell_groups is not None and isinstance(res.doublet_scores_sim, dict)
-        groups = list(dict.fromkeys(res.cell_groups.tolist()))
+        groups = pl.Series(res.cell_groups).unique(maintain_order=True).to_list()
         name = groups[0] if for_sample is None else for_sample
         if name not in groups:
             raise ValueError(
@@ -834,7 +832,7 @@ def scdblfinder(
     )
     clusters = np.concatenate(
         [
-            np.asarray([f"{g}_{c}" for c in r["cluster_labels"].tolist()])
+            np.char.add(f"{g}_", np.asarray(r["cluster_labels"]).astype(str))
             for g, r in results.items()
         ]
     )
@@ -1038,16 +1036,11 @@ def _celltype_codes(values: pl.Series) -> tuple[np.ndarray, list[str]]:
     sorted distinct values.
     """
     if isinstance(values.dtype, pl.Enum):
-        levels = values.dtype.categories.to_list()
-        strings = values.cast(pl.String).to_list()
-    else:
-        strings = _as_character(values)
-        levels = sorted({v for v in strings if v is not None})
-    lookup = {v: i for i, v in enumerate(levels)}
-    codes = np.asarray(
-        [-1 if v is None else lookup[v] for v in strings], dtype=np.int64
-    )
-    return codes, levels
+        codes = values.to_physical().cast(pl.Int64).fill_null(-1).to_numpy()
+        return codes, values.dtype.categories.to_list()
+    strings = _as_character(values)
+    levels = strings.drop_nulls().unique().sort().to_list()
+    return label_codes(strings, levels), levels
 
 
 @beartype
@@ -1154,16 +1147,18 @@ def cellsweep(
     if not real.any():
         raise ValueError("No barcode is both annotated and passing QC.")
 
-    sample_id = np.asarray(_as_character(obs[sample_column]), dtype=object)
     samples = []
-    for sid in sorted({s for s in sample_id[real] if s is not None}):
-        in_sample = sample_id == sid
-        real_idx = np.flatnonzero(in_sample & real)
+    for sid, rows in zip(
+        *split_by_label(_as_character(obs[sample_column]), sort=True), strict=True
+    ):
+        real_idx = rows[real[rows]]
+        if sid is None or real_idx.size == 0:
+            continue
         samples.append(
             {
                 "sample_id": sid,
                 "real_cells": real_idx.tolist(),
-                "empty_cells": np.flatnonzero(in_sample & is_empty).tolist(),
+                "empty_cells": rows[is_empty[rows]].tolist(),
                 "celltype_idx": codes[real_idx].tolist(),
                 "n_celltypes": len(levels),
             }
