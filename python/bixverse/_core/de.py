@@ -666,7 +666,7 @@ def find_specific_markers(
     check_range("min_prop", min_prop, 0, 1, False, False)
     _require_columns(sc, [column_of_interest])
     obs = sc.obs(cols=["cell_idx", column_of_interest], filtered=True)
-    labels = pl.Series(_as_character(obs[column_of_interest]), dtype=pl.String)
+    labels = _as_character(obs[column_of_interest])
     n_missing = labels.null_count()
     if n_missing:
         warnings.warn(
@@ -1138,7 +1138,7 @@ def _nebula(
 
     mm, names = _model_matrix(obs, design)
     subject_codes, subjects = _factor_codes(
-        pl.Series(_as_character(obs[subject_col]), dtype=pl.String), subject_col
+        _as_character(obs[subject_col]), subject_col
     )
     if len(subjects) < 2:
         warnings.warn(
@@ -1397,7 +1397,7 @@ def test_nhoods(
     """
     check_range("min_mean", min_mean, 0, None, False, True)
     mm, names = _model_matrix(design_df, design)
-    rows = _as_character(design_df[sample_col])
+    rows = _as_character(design_df[sample_col]).to_list()
     if len(rows) != len(x.samples):
         raise ValueError(
             f"Design matrix ({len(rows)}) and sample counts ({len(x.samples)}) "

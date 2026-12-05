@@ -30,6 +30,7 @@ from beartype import beartype
 
 from bixverse import _bixverse
 from bixverse._core import db
+from bixverse._core.factor import format_labels, split_by_label
 from bixverse._core.repr import compact_repr
 from bixverse._core.single_cells import SingleCells, check_rna_counts
 from bixverse._validate import Verbose
@@ -124,17 +125,11 @@ def _factorise_groups(
     if groups is None:
         return pl.repeat("all", n, eager=True), ["all"], [np.arange(n)]
     s = groups if isinstance(groups, pl.Series) else pl.Series(np.asarray(groups))
-    s = s.cast(pl.String)
     if s.len() != n or s.null_count() > 0:
         raise ValueError(f"groups must hold {n} non-missing labels")
-    split = (
-        s.to_frame("group")
-        .with_row_index("idx")
-        .group_by("group", maintain_order=True)
-        .agg("idx")
-    )
-    members = [idx.to_numpy() for idx in split["idx"]]
-    return s, split["group"].to_list(), members
+    s = s if s.dtype == pl.String else format_labels(s, str)
+    levels, members = split_by_label(s)
+    return s, [str(g) for g in levels], members
 
 
 #######

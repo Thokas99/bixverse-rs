@@ -29,6 +29,7 @@ import polars as pl
 from beartype import beartype
 
 from bixverse import _bixverse
+from bixverse._core.factor import label_codes
 from bixverse._core.metacells import MetaCells
 from bixverse._core.multimodal import (
     Modality,
@@ -610,16 +611,14 @@ def run_gene_trends(
 
     # the Palantir result is keyed by cell id, so align by id, not by order
     obs_cells = _cell_names(sc)
-    pos = {c: i for i, c in enumerate(palantir_res.pseudotime["cell_id"].to_list())}
-    missing = [c for c in obs_cells.tolist() if c not in pos]
-    if missing:
+    idx = label_codes(pl.Series(obs_cells), palantir_res.pseudotime["cell_id"])
+    missing = obs_cells[idx < 0]
+    if missing.size:
         raise ValueError(
             f"{len(missing)} of the object's cells are missing from the Palantir "
             f"result, e.g. '{missing[0]}'. The two disagree on their cell set; "
             "re-run run_palantir() on this object."
         )
-    idx = np.asarray([pos[c] for c in obs_cells.tolist()], dtype=np.int64)
-
     expr, genes = _trend_expression(sc, features, use_magic, obs_cells)
     branches = palantir_res.branches
     probs = np.ascontiguousarray(
