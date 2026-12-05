@@ -7,9 +7,16 @@ reports the crate it vendored as `bixverse.__core_version__`.
 
 Builds against the `bixverse-rs` workspace at 0.14.0.
 
+**Performance**
+
+- Grouping and label handling no longer loop over cells in Python, so large
+  objects are faster in `bv.qc.run_cell_qc` with `groups`, grouped Scrublet
+  and scDblFinder, CellSweep, copy number references, DIALOGUE, Palantir gene
+  trends, label transfer, Harmony and DE factor coding, and the QC, embedding
+  and graph plots. Results are unchanged.
+
 **Fixes**
 
-- `bv.qc.run_cell_qc` with `groups` is much faster. Results are unchanged.
 - `bv.qc.run_cell_qc` no longer fails on a float32 metric with more than one
   group.
 
