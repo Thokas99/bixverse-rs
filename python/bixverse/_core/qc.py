@@ -108,9 +108,33 @@ def _check_bounds_direction(bounds: Bounds, direction: Direction, name: str) -> 
 
 
 @beartype
-def _first_seen(groups: np.ndarray) -> list[str]:
-    """Distinct group labels in order of first appearance."""
-    return list(dict.fromkeys(groups.tolist()))
+def _factorise_groups(
+    groups: Sequence[object] | np.ndarray | pl.Series | None, n: int
+) -> tuple[pl.Series, list[str], list[np.ndarray]]:
+    """Group labels as strings, their levels and the cell indices per level.
+
+    Levels are in order of first appearance.
+
+    Returns:
+        The labels, the levels and one index array per level.
+
+    Raises:
+        ValueError: On a length mismatch or a missing label.
+    """
+    if groups is None:
+        return pl.repeat("all", n, eager=True), ["all"], [np.arange(n)]
+    s = groups if isinstance(groups, pl.Series) else pl.Series(np.asarray(groups))
+    s = s.cast(pl.String)
+    if s.len() != n or s.null_count() > 0:
+        raise ValueError(f"groups must hold {n} non-missing labels")
+    split = (
+        s.to_frame("group")
+        .with_row_index("idx")
+        .group_by("group", maintain_order=True)
+        .agg("idx")
+    )
+    members = [idx.to_numpy() for idx in split["idx"]]
+    return s, split["group"].to_list(), members
 
 
 #######
@@ -186,22 +210,27 @@ def per_cell_qc_outlier(
 
 @beartype
 def _per_group_qc_outlier(
-    metrics: dict[str, np.ndarray],
-    groups: np.ndarray,
+    group_medians: dict[str, np.ndarray],
+    levels: list[str],
     directions: dict[str, Direction],
     threshold: float,
     r_standard: bool,
 ) -> pl.DataFrame:
     """MAD calls on per-group medians, flagging whole groups.
 
+    Args:
+        group_medians: Metric name to its median per level.
+        levels: The group levels.
+        directions: Metric name to direction.
+        threshold: MADs for the outlier calls.
+        r_standard: Scale the MAD by `1 / qnorm(0.75)`.
+
     Returns:
         One row per metric and group: `metric`, `group`, `group_median`,
         `lower_threshold`, `upper_threshold`, `is_outlier`.
     """
-    levels = _first_seen(groups)
     frames = []
-    for name, x in metrics.items():
-        medians = np.array([np.median(x[groups == g]) for g in levels])
+    for name, medians in group_medians.items():
         res = per_cell_qc_outlier(
             medians,
             threshold=threshold,
@@ -359,16 +388,7 @@ def run_cell_qc(
         raise ValueError("cells_to_keep must be 0-based and non-negative")
     cell_idx = cell_idx.astype(np.uint32)
 
-    grp = (
-        np.full(n, "all", dtype=object)
-        if groups is None
-        else np.asarray(
-            groups.to_list() if isinstance(groups, pl.Series) else groups, dtype=object
-        )
-    )
-    if grp.shape != (n,) or any(g is None for g in grp):
-        raise ValueError(f"groups must hold {n} non-missing labels")
-    grp = np.array([str(g) for g in grp], dtype=object)
+    grp, levels, members = _factorise_groups(groups, n)
 
     if directions is None:
         dirs: dict[str, Direction] = dict.fromkeys(names, "twosided")
@@ -395,24 +415,26 @@ def run_cell_qc(
     thresholds = None
     per_group_stats = None
     if mad:
-        levels = _first_seen(grp)
         outlier_mat = {}
+        group_medians = {}
         rows = []
         for m in names:
             flags = np.zeros(n, dtype=bool)
-            for g in levels:
-                in_g = grp == g
+            medians = np.empty(len(levels))
+            for i, (g, idx) in enumerate(zip(levels, members, strict=True)):
                 res = per_cell_qc_outlier(
-                    vals[m][in_g],
+                    vals[m][idx],
                     threshold=threshold,
                     direction=dirs[m],
                     r_standard=r_standard,
                 )
-                flags[in_g] = res.outlier
+                flags[idx] = res.outlier
+                medians[i] = res.median
                 rows.append(
                     (m, g, res.median, res.upper_threshold, res.lower_threshold)
                 )
             outlier_mat[m] = flags
+            group_medians[m] = medians
         thresholds = pl.DataFrame(
             rows,
             schema={
@@ -426,7 +448,7 @@ def run_cell_qc(
         )
         if len(levels) > 1:
             per_group_stats = _per_group_qc_outlier(
-                vals, grp, dirs, threshold, r_standard
+                group_medians, levels, dirs, threshold, r_standard
             )
     else:
         outlier_mat = dict(no_flags)
@@ -442,7 +464,7 @@ def run_cell_qc(
     return CellQc(
         cell_idx=cell_idx,
         metrics=vals,
-        groups=grp,
+        groups=grp.to_numpy(),
         thresholds=thresholds,
         outlier_mat=outlier_mat,
         hard_mat=hard_mat,
@@ -607,7 +629,7 @@ def get_data(qc: CellQc) -> pl.DataFrame:
     """
     cols: dict[str, object] = dict(qc.metrics)
     cols["cell_idx"] = qc.cell_idx
-    cols["grp"] = pl.Series(qc.groups.tolist(), dtype=pl.String)
+    cols["grp"] = pl.Series(qc.groups, dtype=pl.String)
     cols["global_outlier"] = qc.combined
     for m in qc.metrics:
         cols[f"{m}_is_outlier"] = qc.final(m)
