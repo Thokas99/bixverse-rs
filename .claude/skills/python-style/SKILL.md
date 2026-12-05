@@ -51,6 +51,17 @@ If you see one of these, push back:
 - Long expression chains are fine and preferred over intermediate variables. Each `.method()` on its own line.
 - No polars in the numeric path: per-cell or per-gene numbers come back from Rust as arrays and are put into a frame at the end.
 
+## Performance traps
+Cell counts reach millions, so Python work should scale with the number of distinct labels, not with the number of cells. Each of the following was found in this package and cost 5 to 10 times the time it needed:
+
+- **One mask per group.** `for g in levels: x[groups == g]` is fine in R, where the comparison runs in C. In Python it is one full pass per group, and on an `object` array each comparison runs in the interpreter. Split once instead: `split_by_label` in `_core/factor.py` returns the levels and one index array per level.
+- **Per-cell comprehensions.** `[lookup[v] for v in labels]`, `[levels[i] for i in codes]`, `[str(v) for v in col]`, `sum(v is None for v in col)`. Use `label_codes`, `codes_to_labels` and `format_labels` from `_core/factor.py`, or polars directly (`rank("dense")`, `replace_strict`, `gather`, `null_count`). Format a label once per distinct value, never once per cell.
+- **`object` arrays.** `np.asarray(labels, dtype=object)` loses numpy's vectorisation. Keep labels as a polars String Series, or as integer codes plus a list of levels.
+- **Doing the same work twice.** Reuse what a loop already computed, such as per-group medians, instead of recomputing it in a second helper.
+- **`dict.fromkeys(arr.tolist())` for levels.** Use `series.unique(maintain_order=True)`.
+
+Loops over genes in a gene set, over groups or over parameter values are fine. Before and after a change on a hot path, time it at 1M cells and check old and new outputs are identical.
+
 ## Beartype
 - Decorator goes immediately above the function, below any other decorator that depends on the wrapped signature.
 - Beartype catches the wrong type. `_validate.py` and the bundles' `__post_init__` catch the wrong shape, dtype, range or string choice before the call reaches Rust.
@@ -126,6 +137,7 @@ Every public function gets one. Internal helpers get a one-line summary minimum.
 ## Things to refuse to write
 - `import pandas`
 - Numerics in Python outside `bixverse.nn` (they go to the Rust workspace)
+- A Python loop or comprehension over cells, or one mask per group over all cells (see Performance traps)
 - A second check of something `_validate.py`, a bundle or Rust already checks
 - `from typing import Optional, Union, List, Dict` (use built-ins and `|`)
 - `pip install ...` in instructions (use `uv add` or `uv pip install`)
