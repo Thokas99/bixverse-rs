@@ -13,6 +13,8 @@
 //! `min_mean` you want, since `filterByExpr` is a gene-expression heuristic and
 //! means nothing for a neighbourhood.
 
+#![doc = include_str!("milo_r/workflow.md")]
+
 use ann_search_rs::cpu::{
     annoy::AnnoyIndex, exhaustive::ExhaustiveIndex, hnsw::HnswIndex, nndescent::NNDescent,
 };
@@ -25,6 +27,14 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::prelude::*;
 use bixverse_core::core::math::vector_helpers::median;
+
+mod grouping;
+pub use grouping::{
+    MiloNhoodGraph, MiloNhoodGroup, MiloNhoodGroups, build_nhood_graph, group_nhoods,
+};
+
+mod group_dge;
+pub use group_dge::{MiloGroupDgeRes, nhood_group_dge, nhood_group_markers};
 
 /////////////
 // Helpers //
@@ -1139,3 +1149,6 @@ mod tests {
         assert!(spatial_fdr(&[0.1, 0.2], &[1.0]).is_err());
     }
 }
+
+#[cfg(test)]
+mod tests_grouped;
