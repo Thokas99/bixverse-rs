@@ -102,3 +102,77 @@ References: [Milo (Dann et al., 2022)](https://doi.org/10.1038/s41587-021-01033-
 [miloR](https://github.com/MarioniLab/miloR),
 [pertpy Milo](https://pertpy.scverse.org/en/stable/api/tools/pertpy.tools.Milo.html),
 and [edgeR QL (Chen, Lun and Smyth, 2016)](https://doi.org/10.12688/f1000research.8987.2).
+
+## Differential expression within individual neighbourhoods
+
+MiloDE tests condition-associated expression within each selected
+neighbourhood. Run it on existing Milo membership or construct membership
+with a caller-supplied kNN graph and anchors. DA asks about the abundance
+of that local cell state. Group markers and within-group DE use unions of
+neighbourhoods.
+
+```no_run
+use bixverse_sc::prelude::{ScErrors, SingleCellReading};
+use bixverse_sc::sc_analysis::milo_r::{MiloDeNhood, MiloDeParams, MiloRNhoods, de_nhoods};
+use edge_rs::glm::test::Tested;
+
+fn local_expression<S: SingleCellReading>(
+    cells: &S,
+    genes: &[usize],
+    nhoods: &MiloRNhoods,
+    sample_ids: &[usize],
+    design: &[f64],
+) -> Result<Vec<MiloDeNhood>, ScErrors> {
+    // One design row per sample ID. Here the columns are intercept and condition.
+    de_nhoods(
+        cells, genes, nhoods, None, sample_ids, design, 2,
+        &Tested::Coef(vec![1]), &MiloDeParams::default(),
+    )
+}
+```
+
+Pass a cell-major raw-count view, such as `InMemoryCounts::cells()`. Each
+sample ID indexes a row of the design. Aggregate technical replicates under
+the same ID and include donor blocking terms for paired observations. By
+default a sample needs at least three cells in a neighbourhood. The fit
+uses TMM and robust legacy edgeR QL. The `filterByExpr` defaults are
+`min.count = 3` and `min.total.count = 4`, with each retained sample as
+its own filter group as in R MiloDE. The supplied genes define the
+library used for normalisation. Each result reports retained sample and
+cell counts, a test status, and gene rows for tests that ran.
+
+Both adjustments start from raw p-values. The first is BH across genes
+within a neighbourhood. The second weights each neighbourhood by inverse
+overlap summed across the neighbourhoods that tested the same gene,
+including the neighbourhood itself. The overlap uses the full membership
+of each neighbourhood. This follows the MarioniLab overlap rule.
+Pertpy's `de_nhoods` uses k-th-neighbour distances for spatial adjustment.
+
+For custom membership, choose a CPU backend with `KnnParams` and
+`generate_knn_with_dist`, or supply adjacency generated on another backend.
+`build_milo_nhoods` uses the undirected union of kNN edges.
+`NhoodOrder::First` includes the anchor and its immediate neighbours.
+`NhoodOrder::Second` adds cells reachable in two steps, counting each
+cell once. Larger neighbourhoods can retain more samples and lose spatial
+resolution. Existing `make_milor_nhoods` uses its original anchor
+refinement and first-order membership.
+
+`filter_redundant_nhoods` is optional. It returns original column indices
+for a greedy cover, with ties going to the lowest column index. Passing
+those indices to `de_nhoods` preserves anchor IDs and changes the
+neighbourhoods contributing to spatial inference.
+
+The mouse embryo example uses four biological samples from the data
+distributed with [MarioniLab MiloDE](https://github.com/MarioniLab/miloDE).
+From the workspace root, export the public raw counts and sample metadata
+and run the native preprocessing, PCA, kNN, membership and DE:
+
+```sh
+Rscript dev/export_milo_embryo.R /path/to/miloDE/data/sce_mouseEmbryo.rda /tmp/milo-embryo
+cargo run --release -p bixverse-sc --example milo_de_mouse_embryo -- /tmp/milo-embryo pipnn euclidean
+```
+
+Use `ivf cosine` to change the backend and distance. Append `da` to fit
+abundance on the same neighbourhoods and compare the two sets of results.
+The [original MiloDE preprint](https://doi.org/10.1101/2023.03.08.531744)
+describes the local DE workflow.
