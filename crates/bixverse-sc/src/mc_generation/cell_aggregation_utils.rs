@@ -250,28 +250,24 @@ pub fn get_pseudo_bulked_counts_dense<S: SingleCellReading>(
 
     for (group_idx, indices) in cell_indices.iter().enumerate() {
         let start_group = Instant::now();
-        let chunks = reader.read_cells_parallel(indices)?;
-        let n_cells = indices.len() as f64;
-
         row.fill(0.0);
-        for chunk in chunks {
-            match bulk_type {
-                PseudoBulk::Raw => {
-                    for (value, &gene_idx) in chunk.data_raw.iter().zip(chunk.indices.iter()) {
-                        row[gene_idx as usize] += value as f64;
-                    }
-                }
-                PseudoBulk::Norm => {
-                    for (value, &gene_idx) in chunk.data_norm.iter().zip(chunk.indices.iter()) {
-                        row[gene_idx as usize] += *value as f64;
-                    }
+        match bulk_type {
+            PseudoBulk::Raw => {
+                let counts = reader.read_cells_sparse::<u32>(indices, &DataLayerReturn::Raw)?;
+                for (&value, &gene) in counts.data.iter().zip(&counts.indices) {
+                    row[gene as usize] += f64::from(value);
                 }
             }
-        }
-
-        if matches!(bulk_type, PseudoBulk::Norm) {
-            for value in row.iter_mut() {
-                *value /= n_cells;
+            PseudoBulk::Norm => {
+                for chunk in reader.read_cells_parallel(indices)? {
+                    for (value, &gene) in chunk.data_norm.iter().zip(&chunk.indices) {
+                        row[gene as usize] += f64::from(*value);
+                    }
+                }
+                let n_cells = indices.len() as f64;
+                for value in &mut row {
+                    *value /= n_cells;
+                }
             }
         }
         for (gene_idx, &value) in row.iter().enumerate() {
