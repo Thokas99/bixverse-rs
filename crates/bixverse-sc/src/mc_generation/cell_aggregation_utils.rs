@@ -429,7 +429,7 @@ pub fn pseudo_bulk_genes_dense<S: SingleCellReading>(
     }
 
     // Flat CSR of cell -> groups. Counting pass, prefix sum, fill.
-    let mut per_cell = vec![0_u32; n_cells + 1];
+    let mut per_cell = vec![0usize; n_cells + 1];
     for (g, members) in groups.iter().enumerate() {
         if members.is_empty() {
             return Err(CoreErrors::InvalidArgument(format!(
@@ -452,10 +452,10 @@ pub fn pseudo_bulk_genes_dense<S: SingleCellReading>(
     }
     let offsets = per_cell;
     let mut cursor = offsets.clone();
-    let mut membership = vec![0_u32; offsets[n_cells] as usize];
+    let mut membership = vec![0usize; offsets[n_cells]];
     for (g, members) in groups.iter().enumerate() {
         for &c in members.iter() {
-            membership[cursor[c] as usize] = g as u32;
+            membership[cursor[c]] = g;
             cursor[c] += 1;
         }
     }
@@ -476,8 +476,8 @@ pub fn pseudo_bulk_genes_dense<S: SingleCellReading>(
                     PseudoBulk::Raw => {
                         for (value, &cell) in chunk.data_raw.iter().zip(chunk.indices.iter()) {
                             let c = cell as usize;
-                            for g in &membership[offsets[c] as usize..offsets[c + 1] as usize] {
-                                row[*g as usize] += value as f64;
+                            for g in &membership[offsets[c]..offsets[c + 1]] {
+                                row[*g] += value as f64;
                             }
                         }
                     }
@@ -487,8 +487,8 @@ pub fn pseudo_bulk_genes_dense<S: SingleCellReading>(
                         for (value, &cell) in chunk.data_norm.iter().zip(chunk.indices.iter()) {
                             let v = *value as f64;
                             let c = cell as usize;
-                            for g in &membership[offsets[c] as usize..offsets[c + 1] as usize] {
-                                row[*g as usize] += v;
+                            for g in &membership[offsets[c]..offsets[c + 1]] {
+                                row[*g] += v;
                             }
                         }
                         for (r, size) in row.iter_mut().zip(sizes.iter()) {
