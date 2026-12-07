@@ -13,7 +13,7 @@ use rand::prelude::*;
 
 use bixverse_rs::methods::dge_bulk::{EdgeRQlParams, run_edger_ql};
 use bixverse_rs::prelude::*;
-use bixverse_rs::single_cell::sc_analysis::milo_r::{
+use bixverse_rs::single_cell::sc_analysis::milo::{
     MiloRNhoods, build_nhood_graph, group_nhoods, nhood_group_dge, nhood_group_markers,
 };
 use bixverse_rs::single_cell::sc_analysis::pseudobulk_dge::pseudobulk_dge;

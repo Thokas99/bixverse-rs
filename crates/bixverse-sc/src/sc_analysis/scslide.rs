@@ -29,7 +29,7 @@ use std::time::Instant;
 
 use crate::multi_modal::wnn::{QueryModality, compute_wnn_query};
 use crate::prelude::*;
-use crate::sc_analysis::milo_r::count_nhood_cells;
+use crate::sc_analysis::milo::count_nhood_cells;
 use crate::sc_analysis::scenic::subsample_cells;
 use crate::sc_annotation::symphony::generate_knn_cross_with_dist;
 use crate::sc_batch_correction::batch_utils::cosine_normalise;
