@@ -27,11 +27,26 @@ pub struct MiloDeParams {
     pub edger: EdgeRQlParams,
 }
 
-impl Default for MiloDeParams {
-    fn default() -> Self {
+impl MiloDeParams {
+    /// Create new [MiloDeParams] with the given minimum cells per sample and
+    /// minimum count, using sensible edgeR defaults (`robust = true`,
+    /// `legacy = true`).
+    ///
+    /// ### Params
+    ///
+    /// * `min_cells_per_sample` - Minimum cells needed to retain a sample in a
+    ///   neighbourhood.
+    /// * `min_count` - `filterByExpr` minimum count. Zero disables the
+    ///   expression filter.
+    ///
+    /// ### Returns
+    ///
+    /// A new [MiloDeParams] with `min_cells_per_sample`, `min_count` and
+    /// default edgeR QL fitting options.
+    pub fn new(min_cells_per_sample: usize, min_count: f64) -> Self {
         Self {
-            min_cells_per_sample: 3,
-            min_count: 3.0,
+            min_cells_per_sample,
+            min_count,
             edger: EdgeRQlParams {
                 robust: true,
                 legacy: true,
@@ -39,6 +54,41 @@ impl Default for MiloDeParams {
             },
         }
     }
+}
+
+impl Default for MiloDeParams {
+    /// The default [MiloDeParams].
+    ///
+    /// ### Returns
+    ///
+    /// The defaults (`min_cells_per_sample = 3`, `min_count = 3.0`).
+    fn default() -> Self {
+        Self::new(3, 3.0)
+    }
+}
+
+/// Design matrix and tested coefficient for differential expression.
+///
+/// `design`, `n_coef` and `tested` travel together through the DE entry
+/// points, so they are grouped here to avoid repeated argument triples.
+///
+/// ### Params
+///
+/// * `design` - Row-major design matrix, `n_samples * n_coef`
+/// * `n_coef` - Number of design columns
+/// * `tested` - Coefficient or contrast to test
+///
+/// ### Returns
+///
+/// A new [DeDesign].
+#[derive(Clone, Debug)]
+pub struct DeDesign {
+    /// Row-major design matrix, `n_samples * n_coef`.
+    pub design: Vec<f64>,
+    /// Number of design columns.
+    pub n_coef: usize,
+    /// Coefficient or contrast to test.
+    pub tested: Tested,
 }
 
 /// Outcome for one requested neighbourhood.
@@ -111,15 +161,81 @@ pub fn de_nhoods<S: SingleCellReading>(
     nhoods: &MiloRNhoods,
     selected: Option<&[usize]>,
     sample_ids: &[usize],
-    design: &[f64],
-    n_coef: usize,
-    tested: &Tested,
+    design: &DeDesign,
     params: &MiloDeParams,
 ) -> Result<Vec<MiloDeNhood>, ScErrors> {
     let dims = reader.dims();
     let mut genes = genes.to_vec();
     genes.sort_unstable();
-    let min_total_count = (1.5 * params.min_count).round_ties_even();
+
+    let n_coef = design.n_coef;
+    let tested = &design.tested;
+
+    // Cell axis
+    if dims.total_cells != nhoods.n_cells {
+        return Err(ScErrors::MiloNhoodCellAxisMismatch {
+            nhood_n_cells: nhoods.n_cells,
+            n_cells: dims.total_cells,
+        }
+        .into());
+    }
+    if sample_ids.len() != nhoods.n_cells {
+        return Err(ScErrors::MiloInvalidDesign {
+            reason: format!(
+                "sample_ids has {} entries but neighbourhoods cover {} cells",
+                sample_ids.len(),
+                nhoods.n_cells
+            ),
+        }
+        .into());
+    }
+
+    // Gene selection
+    if genes.is_empty() {
+        return Err(ScErrors::MiloInvalidGeneSelection {
+            reason: "no genes supplied".into(),
+        }
+        .into());
+    }
+    if let Some(&bad) = genes.last() {
+        if bad >= dims.total_genes {
+            return Err(ScErrors::MiloInvalidGeneSelection {
+                reason: format!("gene index {bad} is outside 0..{}", dims.total_genes),
+            }
+            .into());
+        }
+    }
+    if genes.windows(2).any(|g| g[0] == g[1]) {
+        return Err(ScErrors::MiloInvalidGeneSelection {
+            reason: "gene indices contain duplicates".into(),
+        }
+        .into());
+    }
+
+    // Design
+    if n_coef < 2 {
+        return Err(ScErrors::MiloInvalidDesign {
+            reason: format!("n_coef is {n_coef}, needs at least 2"),
+        }
+        .into());
+    }
+    if !design.design.len().is_multiple_of(n_coef) {
+        return Err(ScErrors::MiloInvalidDesign {
+            reason: format!(
+                "design length {} is not a multiple of n_coef {n_coef}",
+                design.design.len()
+            ),
+        }
+        .into());
+    }
+    if design.design.iter().any(|v| !v.is_finite()) {
+        return Err(ScErrors::MiloInvalidDesign {
+            reason: "design contains non-finite values".into(),
+        }
+        .into());
+    }
+
+    // Contrast / coefficient
     let valid_test = match tested {
         Tested::Coef(coef) => coef.len() == 1 && coef[0] < n_coef,
         Tested::Contrast {
@@ -132,35 +248,44 @@ pub fn de_nhoods<S: SingleCellReading>(
                 && values.iter().any(|&v| v != 0.0)
         }
     };
-    if dims.total_cells != nhoods.n_cells
-        || sample_ids.len() != nhoods.n_cells
-        || genes.is_empty()
-        || genes.last().is_some_and(|&g| g >= dims.total_genes)
-        || genes.windows(2).any(|g| g[0] == g[1])
-        || n_coef < 2
-        || !design.len().is_multiple_of(n_coef)
-        || !valid_test
-        || design.iter().any(|v| !v.is_finite())
-        || params.min_cells_per_sample == 0
-        || params.min_count < 0.0
-        || !min_total_count.is_finite()
-        || !params.edger.min_mean.is_finite()
-        || params.edger.min_mean < 0.0
-    {
-        return Err(CoreErrors::InvalidArgument(
-            "invalid MiloDE cell axis, gene selection, design, contrast or threshold.".into(),
-        )
+    if !valid_test {
+        return Err(ScErrors::MiloInvalidDesign {
+            reason: "contrast or coefficient specification is invalid".into(),
+        }
         .into());
     }
-    let n_samples = design.len() / n_coef;
+
+    // Parameters
+    if params.min_cells_per_sample == 0 {
+        return Err(ScErrors::MiloInvalidParameter {
+            reason: "min_cells_per_sample must be at least 1".into(),
+        }
+        .into());
+    }
+    if params.min_count < 0.0 {
+        return Err(ScErrors::MiloInvalidParameter {
+            reason: format!("min_count is {}", params.min_count),
+        }
+        .into());
+    }
+    if !params.edger.min_mean.is_finite() || params.edger.min_mean < 0.0 {
+        return Err(ScErrors::MiloInvalidParameter {
+            reason: format!("edger.min_mean is {}", params.edger.min_mean),
+        }
+        .into());
+    }
+
+    let n_samples = design.design.len() / n_coef;
     if n_samples <= n_coef
         || sample_ids.iter().any(|&id| id >= n_samples)
-        || matrix_rank(design, n_samples, n_coef).map_err(MethodsErrors::from)? != n_coef
+        || matrix_rank(&design.design, n_samples, n_coef).map_err(MethodsErrors::from)? != n_coef
     {
-        return Err(CoreErrors::InvalidArgument(
-            "MiloDE needs valid sample IDs and a full-rank design with residual degrees of freedom.".into(),
-        ).into());
+        return Err(ScErrors::MiloInvalidDesign {
+            reason: "MiloDE needs valid sample IDs and a full-rank design with residual degrees of freedom.".into(),
+        }
+        .into());
     }
+
 
     let n = nhoods.index_cells.len();
     check_nhood_coo(&nhoods.nhoods_i, &nhoods.nhoods_j, n, dims.total_cells)?;
@@ -231,8 +356,6 @@ pub fn de_nhoods<S: SingleCellReading>(
                 &genes,
                 buckets,
                 design,
-                n_coef,
-                tested,
                 params,
                 &mut result.genes,
             )?;
@@ -269,22 +392,21 @@ fn fit_neighbourhood<S: SingleCellReading>(
     reader: &S,
     genes: &[usize],
     buckets: Vec<(usize, Vec<usize>)>,
-    design: &[f64],
-    n_coef: usize,
-    tested: &Tested,
+    design: &DeDesign,
     params: &MiloDeParams,
     results: &mut Vec<MiloDeGene>,
 ) -> Result<MiloDeStatus, ScErrors> {
+    let n_coef = design.n_coef;
     let n_samples = buckets.len();
     if n_samples <= n_coef {
         return Ok(MiloDeStatus::InsufficientSamples);
     }
     let (samples, cells): (Vec<_>, Vec<_>) = buckets.into_iter().unzip();
-    let design: Vec<_> = samples
+    let design_slice: Vec<_> = samples
         .iter()
-        .flat_map(|&id| design[id * n_coef..(id + 1) * n_coef].iter().copied())
+        .flat_map(|&id| design.design[id * n_coef..(id + 1) * n_coef].iter().copied())
         .collect();
-    if matrix_rank(&design, n_samples, n_coef).map_err(MethodsErrors::from)? != n_coef {
+    if matrix_rank(&design_slice, n_samples, n_coef).map_err(MethodsErrors::from)? != n_coef {
         return Ok(MiloDeStatus::RankDeficient);
     }
 
@@ -317,9 +439,9 @@ fn fit_neighbourhood<S: SingleCellReading>(
         &counts,
         genes.len(),
         n_samples,
-        &design,
+        &design_slice,
         n_coef,
-        tested,
+        &design.tested,
         &edger,
         Some((&samples, filter)),
     ) {

@@ -49,7 +49,7 @@ pub use grouping::{
 };
 
 mod de;
-pub use de::{MiloDeGene, MiloDeNhood, MiloDeParams, MiloDeStatus, de_nhoods};
+pub use de::{MiloDeGene, MiloDeNhood, MiloDeParams, MiloDeStatus, DeDesign, de_nhoods};
 
 mod group_dge;
 pub use group_dge::{MiloGroupDgeRes, nhood_group_dge, nhood_group_markers};

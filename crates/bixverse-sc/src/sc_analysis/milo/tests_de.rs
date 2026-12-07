@@ -1,4 +1,4 @@
-use super::de::adjust_spatial;
+use super::de::{adjust_spatial, DeDesign};
 use super::*;
 
 #[test]
@@ -128,15 +128,18 @@ fn milode_preserves_pairs_and_neighbourhood_status() {
     let genes: Vec<_> = (0..n_genes).rev().collect();
     let params = MiloDeParams::default();
     let run = |selection: &[usize], test: &Tested| {
+        let de_design = DeDesign {
+            design: design.clone(),
+            n_coef,
+            tested: test.clone(),
+        };
         de_nhoods(
             &reader,
             &genes,
             &nhoods,
             Some(selection),
             &sample_ids,
-            &design,
-            n_coef,
-            test,
+            &de_design,
             &params,
         )
     };

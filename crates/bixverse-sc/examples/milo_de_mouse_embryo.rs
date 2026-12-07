@@ -10,7 +10,7 @@ use std::{env, error::Error, fs, path::Path, time::Instant};
 use bixverse_methods::methods::dge_bulk::{EdgeRQlParams, run_edger_ql};
 use bixverse_sc::sc_analysis::milo::{
     MiloDeParams, NhoodOrder, build_milo_nhoods, build_nhood_graph, de_nhoods,
-    filter_redundant_nhoods, spatial_fdr,
+    DeDesign, filter_redundant_nhoods, spatial_fdr,
 };
 use bixverse_sc::sc_processing::{
     knn::{KnnParams, generate_knn_with_dist, parse_knn_method},
@@ -137,9 +137,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             &nhoods,
             Some(&selected),
             &sample_ids,
-            &design,
-            n_coef,
-            &tested,
+            &DeDesign {
+                design: design.clone(),
+                n_coef,
+                tested: tested.clone(),
+            },
             &MiloDeParams::default(),
         )?;
         let tested_count = results.iter().filter(|hood| !hood.genes.is_empty()).count();
