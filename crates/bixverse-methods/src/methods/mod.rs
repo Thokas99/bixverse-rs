@@ -9,6 +9,8 @@ pub mod dge_bulk;
 pub mod dgrdl;
 pub mod diffcor;
 pub mod graph_diffusions;
+/// Weighted gene co-expression network analysis.
+pub mod hdwgcna;
 pub mod ica;
 pub mod lda;
 pub mod multi_cca;
