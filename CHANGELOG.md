@@ -12,21 +12,17 @@ and the sc_analysis::milo module layout.
 
 ### Breaking
 
-- MiloRNhoods::index_cells is no longer guaranteed ascending: anchors are
-  sorted and deduplicated during refinement, so downstream consumers must not
-  rely on input order.
+- `MiloRNhoods::index_cells` is not always ascending: `build_milo_nhoods()`
+  preserves the supplied anchor order. `make_milor_nhoods()` still sorts anchors.
 - MiloRNhoods::kth_distances can now be empty: build_milo_nhoods() consumes
   adjacency only, so the k-distance weighting is unavailable unless distances
   are supplied separately.
 
 ### Features
 
-- sc_analysis::milo::nhoods: build_milo_nhoods, build_nhood_matrix,
-  filter_redundant_nhoods.
-- sc_analysis::milo::da: count_nhood_cells, nhood_overlap, spatial_fdr.
-- sc_analysis::milo::grouping: build_nhood_graph, group_nhoods.
-- sc_analysis::milo::de: MiloDeParams, de_nhoods, nhood_group_dge,
-  nhood_group_markers.
+- `sc_analysis::milo` exports neighbourhood construction, DA summaries,
+  grouping and per-neighbourhood and group DE. `sc_analysis::milo_r` remains
+  available for existing callers.
 
 ## 0.14.0
 

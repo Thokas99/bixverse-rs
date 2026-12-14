@@ -86,6 +86,16 @@ pub fn build_milo_nhoods(
 }
 
 /// Emits unique neighbourhood-contiguous COO entries after graph validation.
+///
+/// ### Params
+///
+/// * `knn_indices` - Validated adjacency list for each cell
+/// * `index_cells` - Anchor cells in neighbourhood order
+/// * `order` - Expansion order on the symmetrised graph
+///
+/// ### Returns
+///
+/// COO cell indices, neighbourhood indices and unit membership values.
 pub(super) fn build_membership(
     knn_indices: &[Vec<usize>],
     index_cells: &[usize],

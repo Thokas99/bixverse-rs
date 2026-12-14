@@ -243,8 +243,7 @@ mod tests {
     ///
     /// ### Returns
     ///
-    /// The COO rows and columns, in the neighbourhood-contiguous order
-    /// [`build_nhood_matrix`] emits.
+    /// COO rows and columns in neighbourhood-contiguous order.
     fn nhood_coo() -> (Vec<usize>, Vec<usize>) {
         let rows = vec![0, 1, 2, 1, 2, 3, 4];
         let cols = vec![0, 0, 0, 1, 1, 1, 2];
@@ -339,6 +338,66 @@ mod tests {
         }
     }
 
+    /// The closed form has to agree with the product it replaces.
+    #[test]
+    fn test_nhood_overlap_matches_the_crossproduct() {
+        let (rows, cols) = nhood_coo();
+        let n_nhoods = 3;
+        let n_cells = 5;
+
+        // `t(N) %*% N` with the diagonal zeroed, row summed. The definition,
+        // written out.
+        let mut membership = vec![false; n_nhoods * n_cells];
+        for (&cell, &nhood) in rows.iter().zip(cols.iter()) {
+            membership[nhood * n_cells + cell] = true;
+        }
+        let want: Vec<f64> = (0..n_nhoods)
+            .map(|i| {
+                (0..n_nhoods)
+                    .filter(|&j| j != i)
+                    .map(|j| {
+                        (0..n_cells)
+                            .filter(|&c| membership[i * n_cells + c] && membership[j * n_cells + c])
+                            .count() as f64
+                    })
+                    .sum()
+            })
+            .collect();
+
+        let got = nhood_overlap(&rows, &cols, n_nhoods, n_cells).expect("overlap failed");
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn test_nhood_overlap_counts_a_repeated_cell_once() {
+        let (mut rows, mut cols) = nhood_coo();
+        rows.insert(1, 0);
+        cols.insert(1, 0);
+
+        let got = nhood_overlap(&rows, &cols, 3, 5).expect("overlap failed");
+        assert_eq!(got, vec![2.0, 2.0, 0.0]);
+    }
+
+    /// Ties, which R breaks by position, and a run that the monotone pass has
+    /// to flatten.
+    #[test]
+    fn test_spatial_fdr_handles_ties_the_way_r_does() {
+        let p_values = [0.01, 0.01, 0.5, 0.5, 0.9];
+        let connectivity = [1.0, 2.0, 0.5, 4.0, 1.5];
+        let want = [
+            0.029444444444,
+            0.029444444444,
+            0.588888888889,
+            0.588888888889,
+            0.900000000000,
+        ];
+
+        let got = spatial_fdr(&p_values, &connectivity).expect("spatial_fdr failed");
+
+        for (g, w) in got.iter().zip(want.iter()) {
+            assert_relative_eq!(*g, *w, max_relative = 1e-10);
+        }
+    }
     #[test]
     fn test_spatial_fdr_rejects_mismatched_lengths() {
         assert!(spatial_fdr(&[0.1, 0.2], &[1.0]).is_err());

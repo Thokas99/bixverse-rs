@@ -1,28 +1,10 @@
-//! Implementation of the miloR differential abundance approach on top of kNN
-//! graphs, see Dann, et al., Nat Biotechnol, 2022
+//! Milo neighbourhoods, differential abundance, grouping and differential expression.
 //!
-//! The chain is: sample neighbourhood indices, refine them, build the
-//! membership matrix with [`build_nhood_matrix`], count cells per sample with
-//! [`count_nhood_cells`], test with
-//! [`run_edger_ql`](bixverse_methods::methods::dge_bulk::run_edger_ql) and correct with
-//! [`spatial_fdr`].
-//!
-//! The test is edgeR's, unchanged, with neighbourhoods sitting where genes
-//! normally do. There is no wrapper for it here because there would be nothing
-//! in the wrapper: call `run_edger_ql` with `filter: false` and whatever
-//! `min_mean` you want, since `filterByExpr` is a gene-expression heuristic and
-//! means nothing for a neighbourhood.
-
-//! Milo neighbourhood sampling, differential abundance, grouping and differential expression.
-//!
-//! [`nhoods`] samples and refines Milo neighbourhoods on a symmetrised kNN graph
-//! and builds the binary membership matrix. [`da`] counts cells per sample per
-//! neighbourhood, computes spatial FDR weights and runs weighted BH. [`grouping`]
-//! builds the shared-cell neighbourhood graph and finds DA-guided communities
-//! with Louvain. [`de`] runs per-neighbourhood and group-level edgeR QL DE.
-//!
-//! MiloR differential abundance: Dann et al., Nature Biotechnology 40, 245, 2022.
-//! MiloDE per-neighbourhood DE: MarioniLab MiloDE.
+//! Build membership, count cells per sample with [`count_nhood_cells`], fit
+//! differential abundance with [`run_edger_ql`](bixverse_methods::methods::dge_bulk::run_edger_ql)
+//! (`filter: false`), then correct with [`spatial_fdr`]. Use [`group_nhoods`]
+//! for DA-guided communities or [`de_nhoods`] for donor-level MiloDE.
+//! See the `milo_de_mouse_embryo` example for the complete workflow.
 
 use ann_search_rs::cpu::{
     annoy::AnnoyIndex, exhaustive::ExhaustiveIndex, hnsw::HnswIndex, nndescent::NNDescent,
@@ -718,52 +700,6 @@ pub fn make_milor_nhoods(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use approx::assert_relative_eq;
-
-    /// Three neighbourhoods over five cells, the first two overlapping.
-    ///
-    /// ### Returns
-    ///
-    /// The COO rows and columns, in the neighbourhood-contiguous order
-    /// [`build_nhood_matrix`] emits.
-    fn nhood_coo() -> (Vec<usize>, Vec<usize>) {
-        let rows = vec![0, 1, 2, 1, 2, 3, 4];
-        let cols = vec![0, 0, 0, 1, 1, 1, 2];
-        (rows, cols)
-    }
-
-    #[test]
-    fn test_count_nhood_cells_contracts_membership_against_samples() {
-        let (rows, cols) = nhood_coo();
-        let sample_ids = vec![0, 0, 1, 1, 0];
-
-        let got = count_nhood_cells(&rows, &cols, &sample_ids, 3, 2).expect("counting failed");
-
-        assert_eq!(got, vec![2.0, 1.0, 1.0, 2.0, 1.0, 0.0]);
-    }
-
-    #[test]
-    fn test_count_nhood_cells_counts_a_repeated_cell_once() {
-        let (mut rows, mut cols) = nhood_coo();
-        // A kNN list that includes the index cell would look like this.
-        rows.insert(1, 0);
-        cols.insert(1, 0);
-        let sample_ids = vec![0, 0, 1, 1, 0];
-
-        let got = count_nhood_cells(&rows, &cols, &sample_ids, 3, 2).expect("counting failed");
-
-        assert_eq!(got, vec![2.0, 1.0, 1.0, 2.0, 1.0, 0.0]);
-    }
-
-    #[test]
-    fn test_count_nhood_cells_rejects_bad_indices() {
-        let (rows, cols) = nhood_coo();
-        let sample_ids = vec![0, 0, 1, 1, 0];
-
-        assert!(count_nhood_cells(&rows, &cols[..3], &sample_ids, 3, 2).is_err());
-        assert!(count_nhood_cells(&rows, &cols, &sample_ids, 2, 2).is_err());
-        assert!(count_nhood_cells(&rows, &cols, &[0, 0, 1, 1, 9], 3, 2).is_err());
-    }
 
     /// Cell 3 lists cell 0 without cell 0 listing it back, so it only enters
     /// neighbourhood 0 through the symmetrisation. Cell 1 is mutual and must
@@ -778,135 +714,4 @@ mod tests {
         assert_eq!(cols, vec![0, 0, 0, 0, 1, 1, 1]);
         assert!(values.iter().all(|&v| v == 1.0));
     }
-
-    #[test]
-    fn test_nhood_overlap_excludes_the_diagonal() {
-        let (rows, cols) = nhood_coo();
-
-        // Neighbourhoods 0 and 1 share cells 1 and 2; 2 is disjoint from both.
-        let got = nhood_overlap(&rows, &cols, 3, 5).expect("overlap failed");
-        assert_eq!(got, vec![2.0, 2.0, 0.0]);
-    }
-
-    /// The closed form has to agree with the product it replaces.
-    #[test]
-    fn test_nhood_overlap_matches_the_crossproduct() {
-        let (rows, cols) = nhood_coo();
-        let n_nhoods = 3;
-        let n_cells = 5;
-
-        // `t(N) %*% N` with the diagonal zeroed, row summed. The definition,
-        // written out.
-        let mut membership = vec![false; n_nhoods * n_cells];
-        for (&cell, &nhood) in rows.iter().zip(cols.iter()) {
-            membership[nhood * n_cells + cell] = true;
-        }
-        let want: Vec<f64> = (0..n_nhoods)
-            .map(|i| {
-                (0..n_nhoods)
-                    .filter(|&j| j != i)
-                    .map(|j| {
-                        (0..n_cells)
-                            .filter(|&c| membership[i * n_cells + c] && membership[j * n_cells + c])
-                            .count() as f64
-                    })
-                    .sum()
-            })
-            .collect();
-
-        let got = nhood_overlap(&rows, &cols, n_nhoods, n_cells).expect("overlap failed");
-        assert_eq!(got, want);
-    }
-
-    #[test]
-    fn test_nhood_overlap_counts_a_repeated_cell_once() {
-        let (mut rows, mut cols) = nhood_coo();
-        rows.insert(1, 0);
-        cols.insert(1, 0);
-
-        let got = nhood_overlap(&rows, &cols, 3, 5).expect("overlap failed");
-        assert_eq!(got, vec![2.0, 2.0, 0.0]);
-    }
-
-    /// Against `spatial_fdr_correction` in the bixverse R package.
-    ///
-    /// Twelve neighbourhoods, one with zero connectivity so its weight falls
-    /// back to one, and one with no p-value at all.
-    #[test]
-    fn test_spatial_fdr_matches_the_r_implementation() {
-        let p_values = [
-            0.914806,
-            0.937075,
-            0.286140,
-            0.830448,
-            0.641746,
-            0.519096,
-            f64::NAN,
-            0.134667,
-            0.656992,
-            0.705065,
-            0.457742,
-            0.719112,
-        ];
-        let connectivity = [
-            3.771353, 1.394001, 0.000000, 3.790051, 3.923792, 0.911206, 2.162490, 2.461165,
-            3.664110, 0.985486, 3.961121, 3.813339,
-        ];
-        let want = [
-            0.937075000000,
-            0.937075000000,
-            0.915622825897,
-            0.937075000000,
-            0.915622825897,
-            0.915622825897,
-            f64::NAN,
-            0.915622825897,
-            0.915622825897,
-            0.915622825897,
-            0.915622825897,
-            0.915622825897,
-        ];
-
-        let got = spatial_fdr(&p_values, &connectivity).expect("spatial_fdr failed");
-
-        for (g, w) in got.iter().zip(want.iter()) {
-            if w.is_nan() {
-                assert!(g.is_nan(), "a missing p-value must stay missing");
-            } else {
-                assert_relative_eq!(*g, *w, max_relative = 1e-10);
-            }
-        }
-    }
-
-    /// Ties, which R breaks by position, and a run that the monotone pass has
-    /// to flatten.
-    #[test]
-    fn test_spatial_fdr_handles_ties_the_way_r_does() {
-        let p_values = [0.01, 0.01, 0.5, 0.5, 0.9];
-        let connectivity = [1.0, 2.0, 0.5, 4.0, 1.5];
-        let want = [
-            0.029444444444,
-            0.029444444444,
-            0.588888888889,
-            0.588888888889,
-            0.900000000000,
-        ];
-
-        let got = spatial_fdr(&p_values, &connectivity).expect("spatial_fdr failed");
-
-        for (g, w) in got.iter().zip(want.iter()) {
-            assert_relative_eq!(*g, *w, max_relative = 1e-10);
-        }
-    }
-
-    #[test]
-    fn test_spatial_fdr_rejects_mismatched_lengths() {
-        assert!(spatial_fdr(&[0.1, 0.2], &[1.0]).is_err());
-    }
 }
-
-#[cfg(test)]
-mod tests_grouped;
-
-#[cfg(test)]
-mod tests_de;
