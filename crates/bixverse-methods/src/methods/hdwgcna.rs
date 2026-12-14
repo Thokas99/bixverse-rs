@@ -1,7 +1,9 @@
 //! Weighted gene co-expression network analysis for prepared expression matrices.
 
-use bixverse_core::core::base::cors_similarity::column_pairwise_cor;
+use bixverse_core::core::base::cors_similarity::{TomType, calc_tom, column_pairwise_cor};
+use bixverse_core::core::math::pca_svd::dense_covariance_svd;
 use bixverse_core::errors::CoreErrors;
+use bixverse_core::ml::clustering::hierarchical::{LinkageMethod, LinkageStep, linkage};
 use faer::{Mat, MatRef};
 
 use crate::errors::MethodsErrors;
@@ -42,6 +44,65 @@ pub struct PowerFit {
     /// Mean node connectivity after soft-thresholding.
     pub mean_connectivity: f64,
 }
+/// Parameters for a single-block hdWGCNA network construction.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HdWgcnaParams {
+    /// Use this power directly, or select one from `power_range`.
+    pub soft_power: Option<u32>,
+    /// Candidate powers considered when `soft_power` is absent.
+    pub power_range: Vec<u32>,
+    /// Auto-selected power must be greater than this value.
+    pub min_power: u32,
+    /// Minimum signed scale-free fit R² accepted for auto-selection.
+    pub scale_free_fit_cut: f64,
+    /// Correlation-to-adjacency transformation.
+    pub network_type: NetworkType,
+    /// Correlation method used for power diagnostics.
+    pub soft_power_correlation: CorrelationMethod,
+    /// Correlation method used to build the gene network.
+    pub network_correlation: CorrelationMethod,
+    /// Minimum number of genes retained in a module.
+    pub min_module_size: usize,
+    /// Branch-splitting sensitivity from 0 through 4.
+    pub deep_split: u8,
+    /// Absolute dissimilarity height that forces tree branches to split.
+    pub detect_cut_height: f64,
+    /// Eigengene dissimilarity cutoff for merging modules.
+    pub merge_cut_height: f64,
+}
+
+impl Default for HdWgcnaParams {
+    fn default() -> Self {
+        Self {
+            soft_power: None,
+            power_range: (1..=10).chain((12..=30).step_by(2)).collect(),
+            min_power: 3,
+            scale_free_fit_cut: 0.8,
+            network_type: NetworkType::Signed,
+            soft_power_correlation: CorrelationMethod::Bicor,
+            network_correlation: CorrelationMethod::Pearson,
+            min_module_size: 50,
+            deep_split: 4,
+            detect_cut_height: 0.995,
+            merge_cut_height: 0.2,
+        }
+    }
+}
+
+/// Network result with labels, eigengenes and per-gene module membership.
+#[derive(Debug, Clone)]
+pub struct HdWgcnaResult {
+    /// Selected soft-thresholding power.
+    pub selected_power: u32,
+    /// Power diagnostics; empty when an explicit power was supplied.
+    pub power_fits: Vec<PowerFit>,
+    /// Module ID per gene; zero denotes the grey module.
+    pub module_labels: Vec<usize>,
+    /// First principal component per module, samples by modules.
+    pub module_eigengenes: Mat<f64>,
+    /// Pearson correlation of each gene to each module eigengene, genes by modules.
+    pub kme: Mat<f64>,
+}
 
 /// Evaluate scale-free fit and mean connectivity at each candidate power.
 ///
@@ -54,7 +115,8 @@ pub fn test_soft_powers(
     network_type: NetworkType,
     correlation: CorrelationMethod,
 ) -> Result<Vec<PowerFit>, MethodsErrors> {
-    validate_expression(expr, powers)?;
+    validate_expression(expr)?;
+    validate_powers(powers)?;
 
     let correlations = correlation_matrix(expr, correlation);
     let n_genes = expr.ncols();
@@ -83,19 +145,10 @@ pub fn test_soft_powers(
     Ok(fits)
 }
 
-fn validate_expression(
-    expr: MatRef<'_, f64>,
-    powers: &[u32],
-) -> Result<(), MethodsErrors> {
+fn validate_expression(expr: MatRef<'_, f64>) -> Result<(), MethodsErrors> {
     if expr.nrows() < 3 || expr.ncols() < 2 {
         return Err(CoreErrors::InvalidArgument(
             "hdWGCNA needs at least three samples and two genes".to_owned(),
-        )
-        .into());
-    }
-    if powers.is_empty() || powers.contains(&0) {
-        return Err(CoreErrors::InvalidArgument(
-            "hdWGCNA powers must be non-empty and greater than zero".to_owned(),
         )
         .into());
     }
@@ -104,6 +157,60 @@ fn validate_expression(
             "hdWGCNA expression must contain only finite values".to_owned(),
         )
         .into());
+    }
+    Ok(())
+}
+
+fn validate_powers(powers: &[u32]) -> Result<(), MethodsErrors> {
+    if powers.is_empty() || powers.contains(&0) {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA powers must be non-empty and greater than zero".to_owned(),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn validate_params(params: &HdWgcnaParams) -> Result<(), MethodsErrors> {
+    if params.soft_power == Some(0) {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA soft power must be greater than zero".to_owned(),
+        )
+        .into());
+    }
+    if params.min_module_size == 0 {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA min_module_size must be greater than zero".to_owned(),
+        )
+        .into());
+    }
+    if params.deep_split > 4 {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA deep_split must be between zero and four".to_owned(),
+        )
+        .into());
+    }
+    if !(-1.0..=1.0).contains(&params.scale_free_fit_cut) || !params.scale_free_fit_cut.is_finite()
+    {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA scale_free_fit_cut must be between -1 and 1".to_owned(),
+        )
+        .into());
+    }
+    if !(0.0..=1.0).contains(&params.detect_cut_height) || !params.detect_cut_height.is_finite() {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA detect_cut_height must be between zero and one".to_owned(),
+        )
+        .into());
+    }
+    if !(0.0..=2.0).contains(&params.merge_cut_height) || !params.merge_cut_height.is_finite() {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA merge_cut_height must be between zero and two".to_owned(),
+        )
+        .into());
+    }
+    if params.soft_power.is_none() {
+        validate_powers(&params.power_range)?;
     }
     Ok(())
 }
@@ -158,7 +265,11 @@ fn biweight_correlation_matrix(expr: MatRef<'_, f64>) -> Mat<f64> {
                     })
                     .collect()
             };
-            let norm = weighted.iter().map(|value| value * value).sum::<f64>().sqrt();
+            let norm = weighted
+                .iter()
+                .map(|value| value * value)
+                .sum::<f64>()
+                .sqrt();
             (weighted, norm, mad == 0.0 || norm == 0.0)
         })
         .collect();
@@ -256,16 +367,13 @@ fn scale_free_fit(connectivity: &[f64]) -> (f64, f64) {
     (-slope.signum() * r_squared, slope)
 }
 
-#[cfg(test)]
 fn select_power(
     fits: &[PowerFit],
     min_power: u32,
     scale_free_fit_cut: f64,
 ) -> Result<u32, MethodsErrors> {
     fits.iter()
-        .filter(|fit| {
-            fit.power > min_power && fit.scale_free_fit_r_squared >= scale_free_fit_cut
-        })
+        .filter(|fit| fit.power > min_power && fit.scale_free_fit_r_squared >= scale_free_fit_cut)
         .map(|fit| fit.power)
         .min()
         .ok_or_else(|| {
@@ -275,6 +383,377 @@ fn select_power(
             )
             .into()
         })
+}
+
+/// Construct a one-block gene network and summarize its retained modules.
+///
+/// Uses TOM v1 and average linkage; genes in filtered clusters receive label zero.
+pub fn construct_network(
+    expr: MatRef<'_, f64>,
+    params: &HdWgcnaParams,
+) -> Result<HdWgcnaResult, MethodsErrors> {
+    validate_expression(expr)?;
+    validate_params(params)?;
+
+    let (selected_power, power_fits) = match params.soft_power {
+        Some(power) => (power, Vec::new()),
+        None => {
+            let fits = test_soft_powers(
+                expr,
+                &params.power_range,
+                params.network_type,
+                params.soft_power_correlation,
+            )?;
+            let power = select_power(&fits, params.min_power, params.scale_free_fit_cut)?;
+            (power, fits)
+        }
+    };
+
+    let n_genes = expr.ncols();
+    let correlations = correlation_matrix(expr, params.network_correlation);
+    let mut adjacency_matrix = Mat::<f64>::zeros(n_genes, n_genes);
+    for i in 0..n_genes {
+        for j in (i + 1)..n_genes {
+            let value = adjacency(correlations[(i, j)], selected_power, params.network_type);
+            adjacency_matrix[(i, j)] = value;
+            adjacency_matrix[(j, i)] = value;
+        }
+    }
+    drop(correlations);
+
+    let tom = calc_tom(adjacency_matrix.as_ref(), false, TomType::Version1);
+    drop(adjacency_matrix);
+    let mut distances = Vec::with_capacity(n_genes * (n_genes - 1) / 2);
+    for i in 0..n_genes {
+        for j in (i + 1)..n_genes {
+            let distance = 1.0 - tom[(i, j)];
+            distances.push(if distance.is_finite() {
+                distance.clamp(0.0, 1.0)
+            } else {
+                1.0
+            });
+        }
+    }
+    drop(tom);
+
+    let steps = linkage(&distances, n_genes, LinkageMethod::Average)?;
+    drop(distances);
+    let modules: Vec<_> = adaptive_tree_cut(
+        &steps,
+        n_genes,
+        params.min_module_size,
+        params.deep_split,
+        params.detect_cut_height,
+    )
+    .into_iter()
+    .filter(|module| module.len() >= params.min_module_size)
+    .collect();
+    let initial_eigengenes = module_eigengenes(expr, &modules)?;
+    let merged_modules = merge_modules(
+        &modules,
+        initial_eigengenes.as_ref(),
+        params.merge_cut_height,
+    )?;
+    let (modules, module_eigengenes) = if merged_modules == modules {
+        (modules, initial_eigengenes)
+    } else {
+        let eigengenes = module_eigengenes(expr, &merged_modules)?;
+        (merged_modules, eigengenes)
+    };
+
+    let module_labels = module_labels(n_genes, &modules);
+    let kme = kme_matrix(expr, module_eigengenes.as_ref());
+
+    Ok(HdWgcnaResult {
+        selected_power,
+        power_fits,
+        module_labels,
+        module_eigengenes,
+        kme,
+    })
+}
+
+fn adaptive_tree_cut(
+    steps: &[LinkageStep<f64>],
+    n_leaves: usize,
+    min_module_size: usize,
+    deep_split: u8,
+    detect_cut_height: f64,
+) -> Vec<Vec<usize>> {
+    if n_leaves == 0 {
+        return Vec::new();
+    }
+
+    let node_count = n_leaves * 2 - 1;
+    let mut children = vec![None; node_count];
+    let mut heights = vec![0.0; node_count];
+    let mut sizes = vec![1; node_count];
+    for (index, step) in steps.iter().enumerate() {
+        let node = n_leaves + index;
+        children[node] = Some((step.left, step.right));
+        heights[node] = step.distance;
+        sizes[node] = step.size;
+    }
+
+    let root = node_count - 1;
+    let mut merge_heights: Vec<_> = steps.iter().map(|step| step.distance).collect();
+    let reference_height = percentile(&mut merge_heights, 0.05);
+    let span = detect_cut_height - reference_height;
+    let min_gap = 0.25 / (f64::from(deep_split) + 1.0);
+    let max_core_scatter = 0.5 + 0.1 * f64::from(deep_split);
+    let mut pending = vec![root];
+    let mut clusters = Vec::new();
+
+    while let Some(node) = pending.pop() {
+        let Some((left, right)) = children[node] else {
+            clusters.push(vec![node]);
+            continue;
+        };
+
+        let max_child_height = heights[left].max(heights[right]);
+        let forced_split = heights[node] > detect_cut_height;
+        let adaptive_split = span > 0.0
+            && sizes[left] >= min_module_size
+            && sizes[right] >= min_module_size
+            && (heights[node] - max_child_height) / span >= min_gap
+            && (max_child_height - reference_height) / span <= max_core_scatter;
+        if forced_split || adaptive_split {
+            pending.push(right);
+            pending.push(left);
+        } else {
+            let mut leaves = Vec::with_capacity(sizes[node]);
+            collect_leaves(node, &children, &mut leaves);
+            leaves.sort_unstable();
+            clusters.push(leaves);
+        }
+    }
+
+    clusters.sort_by_key(|cluster| cluster[0]);
+    clusters
+}
+
+fn collect_leaves(root: usize, children: &[Option<(usize, usize)>], leaves: &mut Vec<usize>) {
+    let mut pending = vec![root];
+    while let Some(node) = pending.pop() {
+        if let Some((left, right)) = children[node] {
+            pending.push(right);
+            pending.push(left);
+        } else {
+            leaves.push(node);
+        }
+    }
+}
+
+fn percentile(values: &mut [f64], quantile: f64) -> f64 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(f64::total_cmp);
+    let position = quantile * (values.len() - 1) as f64;
+    let lower = position.floor() as usize;
+    let upper = position.ceil() as usize;
+    let fraction = position - lower as f64;
+    values[lower] * (1.0 - fraction) + values[upper] * fraction
+}
+
+fn module_eigengenes(
+    expr: MatRef<'_, f64>,
+    modules: &[Vec<usize>],
+) -> Result<Mat<f64>, MethodsErrors> {
+    let n_samples = expr.nrows();
+    let mut result = Mat::<f64>::zeros(n_samples, modules.len());
+    for (module_index, genes) in modules.iter().enumerate() {
+        let means: Vec<_> = genes
+            .iter()
+            .map(|&gene| {
+                (0..n_samples)
+                    .map(|sample| expr[(sample, gene)])
+                    .sum::<f64>()
+                    / n_samples as f64
+            })
+            .collect();
+        let scales: Vec<_> = genes
+            .iter()
+            .enumerate()
+            .map(|(index, &gene)| {
+                let sum_squares = (0..n_samples)
+                    .map(|sample| {
+                        let centered = expr[(sample, gene)] - means[index];
+                        centered * centered
+                    })
+                    .sum::<f64>();
+                let scale = (sum_squares / (n_samples - 1) as f64).sqrt();
+                if scale == 0.0 { 1.0 } else { scale }
+            })
+            .collect();
+        let standardized = Mat::from_fn(n_samples, genes.len(), |sample, index| {
+            (expr[(sample, genes[index])] - means[index]) / scales[index]
+        });
+        let decomposition = dense_covariance_svd(standardized.as_ref(), 1)?;
+        let mut eigengene: Vec<_> = (0..n_samples)
+            .map(|sample| decomposition.u[(sample, 0)] * decomposition.s[0])
+            .collect();
+        let mean_expression: Vec<_> = (0..n_samples)
+            .map(|sample| {
+                genes.iter().map(|&gene| expr[(sample, gene)]).sum::<f64>() / genes.len() as f64
+            })
+            .collect();
+        if pearson_correlation(&eigengene, &mean_expression) < 0.0 {
+            eigengene.iter_mut().for_each(|value| *value = -*value);
+        }
+        for (sample, value) in eigengene.into_iter().enumerate() {
+            result[(sample, module_index)] = value;
+        }
+    }
+    Ok(result)
+}
+
+fn merge_modules(
+    modules: &[Vec<usize>],
+    eigengenes: MatRef<'_, f64>,
+    merge_cut_height: f64,
+) -> Result<Vec<Vec<usize>>, MethodsErrors> {
+    if modules.len() < 2 {
+        return Ok(modules.to_vec());
+    }
+
+    let correlations = correlation_matrix(eigengenes, CorrelationMethod::Pearson);
+    let mut distances = Vec::with_capacity(modules.len() * (modules.len() - 1) / 2);
+    for i in 0..modules.len() {
+        for j in (i + 1)..modules.len() {
+            distances.push((1.0 - correlations[(i, j)]).clamp(0.0, 2.0));
+        }
+    }
+    let steps = linkage(&distances, modules.len(), LinkageMethod::Average)?;
+    let n_modules = modules.len();
+    let mut parents: Vec<_> = (0..n_modules).collect();
+    let mut first_leaf: Vec<_> = (0..(2 * n_modules - 1))
+        .map(|node| if node < n_modules { node } else { 0 })
+        .collect();
+    for (index, step) in steps.iter().enumerate() {
+        let left = first_leaf[step.left];
+        let right = first_leaf[step.right];
+        first_leaf[n_modules + index] = left.min(right);
+        if step.distance <= merge_cut_height {
+            union_sets(&mut parents, left, right);
+        }
+    }
+
+    let mut merged = std::collections::BTreeMap::<usize, Vec<usize>>::new();
+    for (module_index, genes) in modules.iter().enumerate() {
+        let root = find_root(&mut parents, module_index);
+        merged.entry(root).or_default().extend_from_slice(genes);
+    }
+    let mut result: Vec<_> = merged.into_values().collect();
+    for genes in &mut result {
+        genes.sort_unstable();
+    }
+    result.sort_by_key(|genes| genes[0]);
+    Ok(result)
+}
+
+fn find_root(parents: &mut [usize], node: usize) -> usize {
+    let mut root = node;
+    while parents[root] != root {
+        root = parents[root];
+    }
+    let mut current = node;
+    while parents[current] != current {
+        let next = parents[current];
+        parents[current] = root;
+        current = next;
+    }
+    root
+}
+
+fn union_sets(parents: &mut [usize], left: usize, right: usize) {
+    let left_root = find_root(parents, left);
+    let right_root = find_root(parents, right);
+    if left_root != right_root {
+        let (first, second) = if left_root < right_root {
+            (left_root, right_root)
+        } else {
+            (right_root, left_root)
+        };
+        parents[second] = first;
+    }
+}
+
+fn module_labels(n_genes: usize, modules: &[Vec<usize>]) -> Vec<usize> {
+    let mut labels = vec![0; n_genes];
+    for (module_index, genes) in modules.iter().enumerate() {
+        for &gene in genes {
+            labels[gene] = module_index + 1;
+        }
+    }
+    labels
+}
+
+fn kme_matrix(expr: MatRef<'_, f64>, eigengenes: MatRef<'_, f64>) -> Mat<f64> {
+    let n_samples = expr.nrows();
+    let mut result = Mat::<f64>::zeros(expr.ncols(), eigengenes.ncols());
+    let gene_statistics: Vec<_> = (0..expr.ncols())
+        .map(|gene| column_statistics(n_samples, |sample| expr[(sample, gene)]))
+        .collect();
+    let eigengene_statistics: Vec<_> = (0..eigengenes.ncols())
+        .map(|module| column_statistics(n_samples, |sample| eigengenes[(sample, module)]))
+        .collect();
+
+    for gene in 0..expr.ncols() {
+        let (gene_mean, gene_norm) = gene_statistics[gene];
+        for module in 0..eigengenes.ncols() {
+            let (module_mean, module_norm) = eigengene_statistics[module];
+            let covariance = (0..n_samples)
+                .map(|sample| {
+                    (expr[(sample, gene)] - gene_mean)
+                        * (eigengenes[(sample, module)] - module_mean)
+                })
+                .sum::<f64>();
+            let denominator = gene_norm * module_norm;
+            result[(gene, module)] = if denominator == 0.0 {
+                0.0
+            } else {
+                (covariance / denominator).clamp(-1.0, 1.0)
+            };
+        }
+    }
+    result
+}
+
+fn column_statistics(n_samples: usize, value: impl Fn(usize) -> f64) -> (f64, f64) {
+    let mean = (0..n_samples).map(&value).sum::<f64>() / n_samples as f64;
+    let norm = (0..n_samples)
+        .map(|sample| {
+            let centered = value(sample) - mean;
+            centered * centered
+        })
+        .sum::<f64>()
+        .sqrt();
+    (mean, norm)
+}
+
+fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {
+    if x.len() != y.len() || x.is_empty() {
+        return 0.0;
+    }
+    let x_mean = x.iter().sum::<f64>() / x.len() as f64;
+    let y_mean = y.iter().sum::<f64>() / y.len() as f64;
+    let mut covariance = 0.0;
+    let mut x_norm = 0.0;
+    let mut y_norm = 0.0;
+    for (&x_value, &y_value) in x.iter().zip(y) {
+        let centered_x = x_value - x_mean;
+        let centered_y = y_value - y_mean;
+        covariance += centered_x * centered_y;
+        x_norm += centered_x * centered_x;
+        y_norm += centered_y * centered_y;
+    }
+    let denominator = (x_norm * y_norm).sqrt();
+    if denominator == 0.0 || !denominator.is_finite() {
+        0.0
+    } else {
+        (covariance / denominator).clamp(-1.0, 1.0)
+    }
 }
 
 #[cfg(test)]
@@ -325,20 +804,22 @@ mod tests {
 
     #[test]
     fn test_soft_powers_applies_network_type_transform() {
-        let expression = Mat::from_fn(4, 2, |i, j| {
-            if j == 0 { i as f64 } else { (3 - i) as f64 }
+        let expression = Mat::from_fn(4, 2, |i, j| if j == 0 { i as f64 } else { (3 - i) as f64 });
+        let fits = [
+            NetworkType::Signed,
+            NetworkType::Unsigned,
+            NetworkType::SignedHybrid,
+        ]
+        .map(|network_type| {
+            test_soft_powers(
+                expression.as_ref(),
+                &[1],
+                network_type,
+                CorrelationMethod::Pearson,
+            )
+            .unwrap()[0]
+                .mean_connectivity
         });
-        let fits = [NetworkType::Signed, NetworkType::Unsigned, NetworkType::SignedHybrid]
-            .map(|network_type| {
-                test_soft_powers(
-                    expression.as_ref(),
-                    &[1],
-                    network_type,
-                    CorrelationMethod::Pearson,
-                )
-                .unwrap()[0]
-                    .mean_connectivity
-            });
 
         assert_eq!(fits[0], 0.0);
         assert!((fits[1] - 1.0).abs() < 1e-12);
@@ -361,14 +842,8 @@ mod tests {
 
     #[test]
     fn test_bicor_resists_an_outlier_that_reverses_pearson() {
-        let x: Vec<_> = (0..100)
-            .map(f64::from)
-            .chain([10_000.0])
-            .collect();
-        let y: Vec<_> = (1..=100)
-            .map(f64::from)
-            .chain([-10_000.0])
-            .collect();
+        let x: Vec<_> = (0..100).map(f64::from).chain([10_000.0]).collect();
+        let y: Vec<_> = (1..=100).map(f64::from).chain([-10_000.0]).collect();
         let expression = Mat::from_fn(x.len(), 2, |i, j| if j == 0 { x[i] } else { y[i] });
         let pearson = correlation_matrix(expression.as_ref(), CorrelationMethod::Pearson);
         let bicor = correlation_matrix(expression.as_ref(), CorrelationMethod::Bicor);
@@ -394,17 +869,23 @@ mod tests {
 
     #[test]
     fn test_soft_powers_rejects_nonfinite_expression() {
-        let expression = Mat::from_fn(3, 2, |i, j| {
-            if i == 1 && j == 1 { f64::NAN } else { i as f64 }
-        });
+        let expression = Mat::from_fn(
+            3,
+            2,
+            |i, j| {
+                if i == 1 && j == 1 { f64::NAN } else { i as f64 }
+            },
+        );
 
-        assert!(test_soft_powers(
-            expression.as_ref(),
-            &[1],
-            NetworkType::Signed,
-            CorrelationMethod::Pearson,
-        )
-        .is_err());
+        assert!(
+            test_soft_powers(
+                expression.as_ref(),
+                &[1],
+                NetworkType::Signed,
+                CorrelationMethod::Pearson,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -412,40 +893,48 @@ mod tests {
         let too_few_samples = Mat::from_fn(2, 2, |i, j| (i + j) as f64);
         let too_few_genes = Mat::from_fn(3, 1, |i, _| i as f64);
 
-        assert!(test_soft_powers(
-            too_few_samples.as_ref(),
-            &[1],
-            NetworkType::Signed,
-            CorrelationMethod::Pearson,
-        )
-        .is_err());
-        assert!(test_soft_powers(
-            too_few_genes.as_ref(),
-            &[1],
-            NetworkType::Signed,
-            CorrelationMethod::Pearson,
-        )
-        .is_err());
+        assert!(
+            test_soft_powers(
+                too_few_samples.as_ref(),
+                &[1],
+                NetworkType::Signed,
+                CorrelationMethod::Pearson,
+            )
+            .is_err()
+        );
+        assert!(
+            test_soft_powers(
+                too_few_genes.as_ref(),
+                &[1],
+                NetworkType::Signed,
+                CorrelationMethod::Pearson,
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn test_soft_powers_rejects_empty_and_zero_powers() {
         let expression = Mat::from_fn(3, 2, |i, j| (i + j) as f64);
 
-        assert!(test_soft_powers(
-            expression.as_ref(),
-            &[],
-            NetworkType::Signed,
-            CorrelationMethod::Pearson,
-        )
-        .is_err());
-        assert!(test_soft_powers(
-            expression.as_ref(),
-            &[0],
-            NetworkType::Signed,
-            CorrelationMethod::Pearson,
-        )
-        .is_err());
+        assert!(
+            test_soft_powers(
+                expression.as_ref(),
+                &[],
+                NetworkType::Signed,
+                CorrelationMethod::Pearson,
+            )
+            .is_err()
+        );
+        assert!(
+            test_soft_powers(
+                expression.as_ref(),
+                &[0],
+                NetworkType::Signed,
+                CorrelationMethod::Pearson,
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -490,5 +979,242 @@ mod tests {
         }];
 
         assert!(select_power(&fits, 3, 0.8).is_err());
+    }
+
+    fn two_block_expression() -> Mat<f64> {
+        Mat::from_fn(8, 4, |i, j| {
+            let angle = std::f64::consts::TAU * i as f64 / 8.0;
+            let x = angle.cos();
+            let y = 0.5 * x + 0.75_f64.sqrt() * angle.sin();
+            match j {
+                0 | 1 => x,
+                _ => y,
+            }
+        })
+    }
+
+    #[test]
+    fn test_construct_network_separates_correlated_gene_blocks() {
+        let expression = two_block_expression();
+        let params = HdWgcnaParams {
+            soft_power: Some(1),
+            network_type: NetworkType::Unsigned,
+            min_module_size: 2,
+            merge_cut_height: 0.2,
+            ..HdWgcnaParams::default()
+        };
+        let result = construct_network(expression.as_ref(), &params).unwrap();
+
+        assert_eq!(result.selected_power, 1);
+        assert_eq!(result.module_labels[0], result.module_labels[1]);
+        assert_eq!(result.module_labels[2], result.module_labels[3]);
+        assert_ne!(result.module_labels[0], result.module_labels[2]);
+        assert!(result.module_labels.iter().all(|label| *label > 0));
+        assert_eq!(result.module_eigengenes.nrows(), 8);
+        assert_eq!(result.module_eigengenes.ncols(), 2);
+        assert_eq!(result.kme.nrows(), 4);
+        assert_eq!(result.kme.ncols(), 2);
+        assert!(result.kme[(0, 0)] > 0.9);
+        assert!((result.kme[(0, 1)] - 0.5).abs() < 0.1);
+        assert!(result.power_fits.is_empty());
+    }
+
+    #[test]
+    fn test_adaptive_tree_cut_uses_absolute_detect_cut_height() {
+        let steps = [
+            LinkageStep {
+                left: 0,
+                right: 1,
+                distance: 0.45,
+                size: 2,
+            },
+            LinkageStep {
+                left: 2,
+                right: 3,
+                distance: 0.48,
+                size: 2,
+            },
+            LinkageStep {
+                left: 4,
+                right: 5,
+                distance: 0.5,
+                size: 4,
+            },
+        ];
+
+        assert_eq!(
+            adaptive_tree_cut(&steps, 4, 2, 4, 0.995),
+            vec![vec![0, 1, 2, 3]]
+        );
+    }
+
+    #[test]
+    fn test_adaptive_tree_cut_splits_branches_above_absolute_height() {
+        let steps = [
+            LinkageStep {
+                left: 0,
+                right: 1,
+                distance: 0.1,
+                size: 2,
+            },
+            LinkageStep {
+                left: 2,
+                right: 3,
+                distance: 0.2,
+                size: 2,
+            },
+            LinkageStep {
+                left: 4,
+                right: 5,
+                distance: 1.0,
+                size: 4,
+            },
+        ];
+
+        assert_eq!(
+            adaptive_tree_cut(&steps, 4, 2, 4, 0.995),
+            vec![vec![0, 1], vec![2, 3]]
+        );
+    }
+
+    #[test]
+    fn test_adaptive_tree_cut_is_deterministic_for_tied_heights() {
+        let steps = [
+            LinkageStep {
+                left: 0,
+                right: 1,
+                distance: 0.5,
+                size: 2,
+            },
+            LinkageStep {
+                left: 2,
+                right: 3,
+                distance: 0.5,
+                size: 2,
+            },
+            LinkageStep {
+                left: 4,
+                right: 5,
+                distance: 0.5,
+                size: 4,
+            },
+        ];
+        let expected = vec![vec![0, 1, 2, 3]];
+
+        assert_eq!(adaptive_tree_cut(&steps, 4, 2, 4, 0.995), expected);
+        assert_eq!(adaptive_tree_cut(&steps, 4, 2, 4, 0.995), expected);
+    }
+
+    #[test]
+    fn test_construct_network_filters_undersized_modules_to_grey() {
+        let expression = two_block_expression();
+        let params = HdWgcnaParams {
+            soft_power: Some(1),
+            network_type: NetworkType::Unsigned,
+            min_module_size: 5,
+            ..HdWgcnaParams::default()
+        };
+        let result = construct_network(expression.as_ref(), &params).unwrap();
+
+        assert_eq!(result.module_labels, vec![0; 4]);
+        assert_eq!(result.module_eigengenes.nrows(), 8);
+        assert_eq!(result.module_eigengenes.ncols(), 0);
+        assert_eq!(result.kme.nrows(), 4);
+        assert_eq!(result.kme.ncols(), 0);
+    }
+
+    #[test]
+    fn test_construct_network_merges_modules_at_me_distance_cutoff() {
+        let expression = two_block_expression();
+        let params = HdWgcnaParams {
+            soft_power: Some(1),
+            network_type: NetworkType::Unsigned,
+            min_module_size: 2,
+            merge_cut_height: 0.6,
+            ..HdWgcnaParams::default()
+        };
+        let result = construct_network(expression.as_ref(), &params).unwrap();
+
+        assert!(result.module_labels.iter().all(|label| *label == 1));
+        assert_eq!(result.module_eigengenes.ncols(), 1);
+    }
+
+    #[test]
+    fn test_construct_network_orients_eigengene_and_aligns_kme() {
+        let expression = two_block_expression();
+        let params = HdWgcnaParams {
+            soft_power: Some(1),
+            network_type: NetworkType::Unsigned,
+            min_module_size: 2,
+            merge_cut_height: 0.2,
+            ..HdWgcnaParams::default()
+        };
+        let result = construct_network(expression.as_ref(), &params).unwrap();
+        let mean_expression: Vec<_> = (0..expression.nrows())
+            .map(|sample| expression[(sample, 0)])
+            .collect();
+        let eigengene: Vec<_> = (0..result.module_eigengenes.nrows())
+            .map(|sample| result.module_eigengenes[(sample, 0)])
+            .collect();
+
+        assert!(pearson_correlation(&mean_expression, &eigengene) > 0.0);
+        assert!(result.kme[(2, 1)] > 0.9);
+    }
+
+    #[test]
+    fn test_construct_network_selects_power_from_diagnostics() {
+        let expression = two_block_expression();
+        let params = HdWgcnaParams {
+            power_range: vec![1],
+            min_power: 0,
+            scale_free_fit_cut: -1.0,
+            network_type: NetworkType::Unsigned,
+            min_module_size: 2,
+            merge_cut_height: 0.2,
+            ..HdWgcnaParams::default()
+        };
+        let result = construct_network(expression.as_ref(), &params).unwrap();
+
+        assert_eq!(result.selected_power, 1);
+        assert_eq!(result.power_fits.len(), 1);
+    }
+
+    #[test]
+    fn test_construct_network_rejects_invalid_parameters() {
+        let expression = two_block_expression();
+        let invalid_params = [
+            HdWgcnaParams {
+                soft_power: Some(0),
+                ..HdWgcnaParams::default()
+            },
+            HdWgcnaParams {
+                power_range: Vec::new(),
+                ..HdWgcnaParams::default()
+            },
+            HdWgcnaParams {
+                min_module_size: 0,
+                ..HdWgcnaParams::default()
+            },
+            HdWgcnaParams {
+                deep_split: 5,
+                ..HdWgcnaParams::default()
+            },
+            HdWgcnaParams {
+                scale_free_fit_cut: f64::NAN,
+                ..HdWgcnaParams::default()
+            },
+            HdWgcnaParams {
+                detect_cut_height: 1.01,
+                ..HdWgcnaParams::default()
+            },
+            HdWgcnaParams {
+                merge_cut_height: 2.01,
+                ..HdWgcnaParams::default()
+            },
+        ];
+
+        for params in invalid_params {
+            assert!(construct_network(expression.as_ref(), &params).is_err());
+        }
     }
 }
