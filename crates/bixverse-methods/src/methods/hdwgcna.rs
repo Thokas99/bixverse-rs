@@ -37,12 +37,16 @@ pub enum CorrelationMethod {
 pub struct PowerFit {
     /// Soft-thresholding power.
     pub power: u32,
-    /// Signed coefficient of determination for log connectivity frequencies.
+    /// Coefficient of determination (unsigned) of log connectivity frequencies, as WGCNA reports it.
     pub scale_free_fit_r_squared: f64,
     /// Slope of log frequency against log connectivity.
     pub slope: f64,
     /// Mean node connectivity after soft-thresholding.
     pub mean_connectivity: f64,
+    /// Median node connectivity after soft-thresholding.
+    pub median_connectivity: f64,
+    /// Maximum node connectivity after soft-thresholding.
+    pub max_connectivity: f64,
 }
 /// Parameters for a single-block hdWGCNA network construction.
 #[derive(Debug, Clone, PartialEq)]
@@ -53,7 +57,7 @@ pub struct HdWgcnaParams {
     pub power_range: Vec<u32>,
     /// Auto-selected power must be greater than this value.
     pub min_power: u32,
-    /// Minimum signed scale-free fit R² accepted for auto-selection.
+    /// Minimum scale-free fit R² accepted for auto-selection.
     pub scale_free_fit_cut: f64,
     /// Correlation-to-adjacency transformation.
     pub network_type: NetworkType,
@@ -139,6 +143,11 @@ pub fn test_soft_powers(
             scale_free_fit_r_squared,
             slope,
             mean_connectivity,
+            median_connectivity: median(&connectivity),
+            max_connectivity: connectivity
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max),
         });
     }
 
@@ -297,7 +306,7 @@ fn median(values: &[f64]) -> f64 {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let middle = sorted.len() / 2;
-    if sorted.len() % 2 == 0 {
+    if sorted.len().is_multiple_of(2) {
         (sorted[middle - 1] + sorted[middle]) * 0.5
     } else {
         sorted[middle]
@@ -313,58 +322,64 @@ fn adjacency(correlation: f64, power: u32, network_type: NetworkType) -> f64 {
     base.powf(f64::from(power))
 }
 
+/// R-squared and slope of `log10(p + 1e-9)` on `log10(mean k)` over ten equal-width
+/// connectivity bins, matching WGCNA's `scaleFreeFitIndex`.
+///
+/// Bin edges follow R's `cut(k, 10)`: ten equal intervals over the range, closed on the
+/// right, with the outer edges widened by 0.1 % of the range. Empty bins are dropped.
+/// R-squared is unsigned; the slope carries the sign.
 fn scale_free_fit(connectivity: &[f64]) -> (f64, f64) {
-    let positive: Vec<_> = connectivity
+    const N_BREAKS: usize = 10;
+    let n = connectivity.len() as f64;
+    let min = connectivity.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = connectivity
         .iter()
         .copied()
-        .filter(|value| value.is_finite() && *value > 0.0)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let range = max - min;
+    if range <= 0.0 || range.is_nan() {
+        return (0.0, 0.0);
+    }
+    let mut edges: Vec<f64> = (0..=N_BREAKS)
+        .map(|i| min + range * i as f64 / N_BREAKS as f64)
         .collect();
-    if positive.len() < 2 {
-        return (0.0, 0.0);
-    }
+    edges[0] -= range / 1000.0;
+    edges[N_BREAKS] += range / 1000.0;
 
-    let min = positive.iter().copied().fold(f64::INFINITY, f64::min);
-    let max = positive.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if max <= min {
-        return (0.0, 0.0);
-    }
-
-    let width = (max - min) / 10.0;
-    let mut counts = [0usize; 10];
-    for value in positive.iter().copied() {
-        let bin = (((value - min) / width).floor() as usize).min(9);
+    let mut sums = [0.0; N_BREAKS];
+    let mut counts = [0usize; N_BREAKS];
+    for &value in connectivity {
+        let bin = edges[1..]
+            .partition_point(|&edge| edge < value)
+            .min(N_BREAKS - 1);
+        sums[bin] += value;
         counts[bin] += 1;
     }
 
-    let mut points = Vec::with_capacity(10);
-    for (index, count) in counts.into_iter().enumerate() {
-        if count == 0 {
-            continue;
-        }
-        let center = min + (index as f64 + 0.5) * width;
-        points.push((center.log10(), (count as f64).log10()));
-    }
+    let points: Vec<(f64, f64)> = (0..N_BREAKS)
+        .filter(|&bin| counts[bin] > 0)
+        .map(|bin| {
+            let mean_k = sums[bin] / counts[bin] as f64;
+            (mean_k.log10(), (counts[bin] as f64 / n + 1e-9).log10())
+        })
+        .collect();
     if points.len() < 2 {
         return (0.0, 0.0);
     }
 
-    let mean_x = points.iter().map(|point| point.0).sum::<f64>() / points.len() as f64;
-    let mean_y = points.iter().map(|point| point.1).sum::<f64>() / points.len() as f64;
-    let (mut covariance, mut square_x, mut square_y) = (0.0, 0.0, 0.0);
+    let m = points.len() as f64;
+    let mean_x = points.iter().map(|p| p.0).sum::<f64>() / m;
+    let mean_y = points.iter().map(|p| p.1).sum::<f64>() / m;
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
     for &(x, y) in &points {
-        let centered_x = x - mean_x;
-        let centered_y = y - mean_y;
-        covariance += centered_x * centered_y;
-        square_x += centered_x * centered_x;
-        square_y += centered_y * centered_y;
+        sxy += (x - mean_x) * (y - mean_y);
+        sxx += (x - mean_x) * (x - mean_x);
+        syy += (y - mean_y) * (y - mean_y);
     }
-    if square_x == 0.0 || square_y == 0.0 {
+    if sxx == 0.0 || syy == 0.0 {
         return (0.0, 0.0);
     }
-
-    let slope = covariance / square_x;
-    let r_squared = covariance * covariance / (square_x * square_y);
-    (-slope.signum() * r_squared, slope)
+    (sxy * sxy / (sxx * syy), sxy / sxx)
 }
 
 fn select_power(
@@ -582,12 +597,17 @@ fn module_eigengenes(
             (expr[(sample, genes[index])] - means[index]) / scales[index]
         });
         let decomposition = dense_covariance_svd(standardized.as_ref(), 1)?;
+        // Unit-norm left singular vector, as WGCNA's moduleEigengenes returns; its sign is
+        // fixed against the mean of the standardised module expression.
         let mut eigengene: Vec<_> = (0..n_samples)
-            .map(|sample| decomposition.u[(sample, 0)] * decomposition.s[0])
+            .map(|sample| decomposition.u[(sample, 0)])
             .collect();
         let mean_expression: Vec<_> = (0..n_samples)
             .map(|sample| {
-                genes.iter().map(|&gene| expr[(sample, gene)]).sum::<f64>() / genes.len() as f64
+                (0..genes.len())
+                    .map(|index| standardized[(sample, index)])
+                    .sum::<f64>()
+                    / genes.len() as f64
             })
             .collect();
         if pearson_correlation(&eigengene, &mean_expression) < 0.0 {
@@ -937,24 +957,32 @@ mod tests {
                 scale_free_fit_r_squared: 0.9,
                 slope: -1.0,
                 mean_connectivity: 2.0,
+                median_connectivity: 2.0,
+                max_connectivity: 2.0,
             },
             PowerFit {
                 power: 4,
                 scale_free_fit_r_squared: 0.79,
                 slope: -1.0,
                 mean_connectivity: 1.5,
+                median_connectivity: 1.5,
+                max_connectivity: 1.5,
             },
             PowerFit {
                 power: 6,
                 scale_free_fit_r_squared: 0.8,
                 slope: -1.0,
                 mean_connectivity: 1.0,
+                median_connectivity: 1.0,
+                max_connectivity: 1.0,
             },
             PowerFit {
                 power: 8,
                 scale_free_fit_r_squared: 0.9,
                 slope: -1.0,
                 mean_connectivity: 0.5,
+                median_connectivity: 0.5,
+                max_connectivity: 0.5,
             },
         ];
 
@@ -968,6 +996,8 @@ mod tests {
             scale_free_fit_r_squared: 0.79,
             slope: -1.0,
             mean_connectivity: 1.5,
+            median_connectivity: 1.5,
+            max_connectivity: 1.5,
         }];
 
         assert!(select_power(&fits, 3, 0.8).is_err());
@@ -1234,5 +1264,188 @@ mod tests {
 
         assert!(result.module_labels[..10].iter().all(|label| *label == 1));
         assert_eq!(result.module_labels[10], 0);
+    }
+}
+
+/// Parity against R WGCNA 1.74 (`dev/gen_hdwgcna_fixtures.R`). Each stage is checked
+/// on its own so a mismatch points at one component.
+#[cfg(test)]
+mod oracle_parity {
+    use super::*;
+
+    mod fx {
+        include!("../../tests/hdwgcna_fixtures/mod.rs");
+    }
+
+    struct Lcg(u64);
+    impl Lcg {
+        fn unif(&mut self) -> f64 {
+            self.0 = (1664525 * self.0 + 1013904223) % 4294967296;
+            self.0 as f64 / 4294967296.0
+        }
+        fn gauss(&mut self) -> f64 {
+            (0..12).map(|_| self.unif()).sum::<f64>() - 6.0
+        }
+    }
+
+    fn planted_expression() -> Mat<f64> {
+        let mut rng = Lcg(fx::LCG_SEED);
+        let factors: Vec<Vec<f64>> = (0..3)
+            .map(|_| (0..fx::N_SAMPLES).map(|_| rng.gauss()).collect())
+            .collect();
+        let n_genes: usize = fx::SIZES.iter().sum();
+        let mut x = Mat::<f64>::zeros(fx::N_SAMPLES, n_genes);
+        let mut gene = 0;
+        for (module, &size) in fx::SIZES.iter().enumerate() {
+            for _ in 0..size {
+                let loading = 0.8 + 0.6 * rng.unif();
+                for sample in 0..fx::N_SAMPLES {
+                    x[(sample, gene)] = loading * factors[module][sample] + rng.gauss();
+                }
+                gene += 1;
+            }
+        }
+        x
+    }
+
+    fn planted_modules() -> Vec<Vec<usize>> {
+        let mut start = 0;
+        fx::SIZES
+            .iter()
+            .map(|&size| {
+                let genes = (start..start + size).collect();
+                start += size;
+                genes
+            })
+            .collect()
+    }
+
+    fn assert_close(actual: f64, expected: f64, tolerance: f64, what: &str) {
+        let scale = expected.abs().max(1.0);
+        assert!(
+            (actual - expected).abs() <= tolerance * scale,
+            "{what}: {actual:.17} vs R {expected:.17}"
+        );
+    }
+
+    #[test]
+    fn test_power_table_matches_wgcna() {
+        let x = planted_expression();
+        let powers = [1, 2, 3, 6, 10];
+        for (method, r2, slope, mean, median, max) in [
+            (
+                CorrelationMethod::Pearson,
+                &fx::COR_R2,
+                &fx::COR_SLOPE,
+                &fx::COR_MEAN_K,
+                &fx::COR_MEDIAN_K,
+                &fx::COR_MAX_K,
+            ),
+            (
+                CorrelationMethod::Bicor,
+                &fx::BICOR_R2,
+                &fx::BICOR_SLOPE,
+                &fx::BICOR_MEAN_K,
+                &fx::BICOR_MEDIAN_K,
+                &fx::BICOR_MAX_K,
+            ),
+        ] {
+            let fits = test_soft_powers(x.as_ref(), &powers, NetworkType::Signed, method).unwrap();
+            for (i, fit) in fits.iter().enumerate() {
+                assert_close(fit.scale_free_fit_r_squared, r2[i], 1e-9, "R2");
+                assert_close(fit.slope, slope[i], 1e-9, "slope");
+                assert_close(fit.mean_connectivity, mean[i], 1e-10, "mean k");
+                assert_close(fit.median_connectivity, median[i], 1e-10, "median k");
+                assert_close(fit.max_connectivity, max[i], 1e-10, "max k");
+            }
+        }
+    }
+
+    #[test]
+    fn test_tom_and_average_linkage_match_wgcna() {
+        let x = planted_expression();
+        let n = x.ncols();
+        let correlation = column_pairwise_cor(&x.as_ref(), false);
+        let adjacency_matrix = Mat::from_fn(n, n, |i, j| {
+            if i == j {
+                0.0
+            } else {
+                adjacency(correlation[(i, j)], fx::POWER, NetworkType::Signed)
+            }
+        });
+        let tom = calc_tom(adjacency_matrix.as_ref(), false, TomType::Version1);
+        let mut distances = Vec::new();
+        let mut upper = fx::TOM_UPPER.iter();
+        for j in 1..n {
+            for i in 0..j {
+                assert_close(tom[(i, j)], *upper.next().unwrap(), 1e-12, "TOM");
+            }
+        }
+        for j in 0..n {
+            for i in (j + 1)..n {
+                distances.push(1.0 - tom[(j, i)]);
+            }
+        }
+        // Heights, not merge order: tied distances may merge in a different order.
+        let mut heights: Vec<f64> = linkage(&distances, n, LinkageMethod::Average)
+            .unwrap()
+            .iter()
+            .map(|step| step.distance)
+            .collect();
+        heights.sort_by(f64::total_cmp);
+        for (height, expected) in heights.iter().zip(fx::HCLUST_HEIGHTS_SORTED) {
+            assert_close(*height, expected, 1e-12, "hclust height");
+        }
+    }
+
+    #[test]
+    fn test_eigengenes_and_kme_match_wgcna_for_given_labels() {
+        let x = planted_expression();
+        let eigengenes = module_eigengenes(x.as_ref(), &planted_modules()).unwrap();
+        for module in 0..3 {
+            for sample in 0..fx::N_SAMPLES {
+                assert_close(
+                    eigengenes[(sample, module)],
+                    fx::ME_COLMAJOR[module * fx::N_SAMPLES + sample],
+                    1e-10,
+                    "eigengene",
+                );
+            }
+        }
+        let n_genes = x.ncols();
+        let kme = kme_matrix(x.as_ref(), eigengenes.as_ref());
+        for module in 0..3 {
+            for gene in 0..n_genes {
+                assert_close(
+                    kme[(gene, module)],
+                    fx::KME_COLMAJOR[module * n_genes + gene],
+                    1e-10,
+                    "kME",
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "known gap: adaptive_tree_cut is not DynamicTreeCut cutreeHybrid (see docs/hdwgcna-validation.md)"]
+    fn test_construct_network_partition_matches_wgcna() {
+        let x = planted_expression();
+        let params = HdWgcnaParams {
+            soft_power: Some(fx::POWER),
+            min_module_size: 10,
+            ..HdWgcnaParams::default()
+        };
+        let labels = construct_network(x.as_ref(), &params)
+            .unwrap()
+            .module_labels;
+        // Partition equality up to label permutation.
+        for a in 0..labels.len() {
+            for b in 0..labels.len() {
+                assert_eq!(
+                    labels[a] == labels[b],
+                    fx::NET_LABELS[a] == fx::NET_LABELS[b]
+                );
+            }
+        }
     }
 }
