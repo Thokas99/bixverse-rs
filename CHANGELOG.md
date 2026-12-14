@@ -5,6 +5,11 @@
 Native MiloDE per-neighbourhood differential expression, neighbourhood grouping
 and the sc_analysis::milo module layout.
 
+### Changed
+
+- MiloDE defaults to edgeR's current QL path (`legacy = false`), matching the
+  original MiloDE call. Set `MiloDeParams::edger.legacy = true` for legacy fits.
+
 ### Breaking
 
 - MiloRNhoods::index_cells is no longer guaranteed ascending: anchors are

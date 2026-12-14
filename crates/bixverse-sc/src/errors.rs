@@ -522,7 +522,9 @@ pub enum ScErrors {
     // -- MiloDE --
     /// The neighbourhood cell axis disagrees with the sample ID or reader
     /// dimensions.
-    #[error("MiloDE: neighbourhoods cover {nhood_n_cells} cells but the reader / sample axis holds {n_cells} cells")]
+    #[error(
+        "MiloDE: neighbourhoods cover {nhood_n_cells} cells but the reader / sample axis holds {n_cells} cells"
+    )]
     MiloNhoodCellAxisMismatch {
         /// Cells covered by the neighbourhood membership
         nhood_n_cells: usize,

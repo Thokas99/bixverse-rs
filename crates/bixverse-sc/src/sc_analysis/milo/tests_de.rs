@@ -1,4 +1,4 @@
-use super::de::{adjust_spatial, DeDesign};
+use super::de::{DeDesign, adjust_spatial};
 use super::*;
 
 #[test]
@@ -161,4 +161,207 @@ fn milode_preserves_pairs_and_neighbourhood_status() {
     assert_eq!(single[0].genes[0].p_value, single[0].genes[0].spatial_fdr);
     assert!(run(&[0, 0], &tested).is_err());
     assert!(run(&[0], &Tested::Coef(vec![n_coef])).is_err());
+}
+#[test]
+fn milode_matches_pinned_edger_reference_fixture() {
+    use bixverse_sc_data::store::in_memory::{InMemoryCounts, NormLayer};
+    use edge_rs::glm::test::Tested;
+
+    // MarioniLab/miloDE@8e3c91fe961797eaef76f4a395977e8ba11150dd;
+    // R 4.6.2, edgeR 4.10.7. Follows de_test_single_neighbourhood():
+    // sample pseudobulks, filterByExpr, TMM, estimateDisp, robust glmQLFit,
+    // glmQLFTest and BH. edgeR's default legacy setting is false.
+    const SAMPLES: usize = 6;
+    const CELLS_PER_SAMPLE: usize = 4;
+    const N_CELLS: usize = SAMPLES * CELLS_PER_SAMPLE;
+    const N_GENES: usize = 5;
+    const NHOOD_COUNTS: [[u32; SAMPLES]; N_GENES] = [
+        [12, 11, 13, 30, 31, 29],
+        [30, 28, 32, 12, 13, 11],
+        [20, 22, 18, 21, 19, 20],
+        [9, 20, 11, 20, 8, 17],
+        [0, 0, 0, 0, 0, 0],
+    ];
+    const INNER_COUNTS: [[u32; SAMPLES]; N_GENES] = [
+        [8, 7, 9, 20, 20, 19],
+        [20, 19, 22, 8, 8, 7],
+        [13, 15, 12, 14, 13, 13],
+        [6, 13, 8, 13, 5, 11],
+        [0, 0, 0, 0, 0, 0],
+    ];
+
+    let mut dense = vec![0u32; N_CELLS * N_GENES];
+    for sample in 0..SAMPLES {
+        for gene in 0..N_GENES {
+            let outer = NHOOD_COUNTS[gene][sample];
+            let inner = INNER_COUNTS[gene][sample];
+            for cell in 0..CELLS_PER_SAMPLE - 1 {
+                dense[(sample * CELLS_PER_SAMPLE + cell) * N_GENES + gene] =
+                    inner / 3 + if (cell as u32) < inner % 3 { 1 } else { 0 };
+            }
+            dense[(sample * CELLS_PER_SAMPLE + CELLS_PER_SAMPLE - 1) * N_GENES + gene] =
+                outer - inner;
+        }
+    }
+
+    let mut data = Vec::new();
+    let mut indices = Vec::new();
+    let mut indptr = vec![0u64];
+    for row in dense.chunks_exact(N_GENES) {
+        for (gene, &count) in row.iter().enumerate() {
+            if count > 0 {
+                data.push(count);
+                indices.push(gene as u32);
+            }
+        }
+        indptr.push(data.len() as u64);
+    }
+    let counts = CompressedSparseData2::<u32, f32>::from_parts(
+        data,
+        indices,
+        indptr,
+        None,
+        CompressedSparseFormat::Csr,
+        (N_CELLS, N_GENES),
+    );
+    let store = InMemoryCounts::new(
+        &counts.data,
+        &counts.indices,
+        counts
+            .indptr
+            .iter()
+            .map(|&offset| offset as usize)
+            .collect(),
+        true,
+        counts.shape,
+        NormLayer::Derived { target_size: 1e4 },
+        Some(1e4),
+    )
+    .unwrap();
+    let reader = store.cells();
+
+    let mut nhoods_i = (0..N_CELLS).collect::<Vec<_>>();
+    nhoods_i.extend((0..SAMPLES).flat_map(|sample| {
+        (0..CELLS_PER_SAMPLE - 1).map(move |cell| sample * CELLS_PER_SAMPLE + cell)
+    }));
+    let mut nhoods_j = vec![0; N_CELLS];
+    nhoods_j.extend(std::iter::repeat_n(1, SAMPLES * (CELLS_PER_SAMPLE - 1)));
+    let nhoods = MiloRNhoods {
+        index_cells: vec![0, 1],
+        nhoods_x: vec![1.0; nhoods_i.len()],
+        nhoods_i,
+        nhoods_j,
+        n_cells: N_CELLS,
+        kth_distances: vec![],
+        sample_counts: vec![],
+        nhood_overlap: vec![],
+    };
+    let sample_ids = (0..N_CELLS)
+        .map(|cell| cell / CELLS_PER_SAMPLE)
+        .collect::<Vec<_>>();
+    let design = DeDesign {
+        design: (0..SAMPLES)
+            .flat_map(|sample| [1.0, if sample >= SAMPLES / 2 { 1.0 } else { 0.0 }])
+            .collect(),
+        n_coef: 2,
+        tested: Tested::Coef(vec![1]),
+    };
+    let result = de_nhoods(
+        &reader,
+        &(0..N_GENES).collect::<Vec<_>>(),
+        &nhoods,
+        None,
+        &sample_ids,
+        &design,
+        &MiloDeParams::default(),
+    )
+    .unwrap();
+
+    let expected: [[[f64; 5]; 4]; 2] = [
+        [
+            [
+                1.01160656316015,
+                21.1967635371168,
+                2.93341803475914e-4,
+                5.8668360695183e-4,
+                2.93341803475914e-4,
+            ],
+            [
+                -1.61434785439577,
+                55.7973422318979,
+                1.3342854956276e-6,
+                5.3371419825105e-6,
+                2.89095190719321e-6,
+            ],
+            [
+                -0.30167858674704,
+                1.76055041503971,
+                2.0318195095531e-1,
+                2.7090926794041e-1,
+                2.26101775967178e-1,
+            ],
+            [
+                -0.13246732033482,
+                9.3707052097306e-2,
+                7.63463506775324e-1,
+                7.63463506775324e-1,
+                7.63463506775324e-1,
+            ],
+        ],
+        [
+            [
+                1.56758884659730,
+                51.1780722646873,
+                2.2910629964234e-6,
+                9.1642519856937e-6,
+                4.25483127907206e-6,
+            ],
+            [
+                -1.10961676910272,
+                25.5567997371604,
+                1.1705919567323e-4,
+                2.3411839134646e-4,
+                1.1705919567323e-4,
+            ],
+            [
+                0.28357977529975,
+                1.58499399289862,
+                2.26101775967178e-1,
+                3.0146903462290e-1,
+                2.26101775967178e-1,
+            ],
+            [
+                0.38418452053160,
+                8.0894306483904e-1,
+                3.8177004696560e-1,
+                3.8177004696560e-1,
+                7.09001515793261e-1,
+            ],
+        ],
+    ];
+
+    for (hood, expected) in result.iter().zip(expected) {
+        assert_eq!(hood.status, MiloDeStatus::Tested);
+        assert_eq!(
+            hood.genes.iter().map(|gene| gene.gene).collect::<Vec<_>>(),
+            [0, 1, 2, 3]
+        );
+        for (gene, expected) in hood.genes.iter().zip(expected) {
+            for (name, actual, expected) in [
+                ("logFC", gene.log_fc, expected[0]),
+                ("F", gene.f_stat, expected[1]),
+                ("PValue", gene.p_value, expected[2]),
+                ("FDR", gene.fdr, expected[3]),
+                ("spatial FDR", gene.spatial_fdr, expected[4]),
+            ] {
+                let tolerance = 1e-12 + expected.abs() * 1e-6;
+                assert!(
+                    (actual - expected).abs() <= tolerance,
+                    "nhood {}, gene {}, {name}: got {actual}, expected {expected}",
+                    hood.nhood,
+                    gene.gene,
+                );
+            }
+        }
+    }
 }

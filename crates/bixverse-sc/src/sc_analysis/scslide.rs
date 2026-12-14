@@ -1492,7 +1492,7 @@ mod tests {
     use bixverse_sc_data::store::chunk::CsrCellChunk;
     use bixverse_sc_data::store::reader::ParallelSparseReader;
     use bixverse_sc_data::store::writer::CellGeneSparseWriter;
-    use rand::Rng;
+    use rand::RngExt;
     use tempfile::NamedTempFile;
 
     /// Donors in the synthetic data; the first half are cases.

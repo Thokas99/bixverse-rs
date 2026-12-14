@@ -2,15 +2,17 @@
 
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-use bixverse_methods::methods::dge_bulk::{EdgeRQlParams, run_edger_ql_with_filter};
+use bixverse_methods::methods::dge_bulk::{
+    EdgeRQlParams, run_edger_ql_with_filter_after_estimate_disp,
+};
 use edge_rs::{
     core::filtering::FilterParams, errors::EdgeErrors, glm::test::Tested,
     utils::design::matrix_rank,
 };
 use rustc_hash::FxHashMap;
 
-use crate::sc_analysis::milo::da::check_nhood_coo;
 use super::{MiloNhoodGraph, MiloRNhoods, build_nhood_graph, spatial_fdr};
+use crate::sc_analysis::milo::da::check_nhood_coo;
 use crate::{
     mc_generation::cell_aggregation_utils::{PseudoBulk, get_pseudo_bulked_counts_dense},
     prelude::*,
@@ -29,8 +31,8 @@ pub struct MiloDeParams {
 
 impl MiloDeParams {
     /// Create new [MiloDeParams] with the given minimum cells per sample and
-    /// minimum count, using sensible edgeR defaults (`robust = true`,
-    /// `legacy = true`).
+    /// minimum count, using the current edgeR QL path (`robust = true`,
+    /// `legacy = false`).
     ///
     /// ### Params
     ///
@@ -49,7 +51,7 @@ impl MiloDeParams {
             min_count,
             edger: EdgeRQlParams {
                 robust: true,
-                legacy: true,
+                legacy: false,
                 ..Default::default()
             },
         }
@@ -286,7 +288,6 @@ pub fn de_nhoods<S: SingleCellReading>(
         .into());
     }
 
-
     let n = nhoods.index_cells.len();
     check_nhood_coo(&nhoods.nhoods_i, &nhoods.nhoods_j, n, dims.total_cells)?;
     let all: Vec<_>;
@@ -351,14 +352,8 @@ pub fn de_nhoods<S: SingleCellReading>(
                 .iter()
                 .map(|(id, cells)| (*id, cells.len()))
                 .collect();
-            result.status = fit_neighbourhood(
-                reader,
-                &genes,
-                buckets,
-                design,
-                params,
-                &mut result.genes,
-            )?;
+            result.status =
+                fit_neighbourhood(reader, &genes, buckets, design, params, &mut result.genes)?;
         }
         if result.status == MiloDeStatus::Tested {
             let slot = overlap_input.index_cells.len();
@@ -404,7 +399,11 @@ fn fit_neighbourhood<S: SingleCellReading>(
     let (samples, cells): (Vec<_>, Vec<_>) = buckets.into_iter().unzip();
     let design_slice: Vec<_> = samples
         .iter()
-        .flat_map(|&id| design.design[id * n_coef..(id + 1) * n_coef].iter().copied())
+        .flat_map(|&id| {
+            design.design[id * n_coef..(id + 1) * n_coef]
+                .iter()
+                .copied()
+        })
         .collect();
     if matrix_rank(&design_slice, n_samples, n_coef).map_err(MethodsErrors::from)? != n_coef {
         return Ok(MiloDeStatus::RankDeficient);
@@ -435,7 +434,7 @@ fn fit_neighbourhood<S: SingleCellReading>(
         filter: params.edger.filter && params.min_count > 0.0,
         ..params.edger
     };
-    let fit = match run_edger_ql_with_filter(
+    let fit = match run_edger_ql_with_filter_after_estimate_disp(
         &counts,
         genes.len(),
         n_samples,

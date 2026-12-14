@@ -1,8 +1,8 @@
 //! Membership on a symmetrised kNN graph and optional greedy set cover.
 
-use crate::sc_analysis::milo::da::check_nhood_coo;
 use super::{MiloRNhoods, count_nhood_cells, nhood_overlap};
 use crate::prelude::*;
+use crate::sc_analysis::milo::da::check_nhood_coo;
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
