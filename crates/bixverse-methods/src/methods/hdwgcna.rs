@@ -438,16 +438,11 @@ pub fn construct_network(
 
     let steps = linkage(&distances, n_genes, LinkageMethod::Average)?;
     drop(distances);
-    let modules: Vec<_> = adaptive_tree_cut(
-        &steps,
-        n_genes,
-        params.min_module_size,
-        params.deep_split,
-        params.detect_cut_height,
-    )
-    .into_iter()
-    .filter(|module| module.len() >= params.min_module_size)
-    .collect();
+    let modules: Vec<_> =
+        adaptive_tree_cut(&steps, n_genes, params.deep_split, params.detect_cut_height)
+            .into_iter()
+            .filter(|module| module.len() >= params.min_module_size)
+            .collect();
     let initial_eigengenes = module_eigengenes(expr, &modules)?;
     let merged_modules = merge_modules(
         &modules,
@@ -476,7 +471,6 @@ pub fn construct_network(
 fn adaptive_tree_cut(
     steps: &[LinkageStep<f64>],
     n_leaves: usize,
-    min_module_size: usize,
     deep_split: u8,
     detect_cut_height: f64,
 ) -> Vec<Vec<usize>> {
@@ -513,8 +507,6 @@ fn adaptive_tree_cut(
         let max_child_height = heights[left].max(heights[right]);
         let forced_split = heights[node] > detect_cut_height;
         let adaptive_split = span > 0.0
-            && sizes[left] >= min_module_size
-            && sizes[right] >= min_module_size
             && (heights[node] - max_child_height) / span >= min_gap
             && (max_child_height - reference_height) / span <= max_core_scatter;
         if forced_split || adaptive_split {
@@ -982,14 +974,9 @@ mod tests {
     }
 
     fn two_block_expression() -> Mat<f64> {
-        Mat::from_fn(8, 4, |i, j| {
+        Mat::from_fn(8, 6, |i, j| {
             let angle = std::f64::consts::TAU * i as f64 / 8.0;
-            let x = angle.cos();
-            let y = 0.5 * x + 0.75_f64.sqrt() * angle.sin();
-            match j {
-                0 | 1 => x,
-                _ => y,
-            }
+            if j < 3 { angle.cos() } else { angle.sin() }
         })
     }
 
@@ -1006,16 +993,24 @@ mod tests {
         let result = construct_network(expression.as_ref(), &params).unwrap();
 
         assert_eq!(result.selected_power, 1);
-        assert_eq!(result.module_labels[0], result.module_labels[1]);
-        assert_eq!(result.module_labels[2], result.module_labels[3]);
-        assert_ne!(result.module_labels[0], result.module_labels[2]);
+        assert!(
+            result.module_labels[..3]
+                .iter()
+                .all(|label| *label == result.module_labels[0])
+        );
+        assert!(
+            result.module_labels[3..]
+                .iter()
+                .all(|label| *label == result.module_labels[3])
+        );
+        assert_ne!(result.module_labels[0], result.module_labels[3]);
         assert!(result.module_labels.iter().all(|label| *label > 0));
         assert_eq!(result.module_eigengenes.nrows(), 8);
         assert_eq!(result.module_eigengenes.ncols(), 2);
-        assert_eq!(result.kme.nrows(), 4);
+        assert_eq!(result.kme.nrows(), 6);
         assert_eq!(result.kme.ncols(), 2);
         assert!(result.kme[(0, 0)] > 0.9);
-        assert!((result.kme[(0, 1)] - 0.5).abs() < 0.1);
+        assert!(result.kme[(0, 1)].abs() < 0.1);
         assert!(result.power_fits.is_empty());
     }
 
@@ -1043,7 +1038,7 @@ mod tests {
         ];
 
         assert_eq!(
-            adaptive_tree_cut(&steps, 4, 2, 4, 0.995),
+            adaptive_tree_cut(&steps, 4, 4, 0.995),
             vec![vec![0, 1, 2, 3]]
         );
     }
@@ -1054,13 +1049,13 @@ mod tests {
             LinkageStep {
                 left: 0,
                 right: 1,
-                distance: 0.1,
+                distance: 0.0,
                 size: 2,
             },
             LinkageStep {
                 left: 2,
                 right: 3,
-                distance: 0.2,
+                distance: 0.0,
                 size: 2,
             },
             LinkageStep {
@@ -1072,7 +1067,7 @@ mod tests {
         ];
 
         assert_eq!(
-            adaptive_tree_cut(&steps, 4, 2, 4, 0.995),
+            adaptive_tree_cut(&steps, 4, 4, 0.995),
             vec![vec![0, 1], vec![2, 3]]
         );
     }
@@ -1101,8 +1096,8 @@ mod tests {
         ];
         let expected = vec![vec![0, 1, 2, 3]];
 
-        assert_eq!(adaptive_tree_cut(&steps, 4, 2, 4, 0.995), expected);
-        assert_eq!(adaptive_tree_cut(&steps, 4, 2, 4, 0.995), expected);
+        assert_eq!(adaptive_tree_cut(&steps, 4, 4, 0.995), expected);
+        assert_eq!(adaptive_tree_cut(&steps, 4, 4, 0.995), expected);
     }
 
     #[test]
@@ -1116,10 +1111,10 @@ mod tests {
         };
         let result = construct_network(expression.as_ref(), &params).unwrap();
 
-        assert_eq!(result.module_labels, vec![0; 4]);
+        assert_eq!(result.module_labels, vec![0; 6]);
         assert_eq!(result.module_eigengenes.nrows(), 8);
         assert_eq!(result.module_eigengenes.ncols(), 0);
-        assert_eq!(result.kme.nrows(), 4);
+        assert_eq!(result.kme.nrows(), 6);
         assert_eq!(result.kme.ncols(), 0);
     }
 
@@ -1130,7 +1125,7 @@ mod tests {
             soft_power: Some(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 2,
-            merge_cut_height: 0.6,
+            merge_cut_height: 1.0,
             ..HdWgcnaParams::default()
         };
         let result = construct_network(expression.as_ref(), &params).unwrap();
@@ -1158,7 +1153,7 @@ mod tests {
             .collect();
 
         assert!(pearson_correlation(&mean_expression, &eigengene) > 0.0);
-        assert!(result.kme[(2, 1)] > 0.9);
+        assert!(result.kme[(3, 1)] > 0.9);
     }
 
     #[test]
@@ -1216,5 +1211,28 @@ mod tests {
         for params in invalid_params {
             assert!(construct_network(expression.as_ref(), &params).is_err());
         }
+    }
+
+    #[test]
+    fn test_construct_network_greys_small_outlier_next_to_large_module() {
+        let expression = Mat::from_fn(8, 11, |sample, gene| {
+            let angle = std::f64::consts::TAU * sample as f64 / 8.0;
+            let core = angle.cos();
+            if gene < 10 {
+                core
+            } else {
+                0.5 * core + 0.75_f64.sqrt() * angle.sin()
+            }
+        });
+        let params = HdWgcnaParams {
+            soft_power: Some(1),
+            network_type: NetworkType::Unsigned,
+            min_module_size: 10,
+            ..HdWgcnaParams::default()
+        };
+        let result = construct_network(expression.as_ref(), &params).unwrap();
+
+        assert!(result.module_labels[..10].iter().all(|label| *label == 1));
+        assert_eq!(result.module_labels[10], 0);
     }
 }
