@@ -249,18 +249,23 @@ fn correlation_matrix(expr: MatRef<'_, f64>, method: CorrelationMethod) -> Mat<f
     result
 }
 
+/// Biweight midcorrelation (`maxPOutliers = 1`, as hdWGCNA calls it).
+///
+/// A column with zero MAD has no biweight scale, so it falls back to its own mean-centred
+/// values while its partner keeps the biweight vector (WGCNA's `pearsonFallback = "individual"`,
+/// confirmed against the R oracle). Two such columns therefore give plain Pearson.
 fn biweight_correlation_matrix(expr: MatRef<'_, f64>) -> Mat<f64> {
     let n_samples = expr.nrows();
     let n_genes = expr.ncols();
-    let pearson = column_pairwise_cor(&expr, false);
-    let columns: Vec<_> = (0..n_genes)
+    let columns: Vec<(Vec<f64>, f64)> = (0..n_genes)
         .map(|j| {
             let values: Vec<_> = (0..n_samples).map(|i| expr[(i, j)]).collect();
             let center = median(&values);
             let deviations: Vec<_> = values.iter().map(|value| (value - center).abs()).collect();
             let mad = median(&deviations);
-            let weighted: Vec<_> = if mad == 0.0 {
-                Vec::new()
+            let vector: Vec<f64> = if mad == 0.0 {
+                let mean = values.iter().sum::<f64>() / n_samples as f64;
+                values.iter().map(|value| value - mean).collect()
             } else {
                 values
                     .iter()
@@ -274,12 +279,8 @@ fn biweight_correlation_matrix(expr: MatRef<'_, f64>) -> Mat<f64> {
                     })
                     .collect()
             };
-            let norm = weighted
-                .iter()
-                .map(|value| value * value)
-                .sum::<f64>()
-                .sqrt();
-            (weighted, norm, mad == 0.0 || norm == 0.0)
+            let norm = vector.iter().map(|value| value * value).sum::<f64>().sqrt();
+            (vector, norm)
         })
         .collect();
 
@@ -287,14 +288,9 @@ fn biweight_correlation_matrix(expr: MatRef<'_, f64>) -> Mat<f64> {
     for i in 0..n_genes {
         result[(i, i)] = 1.0;
         for j in (i + 1)..n_genes {
-            let (wx, nx, fallback_x) = &columns[i];
-            let (wy, ny, fallback_y) = &columns[j];
-            let value = if *fallback_x || *fallback_y {
-                pearson[(i, j)]
-            } else {
-                let covariance = wx.iter().zip(wy).map(|(a, b)| a * b).sum::<f64>();
-                covariance / (nx * ny)
-            };
+            let (vx, nx) = &columns[i];
+            let (vy, ny) = &columns[j];
+            let value = vx.iter().zip(vy).map(|(a, b)| a * b).sum::<f64>() / (nx * ny);
             result[(i, j)] = value;
             result[(j, i)] = value;
         }
@@ -1357,6 +1353,39 @@ mod oracle_parity {
                 assert_close(fit.mean_connectivity, mean[i], 1e-10, "mean k");
                 assert_close(fit.median_connectivity, median[i], 1e-10, "median k");
                 assert_close(fit.max_connectivity, max[i], 1e-10, "max k");
+            }
+        }
+    }
+
+    #[test]
+    fn test_bicor_with_outliers_and_zero_mad_matches_wgcna() {
+        let mut rng = Lcg(fx::EDGE_SEED);
+        let (ns, ng) = (fx::EDGE_N_SAMPLES, fx::EDGE_N_GENES);
+        let base: Vec<f64> = (0..ns).map(|_| rng.gauss()).collect();
+        let mut x = Mat::<f64>::zeros(ns, ng);
+        for j in 0..ng {
+            for s in 0..ns {
+                let shared = if [0, 4, 5].contains(&j) {
+                    1.2 * base[s]
+                } else {
+                    0.0
+                };
+                x[(s, j)] = rng.gauss() + shared;
+            }
+        }
+        x[(2, 0)] += 15.0;
+        x[(6, 1)] -= 12.0;
+        x[(10, 2)] += 20.0;
+        (0..20).for_each(|s| x[(s, 3)] = 1.0);
+        let bicor = correlation_matrix(x.as_ref(), CorrelationMethod::Bicor);
+        for j in 0..ng {
+            for i in 0..ng {
+                assert_close(
+                    bicor[(i, j)],
+                    fx::BICOR_EDGE_COLMAJOR[j * ng + i],
+                    1e-10,
+                    "bicor",
+                );
             }
         }
     }
