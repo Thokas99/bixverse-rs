@@ -665,50 +665,6 @@ impl GeneGroupStats {
     }
 }
 
-///////////////
-// MetaCells //
-///////////////
-
-/// Rank an f32 slice with average ranks for ties.
-///
-/// ### Params
-///
-/// * `vec` - Slice of `f32`
-///
-/// ### Returns
-///
-/// The ranked values as an f32 vector.
-pub fn rank_f32(vec: &[f32]) -> Vec<f32> {
-    let n = vec.len();
-    if n == 0 {
-        return Vec::new();
-    }
-
-    let mut indexed: Vec<(f32, usize)> = vec
-        .iter()
-        .copied()
-        .enumerate()
-        .map(|(i, v)| (v, i))
-        .collect();
-
-    indexed.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-
-    let mut ranks = vec![0.0_f32; n];
-    let mut i = 0;
-    while i < n {
-        let current = indexed[i].0;
-        let start = i;
-        while i < n && indexed[i].0 == current {
-            i += 1;
-        }
-        let avg_rank = (start + i + 1) as f32 / 2.0;
-        for j in start..i {
-            ranks[indexed[j].1] = avg_rank;
-        }
-    }
-    ranks
-}
-
 ///////////
 // Tests //
 ///////////

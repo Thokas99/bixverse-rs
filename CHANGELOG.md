@@ -37,7 +37,7 @@ centroids, and by ulps for other kNN searches.
   `max_nnz_in_memory`. `ChunkCodec::Lz4` writes the same bytes as before.
 - The meta cell twins are gone: `mc_processing` and every `mc_analysis` module
   but `metacell_density`, `ucell::calculate_ucell_in_memory`,
-  `fast_ranking::rank_within_rows_f32` and the GPU
+  `fast_ranking::rank_within_rows_f32` and `rank_f32` and the GPU
   `run_scenic_grn_in_memory_gpu` and `sanity_bonsai_mc_gpu`. Meta cells run
   the single-cell drivers over `InMemoryCounts` instead. `nmf_*_run_mc` are
   `nmf_*_run_sparse`, which take CSR or CSC.
