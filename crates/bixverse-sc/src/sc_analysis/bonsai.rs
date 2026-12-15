@@ -352,18 +352,29 @@ pub fn read_count_chunk<G: SingleCellReading>(
 ) -> Result<Option<(CountMatrix, Vec<usize>)>, ScErrors> {
     // filtering renumbers cells by their position in `cell_set`, in ascending
     // order, which is the layout `CountMatrix` requires
-    let csc: CompressedSparseData2<u32, f32> =
+    let mut csc: CompressedSparseData2<u32, f32> =
         gene_reader.read_genes_sparse(genes, Some(cell_set), &DataLayerReturn::Raw)?;
 
-    // An empty gene owns no entries, so dropping it only drops its pointer.
+    // compact explicit zeros out in place (an in-memory matrix may store
+    // them), then drop the genes left without entries
     let mut indptr: Vec<usize> = vec![0];
     let mut kept: Vec<usize> = Vec::with_capacity(genes.len());
-    for (&gene, w) in genes.iter().zip(csc.indptr.windows(2)) {
-        if w[1] > w[0] {
-            indptr.push(w[1] as usize);
+    let mut write = 0;
+    for (j, &gene) in genes.iter().enumerate() {
+        for p in csc.indptr[j] as usize..csc.indptr[j + 1] as usize {
+            if csc.data[p] > 0 {
+                csc.data[write] = csc.data[p];
+                csc.indices[write] = csc.indices[p];
+                write += 1;
+            }
+        }
+        if write > indptr[indptr.len() - 1] {
+            indptr.push(write);
             kept.push(gene);
         }
     }
+    csc.data.truncate(write);
+    csc.indices.truncate(write);
 
     if kept.is_empty() {
         return Ok(None);
@@ -427,14 +438,13 @@ where
     )
 }
 
-/// The chunk loop behind [`stream_sanity`], for any source of count chunks.
+/// The chunk loop behind [`stream_sanity`].
 ///
 /// ### Params
 ///
 /// * `gene_indices` - Genes to run, 0-indexed
 /// * `gene_chunk` - Genes per chunk
-/// * `cell_totals` - Total UMI count of every cell (or metacell) over all
-///   genes
+/// * `cell_totals` - Total UMI count of every cell over all genes
 /// * `verbosity` - How much to print
 /// * `read_chunk` - One chunk's counts and the input gene index of each of its
 ///   columns, `None` if every gene in it was empty

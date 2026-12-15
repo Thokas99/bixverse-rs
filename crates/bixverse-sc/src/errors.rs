@@ -532,8 +532,7 @@ pub enum ScErrors {
     DgeUnknownAlternative(String),
 
     // -- MiloDE --
-    /// The neighbourhood cell axis disagrees with the sample ID or reader
-    /// dimensions.
+    /// The neighbourhood cell axis disagrees with the reader's.
     #[error(
         "MiloDE: neighbourhoods cover {nhood_n_cells} cells but the reader / sample axis holds {n_cells} cells"
     )]
@@ -545,21 +544,21 @@ pub enum ScErrors {
     },
 
     /// The gene selection is invalid for MiloDE.
-    #[error("MiloDE: invalid gene selection — {reason}")]
+    #[error("MiloDE: invalid gene selection: {reason}")]
     MiloInvalidGeneSelection {
         /// What is wrong with the gene selection
         reason: String,
     },
 
     /// The MiloDE design or contrast is invalid.
-    #[error("MiloDE: invalid design or contrast — {reason}")]
+    #[error("MiloDE: invalid design or contrast: {reason}")]
     MiloInvalidDesign {
         /// What is wrong with the design or contrast
         reason: String,
     },
 
     /// MiloDE parameters are out of range.
-    #[error("MiloDE: invalid parameter — {reason}")]
+    #[error("MiloDE: invalid parameter: {reason}")]
     MiloInvalidParameter {
         /// What is wrong with the parameter
         reason: String,

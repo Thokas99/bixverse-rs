@@ -382,7 +382,7 @@ impl Operator {
         (self.csr.len(), self.csc.len())
     }
 
-    /// `Y = A X - 1 (mu^T X) - r (1^T X)^T`.
+    /// `Y = A X - 1 (mu^T X) - r (1^T X)`.
     ///
     /// ### Params
     ///

@@ -315,7 +315,7 @@ pub(crate) const GRP1_BIT: u32 = 1 << 31;
 ///
 /// ### Params
 ///
-/// * `value` - The normalised value, non-negative
+/// * `value` - The normalised value, non-negative (`-0.0` is taken as `0.0`)
 /// * `grp1` - Whether the cell is in group 1
 ///
 /// ### Returns
@@ -323,8 +323,9 @@ pub(crate) const GRP1_BIT: u32 = 1 << 31;
 /// The packed entry, see [GRP1_BIT].
 #[inline(always)]
 pub(crate) fn pack_two_group(value: f32, grp1: bool) -> u32 {
-    debug_assert!(value.to_bits() & GRP1_BIT == 0, "negative normalised value");
-    value.to_bits() | if grp1 { GRP1_BIT } else { 0 }
+    let bits = (value + 0.0).to_bits();
+    debug_assert!(bits & GRP1_BIT == 0, "negative normalised value");
+    bits | if grp1 { GRP1_BIT } else { 0 }
 }
 
 /// Rank sum of group 1 and the tie term of one gene from its packed entries.
@@ -381,7 +382,7 @@ pub(crate) fn rank_sum_two_groups(entries: &mut [u32], n_grp1: usize, nrow: usiz
 /// Group 1 occupies rows `0..n_grp1` of the CSR data and group 2 the remainder,
 /// so the caller concatenates the two groups in that order. Computes the same
 /// midranks as [fast_csr_ranking] with `rank_within_rows = false`, but reduces
-/// them to a rank sum and a tie term per gene (see [rank_sum_two_groups])
+/// them to a rank sum and a tie term per gene (see `rank_sum_two_groups`)
 /// instead of materialising the `n_genes x n_cells` rank matrix. The transient
 /// is one packed `u32` per stored value next to the CSR.
 ///
