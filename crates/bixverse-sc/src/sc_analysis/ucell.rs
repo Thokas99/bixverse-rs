@@ -695,6 +695,7 @@ mod tests {
         (1.0 - (sum - s_min) / (s_max - s_min)) as f32
     }
 
+    /// A signature with nothing missing.
     fn sig(pos: &[usize], neg: &[usize]) -> UcellSignature {
         UcellSignature {
             positive: pos.to_vec(),
@@ -921,6 +922,7 @@ mod tests {
         out
     }
 
+    /// Five cells, two score columns, three neighbours each.
     fn toy_knn() -> (Vec<f64>, Vec<u32>) {
         let scores = vec![0.1, 1.0, 0.5, 0.0, 0.9, 0.2, 0.3, 0.7, 0.0, 0.4];
         let knn = vec![1, 2, 3, 0, 4, 2, 4, 1, 0, 2, 0, 1, 3, 2, 1];
