@@ -16,6 +16,10 @@ centroids, and by ulps for other kNN searches.
   by ulps. Bonsai trees are unchanged.
 - MiloDE defaults to edgeR's current QL path (`legacy = false`), matching the
   original MiloDE call. Set `MiloDeParams::edger.legacy = true` for legacy fits.
+- `aggregate_meta_cells` derives the meta cell norm through the store's
+  `norm_value`, so it can differ by an ulp. Meta cell SCENIC with
+  `correlated` batching keeps each batch within a gene cluster, as on single
+  cells, so its importances differ at the same seed.
 
 ### Breaking
 
@@ -31,6 +35,16 @@ centroids, and by ulps for other kNN searches.
   `row_lo` argument, the first row of the block they work on.
 - `store::gene_file::write_gene_file` takes a `codec: ChunkCodec` after
   `max_nnz_in_memory`. `ChunkCodec::Lz4` writes the same bytes as before.
+- The meta cell twins are gone: `mc_processing` and every `mc_analysis` module
+  but `metacell_density`, `ucell::calculate_ucell_in_memory`,
+  `fast_ranking::rank_within_rows_f32` and the GPU
+  `run_scenic_grn_in_memory_gpu` and `sanity_bonsai_mc_gpu`. Meta cells run
+  the single-cell drivers over `InMemoryCounts` instead. `nmf_*_run_mc` are
+  `nmf_*_run_sparse`, which take CSR or CSC.
+- `fit_residuals_in_memory`, `residual_variance_in_memory` and
+  `pca_residuals_in_memory` take `&InMemoryCounts`.
+- `hvg_on_reader` is public. `InMemoryCounts::from_sparse` takes any
+  `CompressedSparseData2<T, f32>` with integral raw counts.
 
 ### Features
 

@@ -709,52 +709,6 @@ pub fn rank_f32(vec: &[f32]) -> Vec<f32> {
     ranks
 }
 
-/// Rank genes within each cell for a CSR (cells x genes) layout, f32 data.
-///
-/// ### Params
-///
-/// * `indptr` - The row indices
-/// * `indices` - The column indices
-/// * `data` - The underlying normalised data
-/// * `n_cells` - Number of cells
-/// * `n_genes` - Number of genes
-pub fn rank_within_rows_f32(
-    indptr: &[usize],
-    indices: &[usize],
-    data: &[f32],
-    n_cells: usize,
-    n_genes: usize,
-) -> Vec<Vec<f32>> {
-    (0..n_cells)
-        .into_par_iter()
-        .map(|row_idx| {
-            let start = indptr[row_idx];
-            let end = indptr[row_idx + 1];
-            let num_nonzeros = end - start;
-            let num_zeros = n_genes - num_nonzeros;
-
-            if num_nonzeros == 0 {
-                let zero_rank = (1.0 + n_genes as f32) / 2.0;
-                return vec![zero_rank; n_genes];
-            }
-
-            if num_zeros == 0 {
-                return rank_f32(&data[start..end]);
-            }
-
-            let nonzero_ranks = rank_f32(&data[start..end]);
-            let zero_rank = (1.0 + num_zeros as f32) / 2.0;
-            let mut result = vec![zero_rank; n_genes];
-
-            for (i, &col) in indices[start..end].iter().enumerate() {
-                result[col] = nonzero_ranks[i] + num_zeros as f32;
-            }
-
-            result
-        })
-        .collect()
-}
-
 ///////////
 // Tests //
 ///////////
