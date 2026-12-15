@@ -492,7 +492,10 @@ where
     }
 }
 
-impl<'a> InMemoryCounts<'a, u32, u32> {
+impl<'a, T> InMemoryCounts<'a, T, u32>
+where
+    T: Copy + ToPrimitive + Send + Sync,
+{
     /// Wrap a [`CompressedSparseData2`] of either layout.
     ///
     /// ### Params
@@ -507,7 +510,7 @@ impl<'a> InMemoryCounts<'a, u32, u32> {
     /// The counts, [`SparseErrors::Data2NotAvailable`] when the normalised
     /// layer is missing, or whatever [`Self::new`] refuses.
     pub fn from_sparse(
-        matrix: &'a CompressedSparseData2<u32, f32>,
+        matrix: &'a CompressedSparseData2<T, f32>,
         target_size: Option<f32>,
     ) -> Result<Self, ScDataErrors> {
         let norm = matrix
