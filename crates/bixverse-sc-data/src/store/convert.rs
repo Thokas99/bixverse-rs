@@ -88,10 +88,10 @@ fn conversion_target(
 
 /// Convert a v3 or v4 cell-based file to v5.
 ///
-/// Streams in batches of [`CONVERT_CELL_BATCH`] chunks, in file order, so the
+/// Streams in batches of `CONVERT_CELL_BATCH` chunks, in file order, so the
 /// original index of every chunk is kept. A v3 norm, or a verbatim v4 norm,
 /// that is the f16 rounding of the recompute is dropped (see
-/// [`snap_v3_norm`]); any other verbatim norm widens to f32 exactly.
+/// `snap_v3_norm`); any other verbatim norm widens to f32 exactly.
 ///
 /// ### Params
 ///
@@ -207,7 +207,7 @@ fn convert_cell_file_impl(
 
 /// Convert a v3 or v4 gene-based file to v5.
 ///
-/// Streams in batches of [`CONVERT_GENE_BATCH`] chunks, in file order. The
+/// Streams in batches of `CONVERT_GENE_BATCH` chunks, in file order. The
 /// output carries `cell_lib` as its library-size table.
 ///
 /// ### Params

@@ -633,7 +633,7 @@ pub struct LimmaParams {
     /// `eBayes(robust = TRUE)`.
     pub robust: bool,
     /// Count added before the log. `None` takes the route's own default,
-    /// [VOOM_PRIOR] or [TREND_PRIOR].
+    /// `VOOM_PRIOR` or `TREND_PRIOR`.
     pub prior_count: Option<f64>,
     /// Derive the lowess span from the gene count rather than reading `span`.
     /// Only the voom route fits a trend, so the other one ignores it.

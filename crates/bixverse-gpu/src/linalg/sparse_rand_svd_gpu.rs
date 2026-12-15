@@ -8,7 +8,7 @@
 //! ### Pipeline
 //!
 //! 1. Upload A in row blocks of both orientations through
-//!    [`SparseOperatorGpu`], plus `mu` and `sigma`. Past the device's
+//!    `SparseOperatorGpu`, plus `mu` and `sigma`. Past the device's
 //!    per-binding limit the matrix spans several blocks; otherwise the CSR is
 //!    built on the device from the one uploaded CSC.
 //! 2. Generate `Omega` on the host pre-scaled by `1/sigma`, upload.
