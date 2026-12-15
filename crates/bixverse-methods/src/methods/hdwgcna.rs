@@ -469,18 +469,7 @@ pub fn construct_network(
         }
     }
     modules.sort_unstable_by_key(|genes| genes[0]);
-    let initial_eigengenes = module_eigengenes(expr, &modules)?;
-    let merged_modules = merge_modules(
-        &modules,
-        initial_eigengenes.as_ref(),
-        params.merge_cut_height,
-    )?;
-    let (modules, module_eigengenes) = if merged_modules == modules {
-        (modules, initial_eigengenes)
-    } else {
-        let eigengenes = module_eigengenes(expr, &merged_modules)?;
-        (merged_modules, eigengenes)
-    };
+    let (modules, module_eigengenes) = merge_modules(expr, modules, params.merge_cut_height)?;
 
     let module_labels = module_labels(n_genes, &modules);
     let kme = kme_matrix(expr, module_eigengenes.as_ref());
@@ -552,14 +541,28 @@ fn module_eigengenes(
 }
 
 fn merge_modules(
+    expr: MatRef<'_, f64>,
+    mut modules: Vec<Vec<usize>>,
+    cut_height: f64,
+) -> Result<(Vec<Vec<usize>>, Mat<f64>), MethodsErrors> {
+    loop {
+        let eigengenes = module_eigengenes(expr, &modules)?;
+        if modules.len() < 2 {
+            return Ok((modules, eigengenes));
+        }
+        let merged = merge_modules_once(&modules, eigengenes.as_ref(), cut_height)?;
+        if merged.len() == modules.len() {
+            return Ok((modules, eigengenes));
+        }
+        modules = merged;
+    }
+}
+
+fn merge_modules_once(
     modules: &[Vec<usize>],
     eigengenes: MatRef<'_, f64>,
     merge_cut_height: f64,
 ) -> Result<Vec<Vec<usize>>, MethodsErrors> {
-    if modules.len() < 2 {
-        return Ok(modules.to_vec());
-    }
-
     let correlations = correlation_matrix(eigengenes, CorrelationMethod::Pearson);
     let mut distances = Vec::with_capacity(modules.len() * (modules.len() - 1) / 2);
     for i in 0..modules.len() {
@@ -1284,6 +1287,47 @@ mod oracle_parity {
         for (height, expected) in heights.iter().zip(fx::HCLUST_HEIGHTS_SORTED) {
             assert_close(*height, expected, 1e-12, "hclust height");
         }
+    }
+
+    #[test]
+    fn test_fixed_partition_iterative_merge_matches_wgcna() {
+        // WGCNA 1.74 mergeCloseModules: the first merge exposes a second
+        // only after PCA is recomputed. The correlated grey gene stays grey.
+        let a = [1., 1., 1., 1., -1., -1., -1., -1.];
+        let b = [1., 1., -1., -1., 1., 1., -1., -1.];
+        let c = [1., -1., 1., -1., 1., -1., 1., -1.];
+        let x = Mat::from_fn(8, 7, |i, j| match j {
+            0 | 1 => 3. * a[i] + b[i],
+            2 | 3 => 3. * a[i] - b[i],
+            4 | 5 => 4. * a[i] + 3. * c[i],
+            _ => a[i],
+        });
+        let initial = vec![vec![0, 1], vec![2, 3], vec![4, 5]];
+        for (height, expected) in [(0.19, [1, 1, 2, 2, 3, 3, 0]), (0.21, [1, 1, 1, 1, 1, 1, 0])] {
+            let (modules, eigengenes) = merge_modules(x.as_ref(), initial.clone(), height).unwrap();
+            assert_eq!(module_labels(7, &modules), expected);
+            if height == 0.21 {
+                for (i, expected) in [
+                    0.42116774826987713,
+                    0.26947676674860432,
+                    0.42116774826987691,
+                    0.26947676674860421,
+                    -0.26947676674860421,
+                    -0.42116774826987691,
+                    -0.26947676674860438,
+                    -0.42116774826987702,
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    assert_close(eigengenes[(i, 0)], expected, 1e-10, "merged eigengene");
+                }
+            }
+        }
+        let orthogonal = Mat::from_fn(8, 5, |i, j| if j == 2 || j == 3 { b[i] } else { a[i] });
+        let (modules, _) =
+            merge_modules(orthogonal.as_ref(), vec![vec![0, 1], vec![2, 3]], 1.0).unwrap();
+        assert_eq!(module_labels(5, &modules), [1, 1, 1, 1, 0]);
     }
 
     #[test]
