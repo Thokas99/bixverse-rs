@@ -408,6 +408,29 @@ pub fn construct_network(
     validate_expression(expr)?;
     validate_params(params)?;
 
+    // Like WGCNA's goodGenes, constant genes are excluded from the network and stay grey with
+    // zero kME; results are mapped back to the input gene positions.
+    let kept: Vec<usize> = (0..expr.ncols())
+        .filter(|&gene| (1..expr.nrows()).any(|sample| expr[(sample, gene)] != expr[(0, gene)]))
+        .collect();
+    if kept.len() < expr.ncols() {
+        let subset = Mat::from_fn(expr.nrows(), kept.len(), |sample, index| {
+            expr[(sample, kept[index])]
+        });
+        let mut result = construct_network(subset.as_ref(), params)?;
+        let mut labels = vec![0; expr.ncols()];
+        let mut kme = Mat::<f64>::zeros(expr.ncols(), result.kme.ncols());
+        for (index, &gene) in kept.iter().enumerate() {
+            labels[gene] = result.module_labels[index];
+            for module in 0..kme.ncols() {
+                kme[(gene, module)] = result.kme[(index, module)];
+            }
+        }
+        result.module_labels = labels;
+        result.kme = kme;
+        return Ok(result);
+    }
+
     let (selected_power, power_fits) = match params.soft_power {
         Some(power) => (power, Vec::new()),
         None => {
@@ -976,6 +999,39 @@ mod tests {
         assert!(result.kme[(0, 0)] > 0.9);
         assert!(result.kme[(0, 1)].abs() < 0.1);
         assert!(result.power_fits.is_empty());
+    }
+
+    #[test]
+    fn test_construct_network_excludes_constant_genes_and_keeps_alignment() {
+        let base = two_block_expression();
+        // A constant gene is spliced in at position 2, shifting later genes by one.
+        let expression = Mat::from_fn(8, 7, |i, j| match j {
+            0..=1 => base[(i, j)],
+            2 => 3.0,
+            _ => base[(i, j - 1)],
+        });
+        let params = HdWgcnaParams {
+            soft_power: Some(1),
+            network_type: NetworkType::Unsigned,
+            min_module_size: 2,
+            merge_cut_height: 0.2,
+            ..HdWgcnaParams::default()
+        };
+        let reference = construct_network(base.as_ref(), &params).unwrap();
+        let result = construct_network(expression.as_ref(), &params).unwrap();
+
+        let expected = [0, 1, 2, 3, 4, 5, 6].map(|j| match j {
+            2 => 0,
+            j => reference.module_labels[if j < 2 { j } else { j - 1 }],
+        });
+        assert_eq!(result.module_labels, expected);
+        assert_eq!(result.kme.nrows(), 7);
+        assert_eq!(result.kme[(2, 0)], 0.0);
+        assert_eq!(result.kme[(3, 0)], reference.kme[(2, 0)]);
+        assert_eq!(
+            result.module_eigengenes.ncols(),
+            reference.module_eigengenes.ncols()
+        );
     }
 
     #[test]
