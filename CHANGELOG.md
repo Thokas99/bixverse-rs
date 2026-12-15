@@ -63,6 +63,8 @@ centroids, and by ulps for other kNN searches.
 - The sparse PCA on wgpu and MLX (Lanczos and randomised SVD) holds the
   matrix in row blocks, so it runs past the per-array limit (about a billion
   non-zeros on wgpu, `i32::MAX` on MLX) instead of refusing.
+- `InMemoryCounts::with_minor_cache` keeps the transpose built by the first
+  read along the other axis, so later reads slice it. Off by default.
 - `plan_major_blocks`, `CompressedSparseData2::plan_minor_blocks` and
   `CompressedSparseData2::minor_band` split a compressed matrix into blocks
   of bounded non-zeros. `store::plan_nnz_ranges` does the same for rows of a

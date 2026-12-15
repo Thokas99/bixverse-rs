@@ -263,6 +263,8 @@ pub fn csr_from_parts<T: BixverseNumeric>(
 ///
 /// Borrows the NumPy buffers, so the meta cell entry points run the
 /// single-cell drivers over `counts.cells()` / `counts.genes()` directly.
+/// Gene-major reads go through a cached transpose
+/// (`InMemoryCounts::with_minor_cache`), freed when the call returns.
 ///
 /// ### Params
 ///
@@ -284,6 +286,7 @@ pub fn mc_counts<'a>(parts: McParts<'a, '_>) -> PyResult<InMemoryCounts<'a, f32,
         NormLayer::Stored(norm.c_slice()?),
         None,
     )
+    .map(InMemoryCounts::with_minor_cache)
     .map_err(|e| PyValueError::new_err(format!("invalid meta cell counts: {e}")))
 }
 

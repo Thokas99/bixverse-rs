@@ -793,6 +793,7 @@ pub fn vision<'py>(
 /// `(n_metacells, n_signatures)` `float64` scores.
 #[pyfunction]
 #[pyo3(signature = (raw, norm, indices, indptr, shape, sigs, verbose = 1))]
+#[allow(clippy::too_many_arguments)]
 pub fn mc_vision<'py>(
     py: Python<'py>,
     raw: PyReadonlyArray1<'py, f32>,
