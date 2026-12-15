@@ -400,7 +400,15 @@ fn select_power(
 
 /// Construct a one-block gene network and summarize its retained modules.
 ///
-/// Uses TOM v1 and average linkage; genes in filtered clusters receive label zero.
+/// Follows hdWGCNA's call to WGCNA's single-set `blockwiseConsensusModules`: eligible genes
+/// (see [`eligible_genes`]) are clustered on TOM v1 dissimilarity with average linkage, cut
+/// with the hybrid tree cut, trimmed by kME (`minCoreKME = 0.5`, `minCoreKMESize =
+/// min_module_size / 3`, `minKMEtoStay = 0.2`), then merged by eigengene dissimilarity.
+/// Ineligible and trimmed genes receive label zero and, if ineligible, a zero kME row.
+///
+/// WGCNA's consensus kME reassignment (`reassignThresholdPS`) is not ported: at every
+/// threshold up to 1, including hdWGCNA's default `1e-4`, it cannot move a gene (see
+/// `docs/hdwgcna-validation.md`). The trimming kME is Pearson for every `network_correlation`.
 pub fn construct_network(
     expr: MatRef<'_, f64>,
     params: &HdWgcnaParams,
@@ -408,29 +416,56 @@ pub fn construct_network(
     validate_expression(expr)?;
     validate_params(params)?;
 
-    // Like WGCNA's goodGenes, constant genes are excluded from the network and stay grey with
-    // zero kME; results are mapped back to the input gene positions.
-    let kept: Vec<usize> = (0..expr.ncols())
-        .filter(|&gene| (1..expr.nrows()).any(|sample| expr[(sample, gene)] != expr[(0, gene)]))
-        .collect();
-    if kept.len() < expr.ncols() {
-        let subset = Mat::from_fn(expr.nrows(), kept.len(), |sample, index| {
-            expr[(sample, kept[index])]
-        });
-        let mut result = construct_network(subset.as_ref(), params)?;
-        let mut labels = vec![0; expr.ncols()];
-        let mut kme = Mat::<f64>::zeros(expr.ncols(), result.kme.ncols());
-        for (index, &gene) in kept.iter().enumerate() {
-            labels[gene] = result.module_labels[index];
-            for module in 0..kme.ncols() {
-                kme[(gene, module)] = result.kme[(index, module)];
-            }
-        }
-        result.module_labels = labels;
-        result.kme = kme;
-        return Ok(result);
+    // WGCNA stops below four samples or four eligible genes (`..minNSamples`, `..minNGenes`).
+    let kept = eligible_genes(expr);
+    if expr.nrows() < 4 || kept.len() < 4 {
+        return Err(CoreErrors::InvalidArgument(
+            "hdWGCNA needs at least four samples and four genes with non-constant expression"
+                .to_owned(),
+        )
+        .into());
     }
+    if kept.len() == expr.ncols() {
+        return build_network(expr, params);
+    }
+    let subset = Mat::from_fn(expr.nrows(), kept.len(), |sample, index| {
+        expr[(sample, kept[index])]
+    });
+    let mut result = build_network(subset.as_ref(), params)?;
+    let mut labels = vec![0; expr.ncols()];
+    let mut kme = Mat::<f64>::zeros(expr.ncols(), result.kme.ncols());
+    for (index, &gene) in kept.iter().enumerate() {
+        labels[gene] = result.module_labels[index];
+        for module in 0..kme.ncols() {
+            kme[(gene, module)] = result.kme[(index, module)];
+        }
+    }
+    result.module_labels = labels;
+    result.kme = kme;
+    Ok(result)
+}
 
+/// Indices of genes WGCNA's `goodGenes` would keep for complete data: sample variance above
+/// `(1e-10 * max|x|)^2`.
+fn eligible_genes(expr: MatRef<'_, f64>) -> Vec<usize> {
+    let tolerance = 1e-10
+        * (0..expr.ncols())
+            .flat_map(|gene| (0..expr.nrows()).map(move |sample| (sample, gene)))
+            .fold(0.0_f64, |max, (sample, gene)| {
+                max.max(expr[(sample, gene)].abs())
+            });
+    (0..expr.ncols())
+        .filter(|&gene| {
+            let norm = column_statistics(expr.nrows(), |sample| expr[(sample, gene)]).1;
+            norm * norm / (expr.nrows() - 1) as f64 > tolerance * tolerance
+        })
+        .collect()
+}
+
+fn build_network(
+    expr: MatRef<'_, f64>,
+    params: &HdWgcnaParams,
+) -> Result<HdWgcnaResult, MethodsErrors> {
     let (selected_power, power_fits) = match params.soft_power {
         Some(power) => (power, Vec::new()),
         None => {
@@ -492,6 +527,7 @@ pub fn construct_network(
         }
     }
     modules.sort_unstable_by_key(|genes| genes[0]);
+    let modules = trim_modules(expr, modules, params)?;
     let (modules, module_eigengenes) = merge_modules(expr, modules, params.merge_cut_height)?;
 
     let module_labels = module_labels(n_genes, &modules);
@@ -504,6 +540,39 @@ pub fn construct_network(
         module_eigengenes,
         kme,
     })
+}
+
+/// WGCNA's module trimming. A module is deleted when fewer than `min_module_size / 3` genes
+/// (a real-valued bound) have kME above 0.5; otherwise genes with kME below 0.2 are removed and
+/// the module is deleted if fewer than `min_module_size` genes remain. kME is taken against the
+/// untrimmed eigengene, and is absolute only for unsigned networks.
+fn trim_modules(
+    expr: MatRef<'_, f64>,
+    modules: Vec<Vec<usize>>,
+    params: &HdWgcnaParams,
+) -> Result<Vec<Vec<usize>>, MethodsErrors> {
+    let kme = kme_matrix(expr, module_eigengenes(expr, &modules)?.as_ref());
+    let unsigned = params.network_type == NetworkType::Unsigned;
+    let min_core_size = params.min_module_size as f64 / 3.0;
+    Ok(modules
+        .into_iter()
+        .enumerate()
+        .filter_map(|(module, genes)| {
+            let strength = |gene: usize| {
+                let value = kme[(gene, module)];
+                if unsigned { value.abs() } else { value }
+            };
+            let core = genes.iter().filter(|&&gene| strength(gene) > 0.5).count();
+            if (core as f64) < min_core_size {
+                return None;
+            }
+            let kept: Vec<_> = genes
+                .into_iter()
+                .filter(|&gene| strength(gene) >= 0.2)
+                .collect();
+            (kept.len() >= params.min_module_size).then_some(kept)
+        })
+        .collect())
 }
 
 fn module_eigengenes(
@@ -1231,6 +1300,84 @@ mod oracle_parity {
         );
     }
 
+    mod trimming_fx {
+        include!("../../tests/hdwgcna_trimming_fixtures/mod.rs");
+    }
+
+    /// Rebuilds the seeded planted-module data of `dev/gen_hdwgcna_trimming_fixtures.R`.
+    fn trimming_expression(
+        (seed, n_samples, sizes, lo, hi, n_noise): (u64, usize, [usize; 3], f64, f64, usize),
+    ) -> Mat<f64> {
+        let mut rng = Lcg(seed);
+        let factors: Vec<Vec<f64>> = sizes
+            .iter()
+            .map(|_| (0..n_samples).map(|_| rng.gauss()).collect())
+            .collect();
+        let mut x = Mat::<f64>::zeros(n_samples, sizes.iter().sum::<usize>() + n_noise);
+        let mut gene = 0;
+        for (module, &size) in sizes.iter().enumerate() {
+            for _ in 0..size {
+                let loading = lo + (hi - lo) * rng.unif();
+                for sample in 0..n_samples {
+                    x[(sample, gene)] = loading * factors[module][sample] + rng.gauss();
+                }
+                gene += 1;
+            }
+        }
+        for _ in 0..n_noise {
+            for sample in 0..n_samples {
+                x[(sample, gene)] = rng.gauss();
+            }
+            gene += 1;
+        }
+        x
+    }
+
+    fn assert_same_partition(labels: &[usize], expected: &[u8]) {
+        assert_eq!(labels.len(), expected.len());
+        for a in 0..labels.len() {
+            for b in 0..labels.len() {
+                assert_eq!(labels[a] == labels[b], expected[a] == expected[b]);
+            }
+        }
+    }
+
+    fn trimming_case(
+        spec: (u64, usize, [usize; 3], f64, f64, usize),
+        trimmed: &[u8],
+    ) -> Vec<usize> {
+        let x = trimming_expression(spec);
+        let params = HdWgcnaParams {
+            soft_power: Some(3),
+            min_module_size: 12,
+            merge_cut_height: 0.0,
+            ..HdWgcnaParams::default()
+        };
+        let labels = construct_network(x.as_ref(), &params)
+            .unwrap()
+            .module_labels;
+        assert_same_partition(&labels, trimmed);
+        labels
+    }
+
+    #[test]
+    fn test_trimming_removes_genes_like_wgcna() {
+        let labels = trimming_case(
+            (12, 40, [30, 24, 18], 0.15, 1.3, 12),
+            &trimming_fx::A_TRIMMED,
+        );
+        assert_eq!(labels.iter().filter(|&&l| l > 0).max(), Some(&2));
+    }
+
+    #[test]
+    fn test_trimming_dissolves_module_like_wgcna() {
+        let labels = trimming_case(
+            (46, 36, [26, 20, 16], 0.05, 0.9, 10),
+            &trimming_fx::B_TRIMMED,
+        );
+        assert_eq!(labels.iter().filter(|&&l| l > 0).max(), Some(&2));
+    }
+
     #[test]
     fn test_power_table_matches_wgcna() {
         let x = planted_expression();
@@ -1445,7 +1592,6 @@ mod oracle_parity {
     }
 
     #[test]
-    #[ignore = "full WGCNA fixture also includes downstream module processing"]
     fn test_construct_network_partition_matches_wgcna() {
         let x = planted_expression();
         let params = HdWgcnaParams {
