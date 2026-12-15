@@ -387,7 +387,11 @@ fn scale_free_fit(connectivity: &[f64]) -> (f64, f64) {
     (sxy * sxy / (sxx * syy), sxy / sxx)
 }
 
-fn select_power(
+/// Lowest power above `min_power` whose scale-free fit reaches `scale_free_fit_cut`.
+///
+/// hdWGCNA's rule in `ConstructNetwork`: `subset(SFT.R.sq >= cut & Power > min_power)`, then the
+/// minimum. Where R returns `Inf` with a warning when nothing qualifies, this errors.
+pub fn select_power(
     fits: &[PowerFit],
     min_power: u32,
     scale_free_fit_cut: f64,
