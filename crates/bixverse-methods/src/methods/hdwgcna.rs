@@ -408,7 +408,8 @@ fn select_power(
 ///
 /// WGCNA's consensus kME reassignment (`reassignThresholdPS`) is not ported: at every
 /// threshold up to 1, including hdWGCNA's default `1e-4`, it cannot move a gene (see
-/// `docs/hdwgcna-validation.md`). The trimming kME is Pearson for every `network_correlation`.
+/// the hdWGCNA validation record). The trimming kME is Pearson for every `network_correlation`, which
+/// matches WGCNA only for `corType = "pearson"`, hdWGCNA's default.
 pub fn construct_network(
     expr: MatRef<'_, f64>,
     params: &HdWgcnaParams,
@@ -566,11 +567,13 @@ fn trim_modules(
             if (core as f64) < min_core_size {
                 return None;
             }
+            let n_genes = genes.len();
             let kept: Vec<_> = genes
                 .into_iter()
                 .filter(|&gene| strength(gene) >= 0.2)
                 .collect();
-            (kept.len() >= params.min_module_size).then_some(kept)
+            // WGCNA re-checks the size only when genes were removed.
+            (kept.len() == n_genes || kept.len() >= params.min_module_size).then_some(kept)
         })
         .collect())
 }
