@@ -3,7 +3,9 @@
 use bixverse_core::core::base::cors_similarity::{TomType, calc_tom, column_pairwise_cor};
 use bixverse_core::core::math::pca_svd::dense_covariance_svd;
 use bixverse_core::errors::CoreErrors;
-use bixverse_core::ml::clustering::hierarchical::{LinkageMethod, LinkageStep, linkage};
+use bixverse_core::ml::clustering::hierarchical::{LinkageMethod, linkage};
+
+use super::dynamic_tree_cut::{TreeCutParams, dynamic_tree_cut_hybrid};
 use faer::{Mat, MatRef};
 
 use crate::errors::MethodsErrors;
@@ -448,12 +450,25 @@ pub fn construct_network(
     drop(tom);
 
     let steps = linkage(&distances, n_genes, LinkageMethod::Average)?;
+    let labels = dynamic_tree_cut_hybrid(
+        &steps,
+        n_genes,
+        &distances,
+        &TreeCutParams {
+            cut_height: Some(params.detect_cut_height),
+            deep_split: params.deep_split,
+            min_cluster_size: params.min_module_size,
+            ..TreeCutParams::default()
+        },
+    )?;
     drop(distances);
-    let modules: Vec<_> =
-        adaptive_tree_cut(&steps, n_genes, params.deep_split, params.detect_cut_height)
-            .into_iter()
-            .filter(|module| module.len() >= params.min_module_size)
-            .collect();
+    let mut modules = vec![Vec::new(); labels.iter().copied().max().unwrap_or(0)];
+    for (gene, label) in labels.into_iter().enumerate() {
+        if label != 0 {
+            modules[label - 1].push(gene);
+        }
+    }
+    modules.sort_unstable_by_key(|genes| genes[0]);
     let initial_eigengenes = module_eigengenes(expr, &modules)?;
     let merged_modules = merge_modules(
         &modules,
@@ -477,86 +492,6 @@ pub fn construct_network(
         module_eigengenes,
         kme,
     })
-}
-
-fn adaptive_tree_cut(
-    steps: &[LinkageStep<f64>],
-    n_leaves: usize,
-    deep_split: u8,
-    detect_cut_height: f64,
-) -> Vec<Vec<usize>> {
-    if n_leaves == 0 {
-        return Vec::new();
-    }
-
-    let node_count = n_leaves * 2 - 1;
-    let mut children = vec![None; node_count];
-    let mut heights = vec![0.0; node_count];
-    let mut sizes = vec![1; node_count];
-    for (index, step) in steps.iter().enumerate() {
-        let node = n_leaves + index;
-        children[node] = Some((step.left, step.right));
-        heights[node] = step.distance;
-        sizes[node] = step.size;
-    }
-
-    let root = node_count - 1;
-    let mut merge_heights: Vec<_> = steps.iter().map(|step| step.distance).collect();
-    let reference_height = percentile(&mut merge_heights, 0.05);
-    let span = detect_cut_height - reference_height;
-    let min_gap = 0.25 / (f64::from(deep_split) + 1.0);
-    let max_core_scatter = 0.5 + 0.1 * f64::from(deep_split);
-    let mut pending = vec![root];
-    let mut clusters = Vec::new();
-
-    while let Some(node) = pending.pop() {
-        let Some((left, right)) = children[node] else {
-            clusters.push(vec![node]);
-            continue;
-        };
-
-        let max_child_height = heights[left].max(heights[right]);
-        let forced_split = heights[node] > detect_cut_height;
-        let adaptive_split = span > 0.0
-            && (heights[node] - max_child_height) / span >= min_gap
-            && (max_child_height - reference_height) / span <= max_core_scatter;
-        if forced_split || adaptive_split {
-            pending.push(right);
-            pending.push(left);
-        } else {
-            let mut leaves = Vec::with_capacity(sizes[node]);
-            collect_leaves(node, &children, &mut leaves);
-            leaves.sort_unstable();
-            clusters.push(leaves);
-        }
-    }
-
-    clusters.sort_by_key(|cluster| cluster[0]);
-    clusters
-}
-
-fn collect_leaves(root: usize, children: &[Option<(usize, usize)>], leaves: &mut Vec<usize>) {
-    let mut pending = vec![root];
-    while let Some(node) = pending.pop() {
-        if let Some((left, right)) = children[node] {
-            pending.push(right);
-            pending.push(left);
-        } else {
-            leaves.push(node);
-        }
-    }
-}
-
-fn percentile(values: &mut [f64], quantile: f64) -> f64 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.sort_by(f64::total_cmp);
-    let position = quantile * (values.len() - 1) as f64;
-    let lower = position.floor() as usize;
-    let upper = position.ceil() as usize;
-    let fraction = position - lower as f64;
-    values[lower] * (1.0 - fraction) + values[upper] * fraction
 }
 
 fn module_eigengenes(
@@ -1041,92 +976,6 @@ mod tests {
     }
 
     #[test]
-    fn test_adaptive_tree_cut_uses_absolute_detect_cut_height() {
-        let steps = [
-            LinkageStep {
-                left: 0,
-                right: 1,
-                distance: 0.45,
-                size: 2,
-            },
-            LinkageStep {
-                left: 2,
-                right: 3,
-                distance: 0.48,
-                size: 2,
-            },
-            LinkageStep {
-                left: 4,
-                right: 5,
-                distance: 0.5,
-                size: 4,
-            },
-        ];
-
-        assert_eq!(
-            adaptive_tree_cut(&steps, 4, 4, 0.995),
-            vec![vec![0, 1, 2, 3]]
-        );
-    }
-
-    #[test]
-    fn test_adaptive_tree_cut_splits_branches_above_absolute_height() {
-        let steps = [
-            LinkageStep {
-                left: 0,
-                right: 1,
-                distance: 0.0,
-                size: 2,
-            },
-            LinkageStep {
-                left: 2,
-                right: 3,
-                distance: 0.0,
-                size: 2,
-            },
-            LinkageStep {
-                left: 4,
-                right: 5,
-                distance: 1.0,
-                size: 4,
-            },
-        ];
-
-        assert_eq!(
-            adaptive_tree_cut(&steps, 4, 4, 0.995),
-            vec![vec![0, 1], vec![2, 3]]
-        );
-    }
-
-    #[test]
-    fn test_adaptive_tree_cut_is_deterministic_for_tied_heights() {
-        let steps = [
-            LinkageStep {
-                left: 0,
-                right: 1,
-                distance: 0.5,
-                size: 2,
-            },
-            LinkageStep {
-                left: 2,
-                right: 3,
-                distance: 0.5,
-                size: 2,
-            },
-            LinkageStep {
-                left: 4,
-                right: 5,
-                distance: 0.5,
-                size: 4,
-            },
-        ];
-        let expected = vec![vec![0, 1, 2, 3]];
-
-        assert_eq!(adaptive_tree_cut(&steps, 4, 4, 0.995), expected);
-        assert_eq!(adaptive_tree_cut(&steps, 4, 4, 0.995), expected);
-    }
-
-    #[test]
     fn test_construct_network_filters_undersized_modules_to_grey() {
         let expression = two_block_expression();
         let params = HdWgcnaParams {
@@ -1240,7 +1089,7 @@ mod tests {
     }
 
     #[test]
-    fn test_construct_network_greys_small_outlier_next_to_large_module() {
+    fn test_construct_network_keeps_singleton_joining_basic_branch_below_cut() {
         let expression = Mat::from_fn(8, 11, |sample, gene| {
             let angle = std::f64::consts::TAU * sample as f64 / 8.0;
             let core = angle.cos();
@@ -1258,8 +1107,7 @@ mod tests {
         };
         let result = construct_network(expression.as_ref(), &params).unwrap();
 
-        assert!(result.module_labels[..10].iter().all(|label| *label == 1));
-        assert_eq!(result.module_labels[10], 0);
+        assert_eq!(result.module_labels, vec![1; 11]);
     }
 }
 
@@ -1415,15 +1263,56 @@ mod oracle_parity {
                 distances.push(1.0 - tom[(j, i)]);
             }
         }
+        let steps = linkage(&distances, n, LinkageMethod::Average).unwrap();
+        let labels = dynamic_tree_cut_hybrid(
+            &steps,
+            n,
+            &distances,
+            &TreeCutParams {
+                cut_height: Some(0.995),
+                min_cluster_size: 10,
+                deep_split: 4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_tom_cut_partition(&labels);
+
         // Heights, not merge order: tied distances may merge in a different order.
-        let mut heights: Vec<f64> = linkage(&distances, n, LinkageMethod::Average)
-            .unwrap()
-            .iter()
-            .map(|step| step.distance)
-            .collect();
+        let mut heights: Vec<f64> = steps.iter().map(|step| step.distance).collect();
         heights.sort_by(f64::total_cmp);
         for (height, expected) in heights.iter().zip(fx::HCLUST_HEIGHTS_SORTED) {
             assert_close(*height, expected, 1e-12, "hclust height");
+        }
+    }
+
+    #[test]
+    fn test_construct_network_matches_cut_only_oracle_without_merging() {
+        let x = planted_expression();
+        let result = construct_network(
+            x.as_ref(),
+            &HdWgcnaParams {
+                soft_power: Some(fx::POWER),
+                min_module_size: 10,
+                merge_cut_height: 0.0,
+                ..HdWgcnaParams::default()
+            },
+        )
+        .unwrap();
+        assert_tom_cut_partition(&result.module_labels);
+    }
+
+    fn assert_tom_cut_partition(labels: &[usize]) {
+        assert_eq!(labels.len(), fx::TOM_CUT_LABELS.len());
+        for (i, &label) in labels.iter().enumerate() {
+            assert_eq!(label == 0, fx::TOM_CUT_LABELS[i] == 0, "grey gene {i}");
+            for (j, &other) in labels[..i].iter().enumerate() {
+                assert_eq!(
+                    label == other,
+                    fx::TOM_CUT_LABELS[i] == fx::TOM_CUT_LABELS[j],
+                    "genes {i} and {j}"
+                );
+            }
         }
     }
 
@@ -1456,7 +1345,7 @@ mod oracle_parity {
     }
 
     #[test]
-    #[ignore = "known gap: adaptive_tree_cut is not DynamicTreeCut cutreeHybrid (see docs/hdwgcna-validation.md)"]
+    #[ignore = "full WGCNA fixture also includes downstream module processing"]
     fn test_construct_network_partition_matches_wgcna() {
         let x = planted_expression();
         let params = HdWgcnaParams {

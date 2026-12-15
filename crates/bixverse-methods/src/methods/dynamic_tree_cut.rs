@@ -6,8 +6,7 @@
 //! clean-room: the implementer was not context-isolated from the repository. No dynamicTreeCut
 //! source was read; see `docs/provenance/hdwgcna-provenance.md`.
 //!
-//! Stage-1 partitions are checked against dynamicTreeCut 1.63-1 fixtures. The module is not yet
-//! used by `construct_network`.
+//! Stage-1 partitions are checked against dynamicTreeCut 1.63-1 fixtures.
 
 use bixverse_core::ml::clustering::hierarchical::LinkageStep;
 

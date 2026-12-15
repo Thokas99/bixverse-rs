@@ -39,6 +39,9 @@ iu <- which(upper.tri(Tm), arr.ind = TRUE)
 out <- c(out, arr("TOM_UPPER", Tm[upper.tri(Tm)]))
 h <- hclust(as.dist(1 - Tm), "average")
 out <- c(out, arr("HCLUST_HEIGHTS_SORTED", sort(h$height)))
+cut <- dynamicTreeCut::cutreeHybrid(h, 1 - Tm, cutHeight = 0.995, deepSplit = 4,
+                                  minClusterSize = 10, pamStage = FALSE, verbose = 0)
+out <- c(out, arr("TOM_CUT_LABELS", cut$labels, "u8"))
 
 me <- moduleEigengenes(X, planted, excludeGrey = FALSE)$eigengenes
 kme <- signedKME(X, me, corFnc = "cor", outputColumnName = "")
