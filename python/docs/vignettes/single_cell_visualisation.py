@@ -348,7 +348,10 @@ plt.show()
 # numbers. Same kNN graph, same attraction, same spectral init: only the
 # optimiser changes, so it's one `set_params` away. `"ibumap_moments"` is the
 # paper's own form of the field, `"ibumap"` the cheaper one. 2D only, and no
-# density term, so it does not mix with densMAP.
+# density term, so it does not mix with densMAP. On Apple Silicon,
+# `"ibumap_mlx"` runs the same optimiser on MLX, but only with a `manifolds-rs`
+# built from source with its `mlx` feature (`brew install mlx-c` first); the
+# PyPI wheel refuses it.
 
 # %%
 bv.embed.umap(

@@ -260,7 +260,8 @@ def umap(
     threads (Hogwild!). Fast, but a fixed seed no longer gives the same
     embedding twice. `optimiser="ibumap"` (or `"ibumap_moments"`, the paper's
     form) swaps negative sampling for ibUMAP's dense repulsive field on an FFT
-    grid; 2D only.
+    grid; 2D only. `"ibumap_mlx"` runs it on Apple Silicon, with a
+    `manifolds-rs` wheel built with its `mlx` feature.
 
     Args:
         sc: The experiment.

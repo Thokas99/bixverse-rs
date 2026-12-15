@@ -25,7 +25,8 @@ and for every embedding with the spectral init (`bv.embed.umap`, `densmap`,
   fold-change threshold on the QL test. The default `lfc=0.0` leaves results
   unchanged.
 - `optimiser="ibumap"` and `"ibumap_moments"` in `bv.embed.umap`, and
-  `"ibumap_gpu"` in the GPU wheel's UMAP.
+  `"ibumap_gpu"` in the GPU wheel's UMAP. `"ibumap_mlx"` in both, with a
+  `manifolds-rs` built with its `mlx` feature.
 - `bv.io.upgrade_sc_store` takes `target_size` for a store whose header lacks
   it, so its norms drop instead of widening to f32. A norm one f16 step off
   its recompute drops too, so such entries move by that step.

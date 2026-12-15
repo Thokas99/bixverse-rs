@@ -516,9 +516,8 @@ assert milo2 is not None
 
 keep = bv.de.filter_nhoods(milo2)
 print(f"{milo2.sample_counts.shape[0]} neighbourhoods, {len(keep)} after the cover")
-print(
-    f"mean cells per kept neighbourhood {milo2.sample_counts[keep].sum(axis=1).mean():.0f}"
-)
+mean_cells = milo2.sample_counts[keep].sum(axis=1).mean()
+print(f"mean cells per kept neighbourhood {mean_cells:.0f}")
 
 # %% [markdown]
 # One edgeR fit per neighbourhood, so hand it a gene set: the HVGs here. A
