@@ -25,6 +25,11 @@ if (!any(grepl("ScaleData", o@commands))) { o <- ScaleData(o, features = rowname
 o <- stage("setup", if (length(args) >= 4) SetupForWGCNA(o, gene_select = "custom", gene_list = readLines(args[4]), wgcna_name = "tutorial")
                     else SetupForWGCNA(o, gene_select = "fraction", fraction = 0.05, wgcna_name = "tutorial"))
 writeLines(GetWGCNAGenes(o), "genes_selected.txt")
+# Seurat's `[` (used per group inside MetacellsByGroups) resets the RNG to a fixed state, so set.seed() above does
+# not change the metacells: every seed gives the same draw. HDWGCNA_RESEED_METACELLS=1 reseeds at each group's entry,
+# which makes the draw depend on <seed> (the R-vs-R spread yardstick). Unset, outputs are the package's own result.
+if (nzchar(Sys.getenv("HDWGCNA_RESEED_METACELLS")))
+  trace("ConstructMetacells", tracer = bquote(set.seed(.(seed))), print = FALSE, where = asNamespace("hdWGCNA"))
 o <- stage("metacells", MetacellsByGroups(o, group.by = c("cell_type", "Sample"), reduction = "harmony", k = 25, max_shared = 10, ident.group = "cell_type"))
 o <- stage("normalise", NormalizeMetacells(o))
 mc <- GetMetacellObject(o)

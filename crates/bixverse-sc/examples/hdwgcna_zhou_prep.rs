@@ -69,6 +69,37 @@ fn r_params_power(reference: &Path) -> Result<String, Box<dyn Error>> {
         .to_owned())
 }
 
+/// Number of non-grey modules (label 0 is grey).
+fn n_modules(labels: &[usize]) -> usize {
+    labels
+        .iter()
+        .filter(|&&l| l > 0)
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
+/// Hubert-Arabie adjusted Rand index of two labelings of the same genes (grey counts as a class).
+fn adjusted_rand_index(a: &[usize], b: &[usize]) -> f64 {
+    let choose2 = |n: usize| (n * n.saturating_sub(1) / 2) as f64;
+    let (mut joint, mut ra, mut rb): (
+        FxHashMap<(usize, usize), usize>,
+        FxHashMap<_, usize>,
+        FxHashMap<_, usize>,
+    ) = Default::default();
+    for (&x, &y) in a.iter().zip(b) {
+        *joint.entry((x, y)).or_default() += 1;
+        *ra.entry(x).or_default() += 1;
+        *rb.entry(y).or_default() += 1;
+    }
+    let index: f64 = joint.values().map(|&n| choose2(n)).sum();
+    let (sa, sb): (f64, f64) = (
+        ra.values().map(|&n| choose2(n)).sum(),
+        rb.values().map(|&n| choose2(n)).sum(),
+    );
+    let expected = sa * sb / choose2(a.len());
+    (index - expected) / (0.5 * (sa + sb) - expected)
+}
+
 /// High-water resident set of this process, from `/proc/self/status` (Linux).
 fn peak_rss_gib() -> f64 {
     fs::read_to_string("/proc/self/status")
@@ -251,37 +282,19 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|l| l.split('\t').nth(1).unwrap().to_owned())
         .collect();
     assert_eq!(r_modules.len(), net.module_labels.len());
-    // Modules are named differently on the two sides: compare the partitions through the best
-    // Rust label per R module and count genes outside it.
-    let mut table: FxHashMap<(&str, usize), usize> = FxHashMap::default();
-    for (r, &l) in r_modules.iter().zip(&net.module_labels) {
-        *table.entry((r.as_str(), l)).or_default() += 1;
-    }
-    let mut r_names: Vec<&str> = r_modules.iter().map(String::as_str).collect();
-    r_names.sort();
-    r_names.dedup();
-    let agree: usize = r_names
+    let mut names: Vec<&str> = r_modules.iter().map(String::as_str).collect();
+    names.sort();
+    names.dedup();
+    let r_ids: Vec<usize> = r_modules
         .iter()
-        .map(|r| {
-            table
-                .iter()
-                .filter(|((n, _), _)| n == r)
-                .map(|(_, c)| *c)
-                .max()
-                .unwrap()
-        })
-        .sum();
+        .map(|m| names.iter().position(|n| n == m).unwrap())
+        .collect();
     println!(
-        "construct_network on R datExpr: power {}, {} modules (R {}), {}/{} genes in the matching module, {:.1}s",
+        "construct_network on R datExpr: power {}, {} modules (R {}), ARI vs R {:.4}, {:.1}s",
         net.selected_power,
-        net.module_labels
-            .iter()
-            .filter(|&&l| l > 0)
-            .collect::<std::collections::BTreeSet<_>>()
-            .len(),
-        r_names.iter().filter(|r| **r != "grey").count(),
-        agree,
-        r_modules.len(),
+        n_modules(&net.module_labels),
+        names.iter().filter(|n| **n != "grey").count(),
+        adjusted_rand_index(&net.module_labels, &r_ids),
         t.elapsed().as_secs_f64()
     );
     println!("peak RSS so far: {:.2} GiB", peak_rss_gib());
@@ -343,6 +356,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             inh.len(),
             r2(7),
             r2(8)
+        );
+        // Stochastic end to end: Rust metacells -> Rust network, against R's own network.
+        let net = construct_network(dat.as_ref(), &HdWgcnaParams::default())?;
+        println!(
+            "seed {seed}: construct_network power {}, {} modules, ARI vs R seed-1 network {:.4}",
+            net.selected_power,
+            n_modules(&net.module_labels),
+            adjusted_rand_index(&net.module_labels, &r_ids)
         );
     }
     println!("peak RSS: {:.2} GiB", peak_rss_gib());
