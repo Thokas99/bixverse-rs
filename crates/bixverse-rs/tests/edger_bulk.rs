@@ -271,10 +271,7 @@ fn test_run_edger_binomial_finds_the_shifted_population() {
         300.0, 310.0, 290.0, 295.0, 305.0, 300.0, //
         100.0, 95.0, 105.0, 98.0, 102.0, 100.0,
     ];
-    let failures: Vec<f64> = successes
-        .chunks_exact(N_SAMPLES)
-        .flat_map(|row| row.iter().map(|s| 1000.0 - s).collect::<Vec<_>>())
-        .collect();
+    let failures: Vec<f64> = successes.iter().map(|s| 1000.0 - s).collect();
     let design: Vec<f64> = (0..N_SAMPLES)
         .flat_map(|s| [1.0, if s < 3 { 0.0 } else { 1.0 }])
         .collect();
