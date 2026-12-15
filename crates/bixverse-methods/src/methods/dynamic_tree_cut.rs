@@ -6,9 +6,8 @@
 //! clean-room: the implementer was not context-isolated from the repository. No dynamicTreeCut
 //! source was read; see `docs/provenance/hdwgcna-provenance.md`.
 //!
-//! STATUS: partially compatible. Thresholds (`deepSplit` mapping, reference height, cut height) and
-//! the core size match R exactly, but 17 of 90 reference partitions still differ, so the oracle
-//! tests are `#[ignore]`d and `construct_network` does not use this module yet.
+//! Stage-1 partitions are checked against dynamicTreeCut 1.63-1 fixtures. The module is not yet
+//! used by `construct_network`.
 
 use bixverse_core::ml::clustering::hierarchical::LinkageStep;
 
@@ -96,9 +95,10 @@ pub fn resolve_criteria(
     sorted.sort_by(f64::total_cmp);
     let ref_height = lower_quantile(&sorted, 0.05);
     let max_height = sorted[sorted.len() - 1];
-    let cut_height = params
-        .cut_height
-        .unwrap_or_else(|| 0.99 * (max_height - ref_height) + ref_height);
+    let cut_height = params.cut_height.map_or_else(
+        || 0.99 * (max_height - ref_height) + ref_height,
+        |height| height.min(max_height),
+    );
     let span = cut_height - ref_height;
     let x = DEEP_SPLIT_CORE_SCATTER[usize::from(params.deep_split)];
     let max_abs_core_scatter = params
@@ -119,17 +119,40 @@ pub fn resolve_criteria(
     })
 }
 
-/// An open branch: objects in the order they joined, with the height of each join.
-struct Branch {
-    members: Vec<(usize, f64)>,
-    max_height: f64,
+/// A basic branch preserves absorption order. A composite only needs its total size.
+enum Branch {
+    Basic(Vec<usize>),
+    Composite(usize),
+}
+
+impl Branch {
+    fn len(&self) -> usize {
+        match self {
+            Self::Basic(members) => members.len(),
+            Self::Composite(size) => *size,
+        }
+    }
+
+    fn absorb(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Basic(mut members), Self::Basic(other)) => {
+                members.extend(other);
+                Self::Basic(members)
+            }
+            (a, b) => Self::Composite(a.len() + b.len()),
+        }
+    }
+
+    fn finish(self, clusters: &mut Vec<Vec<usize>>) {
+        if let Self::Basic(members) = self {
+            clusters.push(members);
+        }
+    }
 }
 
 enum Node {
     Leaf(usize),
     Open(Branch),
-    /// A finished cluster; the label is its index in the cluster list.
-    Closed,
 }
 
 /// Cut an average-linkage tree.
@@ -159,15 +182,21 @@ pub fn dynamic_tree_cut_hybrid(
         distances[n * a - a * (a + 1) / 2 + (b - a - 1)]
     };
 
-    // Mean pairwise distance of a branch's core: its first `ceil(N0/2 + sqrt(N - N0/2))` objects.
+    // Core size inferred from R merge diagnostics using known prefix scatters.
     let core_scatter = |branch: &Branch| -> f64 {
-        let size = branch.members.len();
+        // A composite contributes zero scatter and is never emitted as a cluster.
+        let Branch::Basic(members) = branch else {
+            return 0.0;
+        };
+        let size = members.len();
         let n0 = params.min_cluster_size as f64;
-        let core = ((n0 / 2.0 + (size as f64 - n0 / 2.0).sqrt()).ceil() as usize).min(size);
-        let objects: Vec<usize> = branch.members[..core]
-            .iter()
-            .map(|member| member.0)
-            .collect();
+        let base = n0 / 2.0;
+        let core = if size as f64 <= base + 1.0 {
+            size
+        } else {
+            ((base + (size as f64 - base - 1.0).sqrt()) as usize + 1).min(size)
+        };
+        let objects = &members[..core];
         let pairs = core * core.saturating_sub(1) / 2;
         if pairs == 0 {
             return f64::INFINITY;
@@ -181,32 +210,15 @@ pub fn dynamic_tree_cut_hybrid(
         total / pairs as f64
     };
 
-    // A branch is a cluster when it is large enough, lies below the cut height, and its core is
-    // tight and separated from the join that attaches it.
-    let is_cluster = |branch: &Branch, attach: f64| -> bool {
-        if branch.members.len() < params.min_cluster_size || branch.max_height > criteria.cut_height
-        {
-            return false;
+    // R keeps branches at equality separate, but labels only strict scatter/gap passes.
+    let classify = |branch: &Branch, attach: f64| -> Option<bool> {
+        if branch.len() < params.min_cluster_size {
+            return None;
         }
         let scatter = core_scatter(branch);
-        attach - scatter > criteria.min_abs_gap && scatter <= criteria.max_abs_core_scatter
-    };
-
-    // Union of two branches. The larger branch's objects come first; on equal sizes the branch with
-    // the tighter core does (both established against the R package, dev/probes/dtc_exp7_order.R
-    // and dtc_exp9_equal.R). Heights do not decide the order.
-    let join = |mut x: Branch, mut y: Branch, height: f64| -> Branch {
-        let swap = match y.members.len().cmp(&x.members.len()) {
-            std::cmp::Ordering::Greater => true,
-            std::cmp::Ordering::Equal => core_scatter(&y) < core_scatter(&x),
-            std::cmp::Ordering::Less => false,
-        };
-        if swap {
-            std::mem::swap(&mut x, &mut y);
-        }
-        x.members.extend(y.members);
-        x.max_height = height;
-        x
+        let gap = attach - scatter;
+        (gap >= criteria.min_abs_gap && scatter <= criteria.max_abs_core_scatter)
+            .then_some(gap > criteria.min_abs_gap && scatter < criteria.max_abs_core_scatter)
     };
 
     let mut nodes: Vec<Option<Node>> = (0..n).map(|i| Some(Node::Leaf(i))).collect();
@@ -215,68 +227,54 @@ pub fn dynamic_tree_cut_hybrid(
 
     for (k, step) in steps.iter().enumerate() {
         let height = step.distance;
+        if height > criteria.cut_height {
+            break;
+        }
         let left = nodes[step.left].take().expect("left child visited once");
         let right = nodes[step.right].take().expect("right child visited once");
-        let merged = match (left, right) {
-            (Node::Leaf(a), Node::Leaf(b)) => Node::Open(Branch {
-                members: vec![(a, height), (b, height)],
-                max_height: height,
-            }),
+        let branch = match (left, right) {
+            (Node::Leaf(a), Node::Leaf(b)) => Branch::Basic(vec![a, b]),
             (Node::Leaf(a), Node::Open(mut branch)) | (Node::Open(mut branch), Node::Leaf(a)) => {
-                branch.members.push((a, height));
-                branch.max_height = height;
-                Node::Open(branch)
-            }
-            // An object joining a finished cluster is not assigned to it.
-            (Node::Leaf(_), Node::Closed) | (Node::Closed, Node::Leaf(_)) => Node::Closed,
-            // Above the cut height branches never join: each is a cluster or stays unassigned.
-            (Node::Open(x), Node::Open(y)) if height > criteria.cut_height => {
-                for branch in [x, y] {
-                    if is_cluster(&branch, height) {
-                        clusters.push(branch.members.iter().map(|m| m.0).collect());
-                    }
+                match &mut branch {
+                    Branch::Basic(members) => members.push(a),
+                    Branch::Composite(size) => *size += 1,
                 }
-                Node::Closed
+                branch
             }
-            (Node::Open(x), Node::Closed) | (Node::Closed, Node::Open(x))
-                if height > criteria.cut_height =>
-            {
-                if is_cluster(&x, height) {
-                    clusters.push(x.members.iter().map(|m| m.0).collect());
+            (Node::Open(mut larger), Node::Open(mut smaller)) => {
+                // The right child is treated as the larger branch when sizes tie.
+                if smaller.len() >= larger.len() {
+                    std::mem::swap(&mut larger, &mut smaller);
                 }
-                Node::Closed
-            }
-            (Node::Open(x), Node::Open(y)) => {
                 if height < criteria.min_abs_split_height {
-                    Node::Open(join(x, y, height))
-                } else {
-                    let (x_ok, y_ok) = (is_cluster(&x, height), is_cluster(&y, height));
-                    if x_ok && y_ok {
-                        clusters.push(x.members.iter().map(|m| m.0).collect());
-                        clusters.push(y.members.iter().map(|m| m.0).collect());
-                        Node::Closed
+                    larger.absorb(smaller)
+                } else if let Some(label_smaller) = classify(&smaller, height) {
+                    if let Some(label_larger) = classify(&larger, height) {
+                        let size = larger.len() + smaller.len();
+                        if label_larger {
+                            larger.finish(&mut clusters);
+                        }
+                        if label_smaller {
+                            smaller.finish(&mut clusters);
+                        }
+                        Branch::Composite(size)
                     } else {
-                        Node::Open(join(x, y, height))
+                        smaller.absorb(larger)
                     }
-                }
-            }
-            (Node::Open(x), Node::Closed) | (Node::Closed, Node::Open(x)) => {
-                if height >= criteria.min_abs_split_height && is_cluster(&x, height) {
-                    clusters.push(x.members.iter().map(|m| m.0).collect());
-                    Node::Closed
                 } else {
-                    Node::Open(x)
+                    larger.absorb(smaller)
                 }
             }
-            (Node::Closed, Node::Closed) => Node::Closed,
         };
-        nodes[n + k] = Some(merged);
+        nodes[n + k] = Some(Node::Open(branch));
     }
 
-    // The root has no join above it; it is tested against the cut height.
-    if let Some(Node::Open(root)) = nodes[2 * n - 2].take() {
-        if is_cluster(&root, criteria.cut_height) {
-            clusters.push(root.members.iter().map(|m| m.0).collect());
+    // Above-cut joins never occur. Test every surviving branch at the cut height.
+    for node in nodes.into_iter().flatten() {
+        if let Node::Open(branch) = node {
+            if classify(&branch, criteria.cut_height) == Some(true) {
+                branch.finish(&mut clusters);
+            }
         }
     }
 
@@ -302,6 +300,65 @@ mod oracle_parity {
 
     mod fx {
         include!("../../tests/dynamictreecut_fixtures/mod.rs");
+    }
+
+    #[test]
+    fn test_cut_height_and_threshold_boundaries_match_oracle() {
+        // Two six-object branches of scatter 1 merge at height 10.
+        let mut steps = Vec::new();
+        for start in [0, 6] {
+            let mut left = start;
+            for right in start + 1..start + 6 {
+                steps.push(LinkageStep {
+                    left,
+                    right,
+                    distance: 1.0,
+                    size: right - start + 1,
+                });
+                left = 11 + steps.len();
+            }
+        }
+        steps.push(LinkageStep {
+            left: 16,
+            right: 21,
+            distance: 10.0,
+            size: 12,
+        });
+        let distances: Vec<_> = (0..12)
+            .flat_map(|i| (i + 1..12).map(move |j| if i / 6 == j / 6 { 1.0 } else { 10.0 }))
+            .collect();
+        let mut params = TreeCutParams {
+            min_cluster_size: 5,
+            cut_height: Some(5.0),
+            max_abs_core_scatter: Some(4.0),
+            min_abs_gap: Some(6.0),
+            ..TreeCutParams::default()
+        };
+        let labels = dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap();
+        assert_eq!(labels, [0; 12]);
+        params.cut_height = Some(9.0);
+        let labels = dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap();
+        assert_eq!(labels, [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]);
+        params.min_abs_gap = Some(8.0);
+        assert_eq!(
+            dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap(),
+            [0; 12]
+        );
+        params.cut_height = Some(10.0);
+        params.min_abs_gap = Some(0.0);
+        params.max_abs_core_scatter = Some(1.0);
+        assert_eq!(
+            dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap(),
+            [0; 12]
+        );
+        params.cut_height = Some(20.0);
+        params.min_abs_gap = Some(11.0);
+        params.min_abs_split_height = Some(15.0);
+        params.max_abs_core_scatter = Some(100.0);
+        assert_eq!(
+            dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap(),
+            [0; 12]
+        );
     }
 
     struct Lcg(u64);
@@ -460,7 +517,6 @@ mod oracle_parity {
     macro_rules! scenario {
         ($test:ident, $name:literal, $pre:ident) => {
             #[test]
-            #[ignore = "partial parity: 17 of 90 reference partitions differ, see hdwgcna-validation.md"]
             fn $test() {
                 let labels: Vec<&[u8]> =
                     fx::$pre::LABELS.iter().map(|row| row.as_slice()).collect();
