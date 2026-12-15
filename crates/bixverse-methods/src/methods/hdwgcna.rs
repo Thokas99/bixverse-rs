@@ -113,8 +113,7 @@ pub struct HdWgcnaResult {
 /// Evaluate scale-free fit and mean connectivity at each candidate power.
 ///
 /// `expr` has samples in rows and genes in columns. Adjacency diagonals are
-/// excluded from connectivity. Constant genes have zero off-diagonal
-/// correlation.
+/// excluded from connectivity. Constant genes stay in every summary with zero connectivity.
 pub fn test_soft_powers(
     expr: MatRef<'_, f64>,
     powers: &[u32],
@@ -126,13 +125,18 @@ pub fn test_soft_powers(
 
     let correlations = correlation_matrix(expr, correlation);
     let n_genes = expr.ncols();
+    // WGCNA's pickSoftThreshold keeps constant genes in every summary but their correlation is NA,
+    // which adds no adjacency (not the 0.5^power a zero signed correlation would give).
+    let constant: Vec<bool> = (0..n_genes)
+        .map(|gene| (1..expr.nrows()).all(|s| expr[(s, gene)] == expr[(0, gene)]))
+        .collect();
     let mut fits = Vec::with_capacity(powers.len());
 
     for &power in powers {
         let mut connectivity = vec![0.0; n_genes];
         for i in 0..n_genes {
             for j in 0..n_genes {
-                if i != j {
+                if i != j && !constant[i] && !constant[j] {
                     connectivity[i] += adjacency(correlations[(i, j)], power, network_type);
                 }
             }
@@ -354,17 +358,20 @@ fn scale_free_fit(connectivity: &[f64]) -> (f64, f64) {
         counts[bin] += 1;
     }
 
+    // WGCNA::scaleFreeFitIndex keeps every bin: an empty bin, or one whose mean is zero, sits at the
+    // histogram midpoint of the unadjusted breaks, and an empty bin has frequency zero.
     let points: Vec<(f64, f64)> = (0..N_BREAKS)
-        .filter(|&bin| counts[bin] > 0)
         .map(|bin| {
-            let mean_k = sums[bin] / counts[bin] as f64;
-            (mean_k.log10(), (counts[bin] as f64 / n + 1e-9).log10())
+            let mid = min + range * (bin as f64 + 0.5) / N_BREAKS as f64;
+            let mean_k = if counts[bin] == 0 {
+                0.0
+            } else {
+                sums[bin] / counts[bin] as f64
+            };
+            let x = if mean_k == 0.0 { mid } else { mean_k };
+            (x.log10(), (counts[bin] as f64 / n + 1e-9).log10())
         })
         .collect();
-    if points.len() < 2 {
-        return (0.0, 0.0);
-    }
-
     let m = points.len() as f64;
     let mean_x = points.iter().map(|p| p.0).sum::<f64>() / m;
     let mean_y = points.iter().map(|p| p.1).sum::<f64>() / m;
@@ -426,9 +433,42 @@ pub fn construct_network(
         )
         .into());
     }
-    if kept.len() == expr.ncols() {
-        return build_network(expr, params);
-    }
+    // The power is chosen on the whole matrix, as hdWGCNA's TestSoftPowers sees datExpr before
+    // WGCNA drops constant genes.
+    let (selected_power, power_fits) = match params.soft_power {
+        Some(power) => (power, Vec::new()),
+        None => {
+            let fits = test_soft_powers(
+                expr,
+                &params.power_range,
+                params.network_type,
+                params.soft_power_correlation,
+            )?;
+            (
+                select_power(&fits, params.min_power, params.scale_free_fit_cut)?,
+                fits,
+            )
+        }
+    };
+    let params = &HdWgcnaParams {
+        soft_power: Some(selected_power),
+        ..params.clone()
+    };
+    let mut result = if kept.len() == expr.ncols() {
+        build_network(expr, params)?
+    } else {
+        build_filtered_network(expr, &kept, params)?
+    };
+    result.power_fits = power_fits;
+    Ok(result)
+}
+
+/// Builds the network on the eligible genes and expands labels and kME back to every gene.
+fn build_filtered_network(
+    expr: MatRef<'_, f64>,
+    kept: &[usize],
+    params: &HdWgcnaParams,
+) -> Result<HdWgcnaResult, MethodsErrors> {
     let subset = Mat::from_fn(expr.nrows(), kept.len(), |sample, index| {
         expr[(sample, kept[index])]
     });
@@ -821,7 +861,7 @@ mod tests {
     }
 
     #[test]
-    fn test_scale_free_fit_is_negative_slope_for_heavy_tailed_connectivity() {
+    fn test_scale_free_fit_keeps_empty_bins_like_scale_free_fit_index() {
         let mut connectivity = Vec::new();
         for (degree, count) in [
             (1.0, 100),
@@ -839,8 +879,10 @@ mod tests {
 
         let (r_squared, slope) = scale_free_fit(&connectivity);
 
-        assert!(slope < 0.0);
-        assert!(r_squared > 0.8);
+        // Nine integer degrees in ten bins leave one empty bin that scaleFreeFitIndex keeps
+        // (R: Rsquared.SFT 0.125942998607081, slope.SFT -2.95184217914314).
+        assert!((r_squared - 0.12594299860708094).abs() < 1e-12);
+        assert!((slope + 2.951842179143143).abs() < 1e-12);
     }
 
     #[test]
@@ -1412,6 +1454,93 @@ mod oracle_parity {
                 assert_close(fit.max_connectivity, max[i], 1e-10, "max k");
             }
         }
+    }
+
+    mod softpower_fx {
+        include!("../../tests/hdwgcna_softpower_fixtures/mod.rs");
+    }
+
+    /// Rebuilds the matrix of `dev/gen_hdwgcna_softpower_fixtures.R`: 25 factor-driven genes, 15 noise
+    /// genes, three constant genes and one zero-MAD gene.
+    fn softpower_expression() -> Mat<f64> {
+        let (ns, ng) = (30, 40);
+        let mut rng = Lcg(99);
+        let factor: Vec<f64> = (0..ns).map(|_| rng.gauss()).collect();
+        let mut x = Mat::<f64>::zeros(ns, ng + 4);
+        for g in 0..ng {
+            for s in 0..ns {
+                x[(s, g)] = if g < 25 { 0.8 * factor[s] } else { 0.0 } + rng.gauss();
+            }
+        }
+        for s in 0..ns {
+            x[(s, ng)] = 5.0;
+            x[(s, ng + 1)] = 5.0;
+            x[(s, ng + 2)] = 2.0;
+        }
+        let tail = rng.gauss();
+        for s in 0..ns {
+            x[(s, ng + 3)] = match s {
+                0..20 => 0.0,
+                _ => tail + (s - 19) as f64 * 0.3,
+            };
+        }
+        x
+    }
+
+    #[test]
+    fn test_power_table_with_constant_genes_matches_wgcna() {
+        let x = softpower_expression();
+        for (method, r2, slope, mean, median, max) in [
+            (
+                CorrelationMethod::Pearson,
+                &softpower_fx::COR_R2,
+                &softpower_fx::COR_SLOPE,
+                &softpower_fx::COR_MEAN_K,
+                &softpower_fx::COR_MEDIAN_K,
+                &softpower_fx::COR_MAX_K,
+            ),
+            (
+                CorrelationMethod::Bicor,
+                &softpower_fx::BICOR_R2,
+                &softpower_fx::BICOR_SLOPE,
+                &softpower_fx::BICOR_MEAN_K,
+                &softpower_fx::BICOR_MEDIAN_K,
+                &softpower_fx::BICOR_MAX_K,
+            ),
+        ] {
+            let fits = test_soft_powers(x.as_ref(), &[1, 2, 3, 6, 10], NetworkType::Signed, method)
+                .unwrap();
+            for (i, fit) in fits.iter().enumerate() {
+                assert_close(fit.scale_free_fit_r_squared, r2[i], 1e-9, "R2");
+                assert_close(fit.slope, slope[i], 1e-9, "slope");
+                assert_close(fit.mean_connectivity, mean[i], 1e-10, "mean k");
+                assert_close(fit.median_connectivity, median[i], 1e-10, "median k");
+                assert_close(fit.max_connectivity, max[i], 1e-10, "max k");
+            }
+        }
+    }
+
+    #[test]
+    fn test_auto_power_is_selected_on_all_genes_like_hdwgcna() {
+        // hdWGCNA runs TestSoftPowers on the whole datExpr; WGCNA drops constant genes only afterwards.
+        let x = softpower_expression();
+        let params = HdWgcnaParams {
+            power_range: vec![1, 2, 3, 6, 10],
+            min_power: 0,
+            scale_free_fit_cut: 0.3,
+            soft_power_correlation: CorrelationMethod::Pearson,
+            min_module_size: 5,
+            ..HdWgcnaParams::default()
+        };
+        let result = construct_network(x.as_ref(), &params).unwrap();
+        assert_eq!(result.selected_power, 10);
+        assert_eq!(result.power_fits.len(), 5);
+        assert_close(
+            result.power_fits[4].scale_free_fit_r_squared,
+            softpower_fx::COR_R2[4],
+            1e-9,
+            "R2",
+        );
     }
 
     #[test]
