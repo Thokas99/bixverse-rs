@@ -40,3 +40,29 @@ Result on 2026-12-16 in a library built by `install.R`: 8 of 8 fixtures byte-ide
 ## Rust suites
 
 Counts at the fixture canonicalisation, 2026-12-16: methods 379, sc 808. They have since grown with the review fixes; the gate numbers are in `handoff.md`.
+
+## Tree-cut early exit and random-tree parity
+
+Measured 2026-12-16 against dynamicTreeCut 1.63.1, R 4.6.2 in the pinned library (`r-env/check.R` passes). The fix and these tests were written after `treeCut.R` had been read in the review (see `provenance.md`, "Tree-cut sources read after the original implementation").
+
+**Early exit.** R's `cutreeHybrid` returns all zeros when fewer than `minClusterSize` merges lie at or below the cut (`treeCut.R` 270-276). `dynamic_tree_cut_hybrid` had no such check and labelled a branch of `min_cluster_size` objects when exactly `min_cluster_size - 1` merges were below the cut. Fix: `a3306d0c`. Regression test `test_fewer_merges_below_cut_than_min_cluster_size_gives_no_clusters` with fixture `dynamictreecut_early_exit_fixtures` (generator `gen_dtc_early_exit_fixture.R`, 7 cases for `min_cluster_size` 2 to 5, three of which cut normally and four of which exit early). It failed before the fix (labels `[1, 1, 1, 1, 1, 0, ...]` against R's all zeros) and passes after.
+
+**Random trees.** `dtc_random_parity.R` writes 600 seeded trees and R's labels; `crates/bixverse-methods/tests/dtc_random_parity.rs` (ignored by default) runs our cut on the same merge matrix, heights and distances and compares the labels exactly:
+
+```sh
+R_LIBS=<lib> Rscript dev/hdwgcna/dtc_random_parity.R <file> 600
+DTC_RANDOM_PARITY=<file> cargo test -p bixverse-methods --features dge --test dtc_random_parity -- --ignored --nocapture
+```
+
+Case `i` uses `set.seed(20261216 + i)`. Average linkage, stage 1 only (`pamStage = FALSE`), `n` in 6, 8, 12, 20, 35, 60, 100, 150; `minClusterSize` 1, 2, 3, 5, 10, 20, 30; `deepSplit` 0 to 4; cut height NULL, a quantile of the joining heights, or a joining height; families `gauss`, `grid`, `dup` (duplicated points) and `noise`, 150 each. Coverage in the generated file: 289 trees with tied joining heights (all `grid` and `dup`), 269 with two or more clusters in R's labels, 270 with R labelling everything 0, 104 explicit cuts where the early exit applies, 10 with exactly `min_cluster_size - 1` merges at or below the cut.
+
+| Outcome | With the fix | Without it (`HEAD~1` source) |
+|---|---|---|
+| identical labels | 474 | 472 |
+| identical up to renumbering | 126 | 126 |
+| real mismatch | 0 | 2 (both R all zeros, one NULL cut and one quantile cut) |
+| Rust error | 0 | 0 |
+
+The 126 renumbered cases all have at least two clusters of equal size: renumbering with all non-zero cluster sizes distinct occurs 0 times. They are the size-tie rule: this code orders equal-size clusters by lowest object index, R by branch creation order. The code does not show whether the two rules coincide on every tree; they differ on these 126.
+
+Not covered: the PAM stage and external splits (not implemented here), complete and single linkage, trees above 150 objects, non-Euclidean distances, and `deepSplit` or `minClusterSize` outside the ranges above. Other behaviours of core size 0 or 1 are included only as far as these random trees reach them.

@@ -177,7 +177,12 @@ pub fn dynamic_tree_cut_hybrid(
     let heights: Vec<f64> = steps.iter().map(|step| step.distance).collect();
     let criteria = resolve_criteria(&heights, params)?;
     // R gives up before building any branch when fewer merges than `min_cluster_size` lie at or below the cut.
-    if heights.iter().filter(|&&h| h <= criteria.cut_height).count() < params.min_cluster_size {
+    if heights
+        .iter()
+        .filter(|&&h| h <= criteria.cut_height)
+        .count()
+        < params.min_cluster_size
+    {
         return Ok(vec![0; n]);
     }
     let distance = |i: usize, j: usize| {
