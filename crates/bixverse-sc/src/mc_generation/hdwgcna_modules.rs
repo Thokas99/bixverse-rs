@@ -219,6 +219,27 @@ where
         .unwrap_or_else(|| Ok(init()))
 }
 
+/// Memory of the per-thread cross-product accumulators of `single_cell_module_eigengenes`.
+///
+/// Every thread of the fold holds one `m x m` matrix of `f64` per module of size `m`, so the
+/// largest module dominates; the final reduction briefly holds a second set, which is not counted.
+///
+/// ### Params
+///
+/// * `gene_sets` - Gene indices of every programme
+/// * `n_threads` - Rayon threads that fold cells
+///
+/// ### Returns
+///
+/// Estimated bytes, saturating.
+fn cross_product_bytes(gene_sets: &[Vec<usize>], n_threads: usize) -> usize {
+    gene_sets
+        .iter()
+        .map(|set| set.len().saturating_mul(set.len()).saturating_mul(8))
+        .fold(0usize, usize::saturating_add)
+        .saturating_mul(n_threads)
+}
+
 /// Elementwise `a += b`.
 ///
 /// ### Params
@@ -250,6 +271,10 @@ fn add_into(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
 /// cell without counts counts as all zeros. An empty gene set gives a zero column, so columns stay
 /// aligned with `gene_sets`. The gene sets must not overlap.
 ///
+/// Results are reproducible to rounding, not bit for bit: the per-thread f64 reductions merge in a
+/// scheduling-dependent order (relative differences near 1e-14). A module whose genes are all
+/// constant has an eigengene of rounding noise, about 1e-15 in absolute value.
+///
 /// Memory is the genes x genes cross-product of every gene set per thread; the cells are streamed
 /// three times (moments, cross-product, projections). Seurat's irlba PC1 and this exact one agree
 /// to the irlba tolerance, measured in the tests.
@@ -260,6 +285,10 @@ fn add_into(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
 /// * `gene_sets` - Gene indices of every programme, grey included; see `module_gene_sets`
 /// * `target_size` - `scale.factor` of `NormalizeData`
 /// * `scale_max` - `scale.max` of `ScaleData`, `10` by default in Seurat
+/// * `max_memory_bytes` - Budget for the cross-products, `None` for no limit. The estimate is
+///   `8 * sum(m^2)` bytes per rayon thread over the module sizes `m`; the call returns an error
+///   before reading any cell when it exceeds the budget, so the caller can split the module,
+///   lower the thread count or raise the budget.
 ///
 /// ### Returns
 ///
@@ -269,6 +298,7 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     gene_sets: &[Vec<usize>],
     target_size: f64,
     scale_max: f64,
+    max_memory_bytes: Option<usize>,
 ) -> Result<Mat<f64>, ScErrors> {
     let dims = reader.dims();
     let n_cells = dims.total_cells;
@@ -283,6 +313,14 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
         )));
     }
     let layout = Layout::new(gene_sets, dims.total_genes)?;
+    if let Some(budget) = max_memory_bytes {
+        let estimate = cross_product_bytes(gene_sets, rayon::current_num_threads());
+        if estimate > budget {
+            return Err(invalid(format!(
+                "the cross-products need about {estimate} bytes, over the budget of {budget}"
+            )));
+        }
+    }
     let (n_slots, n_programmes) = (layout.module_of.len(), gene_sets.len());
     let n = n_cells as f64;
 
@@ -465,6 +503,12 @@ pub fn kme_from_store<S: SingleCellReading>(
         return Err(invalid("kME needs at least two cells".to_owned()));
     }
     check_positive_finite("target_size", target_size)?;
+    let mut seen = vec![false; dims.total_cells];
+    for &c in cells.iter().filter(|&&c| c < dims.total_cells) {
+        if std::mem::replace(&mut seen[c], true) {
+            return Err(invalid(format!("cell {c} is listed more than once")));
+        }
+    }
     if let Some((c, q)) = (0..n_cells)
         .flat_map(|c| (0..eigengenes.ncols()).map(move |q| (c, q)))
         .find(|&(c, q)| !eigengenes[(c, q)].is_finite())

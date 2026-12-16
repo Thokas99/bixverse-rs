@@ -177,7 +177,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let net_genes: Vec<usize> = network.iter().map(|r| gene_index[&r[0]]).collect();
     let labels: Vec<usize> = network.iter().map(|r| programme_of(&r[1])).collect();
     // `module_gene_sets` indexes the network gene axis; the store wants its own.
-    let gene_sets: Vec<Vec<usize>> = module_gene_sets(&labels, programmes.len())
+    let gene_sets: Vec<Vec<usize>> = module_gene_sets(&labels, programmes.len())?
         .into_iter()
         .map(|set| set.into_iter().map(|g| net_genes[g]).collect())
         .collect();
@@ -191,7 +191,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Eigengenes against R's irlba and R's exact svd, independently.
     let clock = Instant::now();
-    let me = single_cell_module_eigengenes(&reader, &gene_sets, TARGET_SIZE, SCALE_MAX)?;
+    let me = single_cell_module_eigengenes(&reader, &gene_sets, TARGET_SIZE, SCALE_MAX, None)?;
     println!("eigengenes: {:.2?}", clock.elapsed());
     for (label, file) in [
         ("irlba (mes.f64)", "mes.f64"),

@@ -22,8 +22,23 @@ use bixverse_core::errors::CoreErrors;
 ///
 /// ### Returns
 ///
-/// Genes x programmes; zero where either column is constant.
-pub fn kme_matrix(expr: MatRef<'_, f64>, eigengenes: MatRef<'_, f64>) -> Mat<f64> {
+/// Genes x programmes; zero where either column is constant. An error when the two matrices have
+/// different sample counts or either holds a non-finite value (a NaN would otherwise surface as a
+/// NaN kME, which the label functions below cannot order).
+pub fn kme_matrix(
+    expr: MatRef<'_, f64>,
+    eigengenes: MatRef<'_, f64>,
+) -> Result<Mat<f64>, MethodsErrors> {
+    if expr.nrows() != eigengenes.nrows() {
+        return Err(CoreErrors::LengthMismatch {
+            name: "eigengene samples",
+            expected: expr.nrows(),
+            found: eigengenes.nrows(),
+        }
+        .into());
+    }
+    check_finite("expr", expr)?;
+    check_finite("eigengenes", eigengenes)?;
     let n_samples = expr.nrows();
     let mut result = Mat::<f64>::zeros(expr.ncols(), eigengenes.ncols());
     let gene_statistics: Vec<_> = (0..expr.ncols())
@@ -51,7 +66,29 @@ pub fn kme_matrix(expr: MatRef<'_, f64>, eigengenes: MatRef<'_, f64>) -> Mat<f64
             };
         }
     }
-    result
+    Ok(result)
+}
+
+/// Refuses a matrix holding NaN or an infinity.
+///
+/// ### Params
+///
+/// * `name` - Matrix name for the message
+/// * `matrix` - The matrix to scan
+///
+/// ### Returns
+///
+/// `Ok(())` when every entry is finite.
+fn check_finite(name: &str, matrix: MatRef<'_, f64>) -> Result<(), MethodsErrors> {
+    for column in 0..matrix.ncols() {
+        if let Some(row) = (0..matrix.nrows()).find(|&row| !matrix[(row, column)].is_finite()) {
+            return Err(CoreErrors::InvalidArgument(format!(
+                "{name} is not finite at row {row}, column {column}"
+            ))
+            .into());
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn column_statistics(n_samples: usize, value: impl Fn(usize) -> f64) -> (f64, f64) {
@@ -91,6 +128,9 @@ pub(crate) fn column_statistics(n_samples: usize, value: impl Fn(usize) -> f64) 
 ///
 /// Column indices in the order `orderMEs` returns them.
 pub fn order_eigengenes(eigengenes: MatRef<'_, f64>) -> Result<Vec<usize>, MethodsErrors> {
+    // R stops on a NaN dissimilarity; a non-finite eigengene is refused here for the same reason,
+    // whereas a constant column (undefined correlation) is the documented uncorrelated case below.
+    check_finite("eigengenes", eigengenes)?;
     let n = eigengenes.ncols();
     if n < 2 {
         return Ok((0..n).collect());
@@ -142,6 +182,7 @@ fn check_labels_and_kme(labels: &[usize], kme: MatRef<'_, f64>) -> Result<(), Me
         }
         .into());
     }
+    check_finite("kme", kme)?;
     if let Some(&label) = labels.iter().find(|&&l| l >= kme.ncols()) {
         return Err(CoreErrors::InvalidArgument(format!(
             "label {label} has no kME column (the matrix has {})",
@@ -267,7 +308,7 @@ pub fn reset_module_names(levels: &[&str], prefix: &str) -> Vec<String> {
 }
 
 /// Gene indices of every programme, grey (programme 0) first, in the form the gene-set scorers
-/// (`calculate_aucell_metacells`, `calculate_module_scores_main`) take: pass `&sets[1..]` to score
+/// (`calculate_aucell`, `calculate_ucell` signatures, `calculate_module_scores_main`) take: pass `&sets[1..]` to score
 /// the non-grey programmes. The indices address the same gene axis as `labels`; map them to the
 /// store's gene axis before scoring if that differs.
 ///
@@ -278,12 +319,18 @@ pub fn reset_module_names(levels: &[&str], prefix: &str) -> Vec<String> {
 ///
 /// ### Returns
 ///
-/// `n_programmes` index lists, each in gene order.
-///
-/// ### Panics
-///
-/// When a label is not below `n_programmes`.
-pub fn module_gene_sets(labels: &[usize], n_programmes: usize) -> Vec<Vec<usize>> {
+/// `n_programmes` index lists, each in gene order. An error when a label is not below
+/// `n_programmes`.
+pub fn module_gene_sets(
+    labels: &[usize],
+    n_programmes: usize,
+) -> Result<Vec<Vec<usize>>, MethodsErrors> {
+    if let Some(&label) = labels.iter().find(|&&label| label >= n_programmes) {
+        return Err(CoreErrors::InvalidArgument(format!(
+            "label {label} is not below the {n_programmes} programmes"
+        ))
+        .into());
+    }
     let mut sizes = vec![0usize; n_programmes];
     for &label in labels {
         sizes[label] += 1;
@@ -292,5 +339,5 @@ pub fn module_gene_sets(labels: &[usize], n_programmes: usize) -> Vec<Vec<usize>
     for (gene, &label) in labels.iter().enumerate() {
         sets[label].push(gene);
     }
-    sets
+    Ok(sets)
 }

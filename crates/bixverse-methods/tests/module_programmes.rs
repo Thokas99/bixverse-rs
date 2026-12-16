@@ -19,7 +19,7 @@ fn rowmajor(values: &[f64], ncols: usize) -> Mat<f64> {
 fn test_kme_matches_corsparse() {
     let x = rowmajor(&fx::COR_X, fx::COR_GENES);
     let y = rowmajor(&fx::COR_Y, fx::COR_PROGS);
-    let kme = kme_matrix(x.as_ref(), y.as_ref());
+    let kme = kme_matrix(x.as_ref(), y.as_ref()).unwrap();
     assert_eq!((kme.nrows(), kme.ncols()), (fx::COR_GENES, fx::COR_PROGS));
     for g in 0..fx::COR_GENES {
         for p in 0..fx::COR_PROGS {
@@ -100,6 +100,41 @@ fn test_reset_module_names_matches_reset_module_names() {
 
 #[test]
 fn test_gene_sets_partition_the_gene_axis() {
-    let sets = module_gene_sets(&[0, 2, 1, 2, 0, 3], 4);
+    let sets = module_gene_sets(&[0, 2, 1, 2, 0, 3], 4).unwrap();
     assert_eq!(sets, vec![vec![0, 4], vec![2], vec![1, 3], vec![5]]);
+}
+
+/// Inputs the reviewer used to crash or silently corrupt the label functions.
+#[test]
+fn test_invalid_inputs_are_errors_not_panics_or_silent_results() {
+    let ok = Mat::from_fn(4, 2, |i, j| (i * 3 + j) as f64);
+    // sample counts differ: used to panic inside faer
+    let short = Mat::from_fn(3, 1, |i, _| i as f64);
+    assert!(kme_matrix(ok.as_ref(), short.as_ref()).is_err());
+    // a label beyond the programme count: used to panic
+    assert!(module_gene_sets(&[0, 3], 2).is_err());
+    // NaN kME: `hub_genes` returned an empty list, `reassign_modules` moved the gene
+    let mut kme = Mat::from_fn(4, 2, |i, _| i as f64);
+    kme[(1, 1)] = f64::NAN;
+    assert!(hub_genes(&[1, 1, 1, 1], kme.as_ref(), 2).is_err());
+    assert!(reassign_modules(&[1, 1, 1, 1], kme.as_ref()).is_err());
+    // non-finite expression or eigengene: used to propagate as NaN kME
+    let mut bad = ok.clone();
+    bad[(2, 0)] = f64::INFINITY;
+    assert!(kme_matrix(bad.as_ref(), ok.as_ref()).is_err());
+    assert!(kme_matrix(ok.as_ref(), bad.as_ref()).is_err());
+    // R's orderMEs stops on a NaN dissimilarity
+    let mut nan = Mat::from_fn(6, 3, |i, j| ((i + 1) * (j + 2)) as f64 + (i % 2) as f64);
+    nan[(2, 1)] = f64::NAN;
+    assert!(order_eigengenes(nan.as_ref()).is_err());
+}
+
+/// A constant eigengene stays a documented, finite case, not an error.
+#[test]
+fn test_constant_eigengene_is_still_ordered() {
+    let mut m = Mat::from_fn(6, 3, |i, j| ((i + 1) * (j + 2)) as f64 + (i % 2) as f64);
+    for i in 0..6 {
+        m[(i, 1)] = 5.0;
+    }
+    assert_eq!(order_eigengenes(m.as_ref()).unwrap().len(), 3);
 }

@@ -577,7 +577,7 @@ fn build_network(
     let (modules, module_eigengenes) = merge_modules(expr, modules, params.merge_cut_height)?;
 
     let module_labels = module_labels(n_genes, &modules);
-    let kme = kme_matrix(expr, module_eigengenes.as_ref());
+    let kme = kme_matrix(expr, module_eigengenes.as_ref())?;
 
     Ok(HdWgcnaResult {
         selected_power,
@@ -597,7 +597,7 @@ fn trim_modules(
     modules: Vec<Vec<usize>>,
     params: &HdWgcnaParams,
 ) -> Result<Vec<Vec<usize>>, MethodsErrors> {
-    let kme = kme_matrix(expr, module_eigengenes(expr, &modules)?.as_ref());
+    let kme = kme_matrix(expr, module_eigengenes(expr, &modules)?.as_ref())?;
     let unsigned = params.network_type == NetworkType::Unsigned;
     let min_core_size = params.min_module_size as f64 / 3.0;
     Ok(modules
@@ -1676,7 +1676,7 @@ mod oracle_parity {
             }
         }
         let n_genes = x.ncols();
-        let kme = kme_matrix(x.as_ref(), eigengenes.as_ref());
+        let kme = kme_matrix(x.as_ref(), eigengenes.as_ref()).unwrap();
         for module in 0..3 {
             for gene in 0..n_genes {
                 assert_close(

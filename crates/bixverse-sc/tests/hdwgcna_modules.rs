@@ -61,8 +61,8 @@ fn max_abs(a: &Mat<f64>) -> f64 {
 
 fn eigengenes(scale_max: f64) -> Mat<f64> {
     let t = edited_toy();
-    let sets = module_gene_sets(&fx::LABELS, fx::N_PROG);
-    single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, scale_max).unwrap()
+    let sets = module_gene_sets(&fx::LABELS, fx::N_PROG).unwrap();
+    single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, scale_max, None).unwrap()
 }
 
 #[test]
@@ -197,12 +197,13 @@ fn test_sparse_eigengenes_match_the_dense_pipeline_on_degenerate_input() {
     counts[5].fill(0);
     let t = base.with_counts(&counts);
     // Both edited genes already belong to a gene set of the fixture's partition.
-    let mut sets = module_gene_sets(&fx::LABELS, fx::N_PROG);
+    let mut sets = module_gene_sets(&fx::LABELS, fx::N_PROG).unwrap();
     sets.push(Vec::new());
     // Genes outside every set still count towards each cell's total, and the target is not 1e4.
     sets[0].retain(|&g| g % 4 != 3);
     let target = 2500.0;
-    let sparse = single_cell_module_eigengenes(&t.counts().cells(), &sets, target, 10.0).unwrap();
+    let sparse =
+        single_cell_module_eigengenes(&t.counts().cells(), &sets, target, 10.0, None).unwrap();
     let dense = dense_eigengenes(&dense_data(&counts, target), &sets, 10.0);
     let rel = max_abs_diff(&sparse, &dense) / max_abs(&dense);
     assert!(rel < 1e-9, "relative gap to the dense pipeline: {rel:e}");
@@ -251,7 +252,8 @@ fn test_sparse_kme_matches_the_dense_reference_and_is_stable() {
     let dense = kme_matrix(
         Mat::from_fn(all.nrows(), genes.len(), |c, j| all[(c, genes[j])]).as_ref(),
         wide.as_ref(),
-    );
+    )
+    .unwrap();
     assert_eq!(sparse.ncols(), fx::N_PROG + 3);
     let gap = |p: usize| {
         (0..sparse.nrows())
@@ -286,8 +288,8 @@ fn test_eigengene_sign_does_not_depend_on_gene_order() {
     let t = edited_toy();
     let counts = t.counts();
     let reader = counts.cells();
-    let sets = module_gene_sets(&fx::LABELS, fx::N_PROG);
-    let reference = single_cell_module_eigengenes(&reader, &sets, TARGET, 10.0).unwrap();
+    let sets = module_gene_sets(&fx::LABELS, fx::N_PROG).unwrap();
+    let reference = single_cell_module_eigengenes(&reader, &sets, TARGET, 10.0, None).unwrap();
     let mut state = 12345u64;
     for round in 0..24 {
         let shuffled: Vec<Vec<usize>> = sets
@@ -301,7 +303,7 @@ fn test_eigengene_sign_does_not_depend_on_gene_order() {
                 s
             })
             .collect();
-        let me = single_cell_module_eigengenes(&reader, &shuffled, TARGET, 10.0).unwrap();
+        let me = single_cell_module_eigengenes(&reader, &shuffled, TARGET, 10.0, None).unwrap();
         let rel = max_abs_diff(&me, &reference) / max_abs(&reference);
         assert!(rel < 1e-9, "round {round}: relative gap {rel:e}");
     }
@@ -313,9 +315,9 @@ fn test_gene_set_and_gene_lists_are_validated() {
     let counts = t.counts();
     let reader = counts.cells();
     let overlap = vec![vec![0, 1], vec![1, 2]];
-    assert!(single_cell_module_eigengenes(&reader, &overlap, TARGET, 10.0).is_err());
+    assert!(single_cell_module_eigengenes(&reader, &overlap, TARGET, 10.0, None).is_err());
     let outside = vec![vec![toy::N_GENES]];
-    assert!(single_cell_module_eigengenes(&reader, &outside, TARGET, 10.0).is_err());
+    assert!(single_cell_module_eigengenes(&reader, &outside, TARGET, 10.0, None).is_err());
     let me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
     let all_cells: Vec<usize> = (0..me.nrows()).collect();
     assert!(kme_from_store(&reader, &all_cells, me.as_ref(), &[3, 3], TARGET).is_err());
@@ -362,7 +364,7 @@ fn test_kme_over_a_cell_subset_matches_the_dense_reference() {
         kme_from_store(&t.counts().cells(), &cells, me_sub.as_ref(), &genes, TARGET).unwrap();
     let all = dense_data(&t.dense(), TARGET);
     let rows = Mat::from_fn(cells.len(), toy::N_GENES, |i, g| all[(cells[i], g)]);
-    let dense = kme_matrix(rows.as_ref(), me_sub.as_ref());
+    let dense = kme_matrix(rows.as_ref(), me_sub.as_ref()).unwrap();
     assert!(
         max_abs_diff(&sparse, &dense) < 1e-10,
         "gap {:e}",
@@ -396,7 +398,7 @@ fn test_kme_rejects_non_finite_eigengenes() {
 fn test_one_gene_and_constant_modules_are_finite() {
     let t = edited_toy();
     let sets = vec![vec![0usize], vec![1, 2, 3]];
-    let me = single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, 10.0).unwrap();
+    let me = single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, 10.0, None).unwrap();
     assert!((0..me.nrows()).all(|c| (0..me.ncols()).all(|m| me[(c, m)].is_finite())));
     // a gene no cell expresses is constant after scaling
     let mut dense = t.dense();
@@ -408,6 +410,7 @@ fn test_one_gene_and_constant_modules_are_finite() {
         &[vec![silent], vec![8, 9]],
         TARGET,
         10.0,
+        None,
     )
     .unwrap();
     assert!((0..me.nrows()).all(|c| (0..2).all(|m| me[(c, m)].is_finite())));
@@ -419,9 +422,40 @@ fn test_non_positive_or_non_finite_scales_are_rejected() {
     let t = edited_toy();
     let sets = vec![vec![0usize, 1, 2]];
     for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
-        assert!(single_cell_module_eigengenes(&t.counts().cells(), &sets, bad, 10.0).is_err());
+        assert!(
+            single_cell_module_eigengenes(&t.counts().cells(), &sets, bad, 10.0, None).is_err()
+        );
     }
     for bad in [f64::NAN, 0.0, -1.0] {
-        assert!(single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, bad).is_err());
+        assert!(
+            single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, bad, None).is_err()
+        );
     }
+}
+
+/// The budget refuses a module whose cross-products would not fit, before any cell is read, and
+/// lets the same call through when the budget is large enough.
+#[test]
+fn test_memory_budget_refuses_oversized_modules() {
+    let t = edited_toy();
+    let sets = vec![(0..40usize).collect::<Vec<_>>()];
+    let counts = t.counts();
+    let reader = counts.cells();
+    let need = 40 * 40 * 8 * rayon::current_num_threads();
+    assert!(single_cell_module_eigengenes(&reader, &sets, TARGET, 10.0, Some(need - 1)).is_err());
+    let free = single_cell_module_eigengenes(&reader, &sets, TARGET, 10.0, None).unwrap();
+    let capped = single_cell_module_eigengenes(&reader, &sets, TARGET, 10.0, Some(need)).unwrap();
+    // thread-order rounding only: the f64 reductions are not bit-reproducible across runs
+    assert!(max_abs_diff(&free, &capped) < 1e-10);
+}
+
+/// `kme_from_store` documents distinct cells; a repeated cell used to inflate n silently.
+#[test]
+fn test_kme_rejects_duplicate_cells() {
+    let t = edited_toy();
+    let me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
+    let genes: Vec<usize> = (0..toy::N_GENES).collect();
+    let cells: Vec<usize> = (0..me.nrows()).map(|c| c % 10).collect();
+    let me_dup = Mat::from_fn(cells.len(), me.ncols(), |i, j| me[(cells[i], j)]);
+    assert!(kme_from_store(&t.counts().cells(), &cells, me_dup.as_ref(), &genes, TARGET).is_err());
 }
