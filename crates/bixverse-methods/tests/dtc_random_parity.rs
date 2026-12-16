@@ -78,7 +78,9 @@ fn test_random_trees_match_cutreehybrid() {
     let path =
         std::env::var("DTC_RANDOM_PARITY").expect("set DTC_RANDOM_PARITY to the R output file");
     let cases = parse(&std::fs::read_to_string(path).unwrap());
-    assert!(cases.len() >= 500, "only {} cases", cases.len());
+    // The random set must hold at least 500 trees; the real-tree file has a handful, so it lowers the floor.
+    let floor: usize = std::env::var("DTC_PARITY_MIN_CASES").map_or(500, |v| v.parse().unwrap());
+    assert!(cases.len() >= floor, "only {} cases", cases.len());
 
     let (mut exact, mut renumbered) = (0, 0);
     let mut renumbered_distinct: Vec<&Case> = Vec::new();
