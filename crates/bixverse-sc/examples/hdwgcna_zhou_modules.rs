@@ -50,7 +50,10 @@ fn read_matrix(path: &Path) -> Result<Mat<f64>, Box<dyn Error>> {
 }
 
 /// Header and rows of a tab-separated file.
-fn read_tsv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), Box<dyn Error>> {
+/// Header and rows of a tab-separated file.
+type Table = (Vec<String>, Vec<Vec<String>>);
+
+fn read_tsv(path: &Path) -> Result<Table, Box<dyn Error>> {
     let text = fs::read_to_string(path)?;
     let mut lines = text
         .lines()
