@@ -54,7 +54,3 @@ panic = "unwind"
 
 [profile.dev]
 opt-level = 2
-
-[patch.crates-io]
-# Until cnv-sc-rs 0.3.0 is on crates.io.
-cnv-sc-rs = { git = "https://github.com/bixverse/cnv-sc-rs", branch = "feat-ann-search-rs-bump" }
