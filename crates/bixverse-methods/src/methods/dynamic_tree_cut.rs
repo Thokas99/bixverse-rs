@@ -1,10 +1,10 @@
 //! Dynamic hybrid tree cut (stage 1, no PAM stage) for average-linkage dendrograms.
 //!
 //! Independent implementation of the method of Langfelder, Zhang and Horvath, Bioinformatics
-//! 24(5):719-720 (2008), from `docs/provenance/dynamictreecut-spec.md` (published prose only) and
+//! 24(5):719-720 (2008), from `dev/hdwgcna/dynamictreecut-spec.md` (published prose only) and
 //! black-box experiments against the R package (`dev/probes/dtc_exp*.R`). This is not a strict
 //! clean-room: the implementer was not context-isolated from the repository. No dynamicTreeCut
-//! source was read; see `docs/provenance/hdwgcna-provenance.md`.
+//! source was read; see `dev/hdwgcna/provenance.md`.
 //!
 //! Stage-1 partitions are checked against dynamicTreeCut 1.63-1 fixtures.
 
