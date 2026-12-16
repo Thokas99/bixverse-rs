@@ -40,7 +40,7 @@ order_cases <- lapply(c(12, 7, 3), function(p) {
 # own kME exactly 0 not negative, all-negative to grey.
 lv <- c("a", "grey", "b", "c")
 tab <- rbind(  #  label    a       grey    b       c
-  c(0, -0.5, 0.5, 0.25, 0.125),                    # grey gene stays grey
+  c(0, -0.5, -0.25, 0.5, 0.125),                   # grey gene with negative grey kME stays grey (R never looks at grey genes)
   c(1, -0.25, 0.875, 0.5, 0.125),                  # a, own negative, b highest -> b
   c(2, -0.5, 0.125, -0.125, -0.25),                # b, all non-grey negative -> grey
   c(3, 0.25, 0.0, 0.75, -0.125),                   # c, own negative -> b
