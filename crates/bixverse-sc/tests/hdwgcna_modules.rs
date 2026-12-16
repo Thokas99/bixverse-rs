@@ -6,6 +6,8 @@
 //! exact SVD PC1 of the same scaled matrix, which the Rust eigengenes follow to rounding, so the
 //! irlba gap is measured rather than assumed.
 
+use bixverse_core::core::math::matrix_helpers::scale_matrix_col;
+use bixverse_core::core::math::pca_svd::dense_covariance_svd;
 use bixverse_methods::methods::module_programmes::*;
 use bixverse_sc::mc_generation::hdwgcna_modules::*;
 use faer::Mat;
@@ -135,4 +137,178 @@ fn test_reassignment_hubs_and_names_follow_module_connectivity() {
         assert_eq!(*value, fx::HUB_KME[row], "row {row}");
     }
     assert_eq!(reset_module_names(&fx::LEVELS, "M"), fx::LEVELS_NEW);
+}
+
+// Dense reference: the same pipeline on materialised matrices, with core's `scale_matrix_col`,
+// `dense_covariance_svd` and `kme_matrix`. It shares nothing with the sparse streaming code except
+// the definition of the data layer.
+
+/// Cells x genes `data` layer of dense counts; a cell without counts is all zeros.
+fn dense_data(counts: &[Vec<u32>], target: f64) -> Mat<f64> {
+    Mat::from_fn(counts.len(), toy::N_GENES, |c, g| {
+        let total: f64 = counts[c].iter().map(|&v| f64::from(v)).sum();
+        if total == 0.0 {
+            0.0
+        } else {
+            (f64::from(counts[c][g]) / total * target).ln_1p()
+        }
+    })
+}
+
+fn dense_eigengenes(data: &Mat<f64>, sets: &[Vec<usize>], scale_max: f64) -> Mat<f64> {
+    let mut out = Mat::<f64>::zeros(data.nrows(), sets.len());
+    for (p, genes) in sets.iter().enumerate().filter(|(_, g)| !g.is_empty()) {
+        let block = Mat::from_fn(data.nrows(), genes.len(), |c, j| data[(c, genes[j])]);
+        let mut z = scale_matrix_col(&block.as_ref(), true);
+        z.col_iter_mut()
+            .for_each(|col| col.iter_mut().for_each(|v| *v = v.min(scale_max)));
+        let svd = dense_covariance_svd(z.as_ref(), 1).unwrap();
+        let avg: Vec<f64> = (0..data.nrows())
+            .map(|c| (0..genes.len()).map(|j| block[(c, j)]).sum::<f64>())
+            .collect();
+        let pc: Vec<f64> = (0..data.nrows())
+            .map(|c| svd.u[(c, 0)] * svd.s[0])
+            .collect();
+        let (ma, mp) = (
+            avg.iter().sum::<f64>() / avg.len() as f64,
+            pc.iter().sum::<f64>() / pc.len() as f64,
+        );
+        let cov: f64 = avg.iter().zip(&pc).map(|(a, q)| (a - ma) * (q - mp)).sum();
+        let sign = if cov < 0.0 { -1.0 } else { 1.0 };
+        pc.iter()
+            .enumerate()
+            .for_each(|(c, &v)| out[(c, p)] = sign * v);
+    }
+    out
+}
+
+/// Implicit zeros, an all-zero gene, a gene detected in one cell (clipped), an empty cell and an
+/// empty gene set, against the dense pipeline.
+#[test]
+fn test_sparse_eigengenes_match_the_dense_pipeline_on_degenerate_input() {
+    let base = edited_toy();
+    let mut counts = base.dense();
+    let (zero_gene, rare_gene) = (fx::LABELS.len() - 1, fx::LABELS.len() - 2);
+    for (c, row) in counts.iter_mut().enumerate() {
+        row[zero_gene] = 0;
+        row[rare_gene] = if c == 3 { 40 } else { 0 };
+    }
+    counts[5].fill(0);
+    let t = base.with_counts(&counts);
+    // Both edited genes already belong to a gene set of the fixture's partition.
+    let mut sets = module_gene_sets(&fx::LABELS, fx::N_PROG);
+    sets.push(Vec::new());
+    // Genes outside every set still count towards each cell's total, and the target is not 1e4.
+    sets[0].retain(|&g| g % 4 != 3);
+    let target = 2500.0;
+    let sparse = single_cell_module_eigengenes(&t.counts().cells(), &sets, target, 10.0).unwrap();
+    let dense = dense_eigengenes(&dense_data(&counts, target), &sets, 10.0);
+    let rel = max_abs_diff(&sparse, &dense) / max_abs(&dense);
+    assert!(rel < 1e-9, "relative gap to the dense pipeline: {rel:e}");
+    assert!(
+        (0..sparse.nrows()).all(|c| sparse[(c, sets.len() - 1)] == 0.0),
+        "empty set"
+    );
+}
+
+/// kME against core's dense `kme_matrix`, with an all-zero gene (no correlation), a constant
+/// eigengene, an eigengene riding on a 1e9 offset and counts spanning six orders of magnitude.
+#[test]
+fn test_sparse_kme_matches_the_dense_reference_and_is_stable() {
+    let base = edited_toy();
+    let mut counts = base.dense();
+    let zero_gene = fx::LABELS.len() - 1;
+    for (c, row) in counts.iter_mut().enumerate() {
+        row[zero_gene] = 0;
+        row[0] = row[0] * 3 + u32::from(c % 7 == 0) * 1_000_000;
+    }
+    let t = base.with_counts(&counts);
+    let me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
+    let n = me.nrows();
+    let wide = Mat::from_fn(n, me.ncols() + 3, |i, j| match j {
+        j if j < fx::N_PROG => me[(i, j)],
+        j if j == fx::N_PROG => 7.0,
+        j if j == fx::N_PROG + 1 => 1e4 + me[(i, 1)] * 1e-3,
+        _ => 1e8 + me[(i, 1)] * 1e-2,
+    });
+    // A subset in shuffled order, the all-zero gene among them, and a target other than 1e4.
+    let mut genes: Vec<usize> = (0..toy::N_GENES)
+        .filter(|&g| g % 3 != 1 || g == zero_gene)
+        .collect();
+    genes.reverse();
+    let target = 2500.0;
+    let sparse = kme_from_store(&t.counts().cells(), wide.as_ref(), &genes, target).unwrap();
+    let all = dense_data(&counts, target);
+    let dense = kme_matrix(
+        Mat::from_fn(all.nrows(), genes.len(), |c, j| all[(c, genes[j])]).as_ref(),
+        wide.as_ref(),
+    );
+    assert_eq!(sparse.ncols(), fx::N_PROG + 3);
+    let gap = |p: usize| {
+        (0..sparse.nrows())
+            .map(|g| (sparse[(g, p)] - dense[(g, p)]).abs())
+            .fold(0.0, f64::max)
+    };
+    // The last eigengene sits on a 1e8 offset, where the dense mean itself carries rounding.
+    let gaps: Vec<f64> = (0..sparse.ncols()).map(gap).collect();
+    assert!(
+        gaps[..=fx::N_PROG + 1].iter().all(|&g| g < 1e-8),
+        "gaps {gaps:?}"
+    );
+    assert!(gaps[fx::N_PROG + 2] < 1e-4, "offset gap {gaps:?}");
+    assert!(
+        (0..sparse.nrows()).any(|g| sparse[(g, fx::N_PROG + 2)].abs() > 0.1),
+        "an eigengene on a large offset is not constant"
+    );
+    assert!(
+        (0..sparse.ncols()).all(|p| sparse[(0, p)] == 0.0),
+        "the all-zero gene is first"
+    );
+    assert!(
+        (0..sparse.nrows()).all(|g| sparse[(g, fx::N_PROG)] == 0.0),
+        "constant eigengene"
+    );
+}
+
+/// The eigenvector of the cross-product has no sign of its own, and a different gene order can
+/// hand back the other one; the correlation with the mean expression must settle it every time.
+#[test]
+fn test_eigengene_sign_does_not_depend_on_gene_order() {
+    let t = edited_toy();
+    let counts = t.counts();
+    let reader = counts.cells();
+    let sets = module_gene_sets(&fx::LABELS, fx::N_PROG);
+    let reference = single_cell_module_eigengenes(&reader, &sets, TARGET, 10.0).unwrap();
+    let mut state = 12345u64;
+    for round in 0..24 {
+        let shuffled: Vec<Vec<usize>> = sets
+            .iter()
+            .map(|set| {
+                let mut s = set.clone();
+                for i in (1..s.len()).rev() {
+                    state = (1664525 * state + 1013904223) % 4294967296;
+                    s.swap(i, state as usize % (i + 1));
+                }
+                s
+            })
+            .collect();
+        let me = single_cell_module_eigengenes(&reader, &shuffled, TARGET, 10.0).unwrap();
+        let rel = max_abs_diff(&me, &reference) / max_abs(&reference);
+        assert!(rel < 1e-9, "round {round}: relative gap {rel:e}");
+    }
+}
+
+#[test]
+fn test_gene_set_and_gene_lists_are_validated() {
+    let t = edited_toy();
+    let counts = t.counts();
+    let reader = counts.cells();
+    let overlap = vec![vec![0, 1], vec![1, 2]];
+    assert!(single_cell_module_eigengenes(&reader, &overlap, TARGET, 10.0).is_err());
+    let outside = vec![vec![toy::N_GENES]];
+    assert!(single_cell_module_eigengenes(&reader, &outside, TARGET, 10.0).is_err());
+    let me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
+    assert!(kme_from_store(&reader, me.as_ref(), &[3, 3], TARGET).is_err());
+    let short = Mat::<f64>::zeros(10, 2);
+    assert!(kme_from_store(&reader, short.as_ref(), &[0], TARGET).is_err());
 }

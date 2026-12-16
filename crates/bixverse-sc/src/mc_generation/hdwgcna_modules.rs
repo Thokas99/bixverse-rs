@@ -4,10 +4,131 @@
 //! Everything that only needs labels and a kME matrix is in
 //! `bixverse_methods::methods::module_programmes`. Not covered: Harmony-corrected eigengenes
 //! (`group.by.vars`) and `vars.to.regress`.
+//!
+//! Both functions stream over the cells and keep only sparse entries of the `data` layer, never a
+//! cells x genes matrix. `ScaleData` stays sparse because a gene's zeros all take the value
+//! `z0 = -mean / sd`, which the upper clip cannot reach, so only the non-zero entries differ from
+//! it. The PCA then needs only the genes x genes cross-product of the scaled block.
 
-use faer::{Mat, MatRef};
+use faer::{Mat, MatRef, Side};
+use rayon::prelude::*;
+
+use bixverse_core::errors::CoreErrors;
 
 use crate::prelude::*;
+
+/// Unassigned gene.
+const NONE: u32 = u32::MAX;
+
+/// A sparse data column whose variance, taken as `sum x^2 - n mean^2`, is below this share of
+/// `sum x^2` is constant: the subtraction cancels to rounding noise, and the dense two-pass
+/// computation reports such a column as constant too.
+const CONSTANT_TOL: f64 = 1e-12;
+
+/// An eigengene is centred in two passes, so only a variance at rounding level (`n eps^2` of its
+/// mean square) means a constant column. A real signal on a large offset stays valid.
+const EIGENGENE_CONSTANT_TOL: f64 = 1e-24;
+
+fn invalid(msg: String) -> ScErrors {
+    CoreErrors::InvalidArgument(msg).into()
+}
+
+/// Gene -> slot map, slots numbered module by module.
+struct Layout {
+    slot: Vec<u32>,
+    /// Module of every slot.
+    module_of: Vec<u32>,
+    /// First slot of every module, one past the last at the end.
+    start: Vec<usize>,
+}
+
+impl Layout {
+    fn new(gene_sets: &[Vec<usize>], n_genes: usize) -> Result<Self, ScErrors> {
+        let mut slot = vec![NONE; n_genes];
+        let mut module_of = Vec::new();
+        let mut start = vec![0];
+        for (module, genes) in gene_sets.iter().enumerate() {
+            for &g in genes {
+                if g >= n_genes {
+                    return Err(invalid(format!(
+                        "gene index {g} is out of range for {n_genes} genes"
+                    )));
+                }
+                if slot[g] != NONE {
+                    return Err(invalid(format!("gene {g} is in more than one gene set")));
+                }
+                slot[g] = module_of.len() as u32;
+                module_of.push(module as u32);
+            }
+            start.push(module_of.len());
+        }
+        Ok(Self {
+            slot,
+            module_of,
+            start,
+        })
+    }
+}
+
+/// `data` layer entries of one cell on the slotted genes, `ln(1 + x / total * target_size)` with
+/// the total over all genes, sorted by slot. A cell without counts has no entries.
+fn data_entries<S: SingleCellReading>(
+    reader: &S,
+    cell: usize,
+    slot: &[u32],
+    target_size: f64,
+    out: &mut Vec<(u32, f64)>,
+) -> Result<(), ScErrors> {
+    out.clear();
+    let chunk = reader.read_cell_raw(cell)?;
+    let raw = |i: usize| f64::from(chunk.data_raw.get(i));
+    let total: f64 = (0..chunk.indices.len()).map(raw).sum();
+    if total == 0.0 {
+        return Ok(());
+    }
+    for (i, &gene) in chunk.indices.iter().enumerate() {
+        let s = slot[gene as usize];
+        if s != NONE {
+            out.push((s, (raw(i) / total * target_size).ln_1p()));
+        }
+    }
+    out.sort_unstable_by_key(|e| e.0);
+    Ok(())
+}
+
+/// Parallel fold over all cells with per-thread accumulators.
+fn fold_cells<S, A>(
+    reader: &S,
+    slot: &[u32],
+    target_size: f64,
+    init: impl Fn() -> A + Sync + Send,
+    step: impl Fn(&mut A, usize, &[(u32, f64)]) + Sync + Send,
+    merge: impl Fn(A, A) -> A + Sync + Send,
+) -> Result<A, ScErrors>
+where
+    S: SingleCellReading,
+    A: Send,
+{
+    let n_cells = reader.dims().total_cells;
+    (0..n_cells)
+        .into_par_iter()
+        .try_fold(
+            || (init(), Vec::new()),
+            |(mut acc, mut entries), cell| {
+                data_entries(reader, cell, slot, target_size, &mut entries)?;
+                step(&mut acc, cell, &entries);
+                Ok::<_, ScErrors>((acc, entries))
+            },
+        )
+        .map(|r| r.map(|(acc, _)| acc))
+        .try_reduce_with(|a, b| Ok(merge(a, b)))
+        .unwrap_or_else(|| Ok(init()))
+}
+
+fn add_into(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
+    a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
+    a
+}
 
 /// Module eigengenes of every cell, `ModuleEigengenes` without `group.by.vars`.
 ///
@@ -15,7 +136,15 @@ use crate::prelude::*;
 /// centred, scaled by the sample sd and clipped above at `scale_max` (Seurat `ScaleData`, no lower
 /// clip), then the first principal component is taken without re-centring and multiplied by its
 /// singular value. The sign is fixed by the correlation with the per-cell mean of the unscaled
-/// data.
+/// data; a correlation of exactly zero keeps the eigenvector's own sign.
+///
+/// A gene with constant data gets no scale (`z = 0`), as `ScaleData` does for an all-zero gene. A
+/// cell without counts counts as all zeros. An empty gene set gives a zero column, so columns stay
+/// aligned with `gene_sets`. The gene sets must not overlap.
+///
+/// Memory is the genes x genes cross-product of every gene set per thread; the cells are streamed
+/// three times (moments, cross-product, projections). Seurat's irlba PC1 and this exact one agree
+/// to the irlba tolerance, measured in the tests.
 ///
 /// ### Params
 ///
@@ -33,29 +162,226 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     target_size: f64,
     scale_max: f64,
 ) -> Result<Mat<f64>, ScErrors> {
-    let _ = (reader, gene_sets, target_size, scale_max);
-    unimplemented!("single_cell_module_eigengenes")
+    let dims = reader.dims();
+    let n_cells = dims.total_cells;
+    if n_cells < 2 {
+        return Err(invalid("eigengenes need at least two cells".to_owned()));
+    }
+    let layout = Layout::new(gene_sets, dims.total_genes)?;
+    let (n_slots, n_programmes) = (layout.module_of.len(), gene_sets.len());
+    let n = n_cells as f64;
+
+    // Pass 1: moments of the data layer. Zeros add nothing, so sparse sums are exact.
+    let (sum, sum_sq) = fold_cells(
+        reader,
+        &layout.slot,
+        target_size,
+        || (vec![0.0; n_slots], vec![0.0; n_slots]),
+        |(s, q), _, entries| {
+            for &(j, x) in entries {
+                s[j as usize] += x;
+                q[j as usize] += x * x;
+            }
+        },
+        |a, b| (add_into(a.0, b.0), add_into(a.1, b.1)),
+    )?;
+    let mean: Vec<f64> = sum.iter().map(|s| s / n).collect();
+    let sd: Vec<f64> = (0..n_slots)
+        .map(|j| {
+            let ss = sum_sq[j] - sum[j] * mean[j];
+            if ss <= CONSTANT_TOL * sum_sq[j] {
+                1.0
+            } else {
+                (ss / (n - 1.0)).sqrt()
+            }
+        })
+        .collect();
+    let zero: Vec<f64> = (0..n_slots).map(|j| -mean[j] / sd[j]).collect();
+    // A non-zero entry's departure from its gene's zero value after the clip.
+    let shift = |j: u32, x: f64| {
+        let j = j as usize;
+        ((x - mean[j]) / sd[j]).min(scale_max) - zero[j]
+    };
+
+    // Pass 2: Z'Z of z = zero + shift, as n zero zero' + zero S' + S zero' + sum shift shift'.
+    let sizes: Vec<usize> = layout.start.windows(2).map(|w| w[1] - w[0]).collect();
+    let (mut gram, total_shift) = fold_cells(
+        reader,
+        &layout.slot,
+        target_size,
+        || {
+            (
+                sizes.iter().map(|&m| vec![0.0; m * m]).collect::<Vec<_>>(),
+                vec![0.0; n_slots],
+            )
+        },
+        |(gram, total), _, entries| {
+            for run in entries
+                .chunk_by(|a, b| layout.module_of[a.0 as usize] == layout.module_of[b.0 as usize])
+            {
+                let module = layout.module_of[run[0].0 as usize] as usize;
+                let (offset, m) = (layout.start[module], sizes[module]);
+                for &(a, x) in run {
+                    let sa = shift(a, x);
+                    total[a as usize] += sa;
+                    let row = &mut gram[module][(a as usize - offset) * m..][..m];
+                    for &(b, y) in run {
+                        row[b as usize - offset] += sa * shift(b, y);
+                    }
+                }
+            }
+        },
+        |a, b| {
+            let grams =
+                a.0.into_iter()
+                    .zip(b.0)
+                    .map(|(x, y)| add_into(x, y))
+                    .collect();
+            (grams, add_into(a.1, b.1))
+        },
+    )?;
+
+    // First right singular vector of every module and its centring constant.
+    let mut loading = vec![0.0; n_slots];
+    let mut constant = vec![0.0; n_programmes];
+    for module in 0..n_programmes {
+        let (offset, m) = (layout.start[module], sizes[module]);
+        if m == 0 {
+            continue;
+        }
+        let g = &mut gram[module];
+        for a in 0..m {
+            for b in 0..m {
+                g[a * m + b] += n * zero[offset + a] * zero[offset + b]
+                    + zero[offset + a] * total_shift[offset + b]
+                    + total_shift[offset + a] * zero[offset + b];
+            }
+        }
+        let eig = Mat::from_fn(m, m, |a, b| g[a * m + b])
+            .self_adjoint_eigen(Side::Lower)
+            .map_err(|_| CoreErrors::FaerEigenError)?;
+        let top = (0..m)
+            .max_by(|&a, &b| eig.S()[a].total_cmp(&eig.S()[b]))
+            .expect("module is not empty");
+        for a in 0..m {
+            loading[offset + a] = eig.U()[(a, top)];
+        }
+        constant[module] = (0..m).map(|a| zero[offset + a] * loading[offset + a]).sum();
+    }
+
+    // Pass 3: u1 * d1 = Z v1 per cell, and the mean unscaled expression for the sign.
+    let width = 2 * n_programmes;
+    let mut rows = vec![0.0; n_cells * width];
+    rows.par_chunks_mut(width.max(1))
+        .enumerate()
+        .try_for_each_init(Vec::new, |entries, (cell, row)| -> Result<(), ScErrors> {
+            data_entries(reader, cell, &layout.slot, target_size, entries)?;
+            row[..n_programmes].copy_from_slice(&constant);
+            for &(j, x) in entries.iter() {
+                let module = layout.module_of[j as usize] as usize;
+                row[module] += shift(j, x) * loading[j as usize];
+                row[n_programmes + module] += x / sizes[module] as f64;
+            }
+            Ok(())
+        })?;
+
+    let sign: Vec<f64> = (0..n_programmes)
+        .map(|p| {
+            let at = |c: usize, k: usize| rows[c * width + k * n_programmes + p];
+            let (mean_me, mean_avg) = (
+                (0..n_cells).map(|c| at(c, 0)).sum::<f64>() / n,
+                (0..n_cells).map(|c| at(c, 1)).sum::<f64>() / n,
+            );
+            let cov: f64 = (0..n_cells)
+                .map(|c| (at(c, 0) - mean_me) * (at(c, 1) - mean_avg))
+                .sum();
+            if cov < 0.0 { -1.0 } else { 1.0 }
+        })
+        .collect();
+    Ok(Mat::from_fn(n_cells, n_programmes, |c, p| {
+        sign[p] * rows[c * width + p]
+    }))
 }
 
 /// Pearson correlation of the `data` layer of `genes` with every eigengene, in one sparse pass
 /// over the cells (no cells x genes matrix is built).
 ///
+/// Zero where the gene is constant (variance below `1e-12` of its sum of squares) or the eigengene
+/// is constant at rounding level (variance below `1e-24` of its mean square): no correlation
+/// exists there. Eigengenes may sit on a large offset; their resolution is that of `f64`.
+///
 /// ### Params
 ///
 /// * `reader` - Cell-major raw counts
 /// * `eigengenes` - Cells x programmes
-/// * `genes` - Gene indices to return, in output row order
+/// * `genes` - Distinct gene indices to return, in output row order
 /// * `target_size` - `scale.factor` of `NormalizeData`
 ///
 /// ### Returns
 ///
-/// Genes x programmes; zero where the gene or the eigengene is constant.
+/// Genes x programmes.
 pub fn kme_from_store<S: SingleCellReading>(
     reader: &S,
     eigengenes: MatRef<'_, f64>,
     genes: &[usize],
     target_size: f64,
 ) -> Result<Mat<f64>, ScErrors> {
-    let _ = (reader, eigengenes, genes, target_size);
-    unimplemented!("kme_from_store")
+    let dims = reader.dims();
+    let n_cells = dims.total_cells;
+    if eigengenes.nrows() != n_cells {
+        return Err(CoreErrors::LengthMismatch {
+            name: "eigengenes rows",
+            expected: n_cells,
+            found: eigengenes.nrows(),
+        }
+        .into());
+    }
+    let (k, p) = (genes.len(), eigengenes.ncols());
+    let layout = Layout::new(std::slice::from_ref(&genes.to_vec()), dims.total_genes)?;
+    let n = n_cells as f64;
+
+    // Centred eigengenes: sum (x - mean_x)(e - mean_e) = sum x (e - mean_e), the zeros drop out.
+    let mean_e: Vec<f64> = (0..p)
+        .map(|q| {
+            let mean = (0..n_cells).map(|c| eigengenes[(c, q)]).sum::<f64>() / n;
+            // Corrected two-pass: removes the rounding left in the first mean.
+            mean + (0..n_cells).map(|c| eigengenes[(c, q)] - mean).sum::<f64>() / n
+        })
+        .collect();
+    let (var_e, sq_e): (Vec<f64>, Vec<f64>) = (0..p)
+        .map(|q| {
+            let ss: f64 = (0..n_cells)
+                .map(|c| (eigengenes[(c, q)] - mean_e[q]).powi(2))
+                .sum();
+            (ss, ss + n * mean_e[q] * mean_e[q])
+        })
+        .unzip();
+
+    let (sum, sum_sq, cross) = fold_cells(
+        reader,
+        &layout.slot,
+        target_size,
+        || (vec![0.0; k], vec![0.0; k], vec![0.0; k * p]),
+        |(s, q, cross), cell, entries| {
+            for &(j, x) in entries {
+                let j = j as usize;
+                s[j] += x;
+                q[j] += x * x;
+                for e in 0..p {
+                    cross[j * p + e] += x * (eigengenes[(cell, e)] - mean_e[e]);
+                }
+            }
+        },
+        |a, b| (add_into(a.0, b.0), add_into(a.1, b.1), add_into(a.2, b.2)),
+    )?;
+
+    // `layout.slot` numbers the genes in the order given, so slot j is output row j.
+    Ok(Mat::from_fn(k, p, |j, e| {
+        let var_x = sum_sq[j] - sum[j] * sum[j] / n;
+        if var_x <= CONSTANT_TOL * sum_sq[j] || var_e[e] <= EIGENGENE_CONSTANT_TOL * sq_e[e] {
+            0.0
+        } else {
+            cross[j * p + e] / (var_x * var_e[e]).sqrt()
+        }
+    }))
 }
