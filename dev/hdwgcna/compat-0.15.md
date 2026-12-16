@@ -4,11 +4,11 @@ Question: do Phases 1, 2A and 2B survive #161 to #168 (`origin/review-0.15.0` at
 
 ## Setup
 
-Worktree `worktrees/bixverse-hdwgcna-on-0.15`, branch `feat/hdwgcna-on-0.15` (local only), created from `feat/hdwgcna` at `321d2cb1` and merged with `origin/review-0.15.0`: merge commit `0e24feb4`, no conflicts. Target directory checked first: `~/.cache/cargo/bixverse` (shared cache, sccache). On top of the merge: `8664ca66`, the AUCell/UCell interop test (not on `feat/hdwgcna`, because it needs the 0.15.0 API).
+Worktree `worktrees/bixverse-hdwgcna-on-0.15`, branch `feat/hdwgcna-on-0.15` (local only), created from `feat/hdwgcna` at `321d2cb1` and merged with `origin/review-0.15.0`: merge commit `0e24feb4`, no conflicts. After the review fixes `feat/hdwgcna` (`0103efa0`) was merged in again without conflicts (the interop test needed the new `Result` signatures, `659ba1ee`). Target directory checked first: `~/.cache/cargo/bixverse` (shared cache, sccache). On top of the merge: `8664ca66`, the AUCell/UCell interop test (not on `feat/hdwgcna`, because it needs the 0.15.0 API).
 
 Rerun: `git worktree add -b <branch> ../<dir> feat/hdwgcna && cd ../<dir> && git merge origin/review-0.15.0`, then the commands below. Rerun immediately before any PR.
 
-## Results (2026-12-16)
+## Results (2026-12-16, first merge)
 
 | Suite | Result |
 |---|---|
@@ -21,10 +21,14 @@ Rerun: `git worktree add -b <branch> ../<dir> feat/hdwgcna && cd ../<dir> && git
 
 Why `bixverse-sc` has fewer tests on the merge than on `feat/hdwgcna` (808): the lib test lists differ by 51 removed and 30 added. 41 of the 51 are `mc_analysis::*` tests of the per-metacell drivers #167 deletes. None of the removed tests belongs to hdWGCNA or `module_programmes`.
 
+## Results after the review fixes (branch head `659ba1ee`)
+
+`cargo test -p bixverse-methods --features dge`: 381 passed. `cargo test -p bixverse-sc --features multi-modal,cnv`: 792 passed (includes the interop test). Both `cargo check --no-default-features --all-targets`: exit 0. Not rerun: clippy on the merge.
+
 ## Classification: none
 
 No suite fails and no file conflicts: `none` (no change needed for 2A or 2B to coexist with #168). Not run: tests of the other crates, `bixverse-r`, GPU, mlx, large-test, Windows and macOS. Not checked: which of the merged PRs touched `bixverse-core` numerics the fixtures use; the parity tests passing is the only evidence.
 
 ## Stale reference found
 
-`module_programmes.rs` cites `calculate_aucell_metacells`, removed by #167. A doc comment only; reworded on `feat/hdwgcna` (see the commit log) so it is correct before and after #168.
+`module_programmes.rs` cites `calculate_aucell_metacells`, removed by #167. A doc comment only; reworded on `feat/hdwgcna` so it is correct before and after #168.
