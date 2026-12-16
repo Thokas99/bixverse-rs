@@ -164,7 +164,10 @@ Gap types: `exists` (call it), `adapter` (a few lines of glue), `orchestration` 
 | Module ordering, reassignment, hubs, naming | none | missing algorithm | five small pure functions in `module_programmes.rs` |
 | Scale-free fit, bicor, dynamic tree cut, merge and trim | `calc_tom`, `column_pairwise_cor`, `linkage` reused; the rest new | missing algorithm | Phase 1 |
 | Cell grouping into metacells | `identify_meta_cells`; 0.15.0 metacell methods | exists | different algorithms; no overlap |
-| Differential module eigengenes, trait correlation, preservation, consensus | `enrichment::lm_activity`, DGE, none | orchestration or missing algorithm | out of scope for this phase |
+| Differential module eigengenes (DMEs) | Wilcoxon code exists in `core::math::stats`, `sc_analysis/dge_lr.rs`, `dge_pathway_scores.rs` | adapter, not verified | module eigengenes are a cells x modules matrix; whether a store-streaming Wilcoxon takes a dense matrix was not checked |
+| Trait correlation | `cor_two_matrices` | exists | out of scope for this phase |
+| `SetDatExpr`, group selection, the `levels > 2` guard of `ModuleConnectivity` | none | orchestration | the caller sequences the existing functions; `group_knn_windows`, `kme_from_store(cells)` cover the pieces |
+| PAM stage, consensus networks, preservation, regulon scoring, intramodular degree | none | missing algorithm | degree deferred by decision |
 
 ## Duplication verdicts
 
@@ -172,6 +175,7 @@ Gap types: `exists` (call it), `adapter` (a few lines of glue), `orchestration` 
 |---|---|
 | `kme_matrix` (methods, dense, serial triple loop) and `kme_from_store` (sc, streaming) | Keep both: different inputs (a normalised dense matrix vs cells in a store). They share the constancy rule (`column_statistics`, same tolerance). |
 | `kme_matrix` and core `cor_two_matrices` (O2) | Not replaced. Read, not measured: `cor_two_matrices` copies both inputs, scales with `scale_matrix_col` (own sd floor, no constancy tolerance) and does not clamp to [-1, 1], so constant columns and rounding differ from R's rule that the tests pin. A GEMM form could be faster; adopt only with a parity test and a benchmark. |
+| `fold_cells` (private streaming fold in `hdwgcna_modules.rs`) and the streaming loops of Hotspot and the Wilcoxon code | Not compared: no shared helper was found and none was read closely enough to claim the same shape. Left alone. |
 | `single_cell_module_eigengenes` and `sc_processing::pca` | Keep: dense vs implicit-zero. Documented divergence from the dense route, measured against it on degenerate input. |
 | `order_eigengenes` linkage | Reuses core `linkage`; no duplicate. |
 | hdWGCNA module labels, Hotspot `Vec<Option<usize>>` (`renumber_modules`), CoReMo `split_cor_mat_by_sign -> Vec<i32>` | Three label conventions exist. They are not duplicates of each other; they differ in how unassigned is encoded. Not read: cNMF `ConsensusClusters` beyond its type name. |
@@ -182,4 +186,4 @@ What the shared functions in `module_programmes.rs` assume, and nothing more: la
 
 ## Enrichment extraction map
 
-Nothing is created. If a `bixverse-enrich` crate is wanted, the boundary is `module_programmes.rs` (no single cell, store or hdWGCNA types) plus the scorer adapters. `kme_from_store` depends on `SingleCellReading` and would stay in `bixverse-sc`. Stays with hdWGCNA: `hdwgcna.rs`, `hdwgcna_prep.rs`, the Seurat scaling constants, `reset_module_names`' level convention. `dynamic_tree_cut.rs` names no hdWGCNA type and could sit in `bixverse-core::ml::clustering` if a second consumer appears.
+Nothing is created. One-way dependency checked by grep: `module_programmes.rs` imports only `bixverse_core` (`column_pairwise_cor`, `linkage`, `CoreErrors`), `faer` and `MethodsErrors`; `hdwgcna.rs` imports `column_statistics` and `kme_matrix` from it, never the reverse. If a `bixverse-enrich` crate is wanted, the boundary is `module_programmes.rs` (no single cell, store or hdWGCNA types) plus the scorer adapters. `kme_from_store` depends on `SingleCellReading` and would stay in `bixverse-sc`. Stays with hdWGCNA: `hdwgcna.rs`, `hdwgcna_prep.rs`, the Seurat scaling constants, `reset_module_names`' level convention. `dynamic_tree_cut.rs` names no hdWGCNA type and could sit in `bixverse-core::ml::clustering` if a second consumer appears.
