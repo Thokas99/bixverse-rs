@@ -42,6 +42,27 @@ fn invalid(msg: String) -> ScErrors {
     CoreErrors::InvalidArgument(msg).into()
 }
 
+/// Refuses a scale that is not a positive finite number: NaN passes every `<=` test, so it would
+/// otherwise flow into the output as NaN.
+///
+/// ### Params
+///
+/// * `name` - Parameter name for the message
+/// * `value` - The value to check
+///
+/// ### Returns
+///
+/// `Ok(())` when `value` is finite and positive.
+fn check_positive_finite(name: &str, value: f64) -> Result<(), ScErrors> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(invalid(format!(
+            "{name} must be positive and finite, got {value}"
+        )))
+    }
+}
+
 //////////////////////
 // Shared streaming //
 //////////////////////
@@ -254,6 +275,13 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     if n_cells < 2 {
         return Err(invalid("eigengenes need at least two cells".to_owned()));
     }
+    check_positive_finite("target_size", target_size)?;
+    // +inf is allowed: it switches the clip off
+    if scale_max.is_nan() || scale_max <= 0.0 {
+        return Err(invalid(format!(
+            "scale_max must be positive, got {scale_max}"
+        )));
+    }
     let layout = Layout::new(gene_sets, dims.total_genes)?;
     let (n_slots, n_programmes) = (layout.module_of.len(), gene_sets.len());
     let n = n_cells as f64;
@@ -435,6 +463,16 @@ pub fn kme_from_store<S: SingleCellReading>(
     }
     if n_cells < 2 {
         return Err(invalid("kME needs at least two cells".to_owned()));
+    }
+    check_positive_finite("target_size", target_size)?;
+    if let Some((c, q)) = (0..n_cells)
+        .flat_map(|c| (0..eigengenes.ncols()).map(move |q| (c, q)))
+        .find(|&(c, q)| !eigengenes[(c, q)].is_finite())
+    {
+        return Err(invalid(format!(
+            "eigengene {q} is not finite at row {c}: {}",
+            eigengenes[(c, q)]
+        )));
     }
     if let Some(&c) = cells.iter().find(|&&c| c >= dims.total_cells) {
         return Err(invalid(format!(

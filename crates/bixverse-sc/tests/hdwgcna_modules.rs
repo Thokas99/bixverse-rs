@@ -375,3 +375,53 @@ fn test_kme_over_a_cell_subset_matches_the_dense_reference() {
         "the subset must change kME"
     );
 }
+
+/// A non-finite eigengene value must be refused: `var <= tol` is false for NaN, so it would
+/// otherwise pass the constancy check and return NaN kME for every gene.
+#[test]
+fn test_kme_rejects_non_finite_eigengenes() {
+    let t = edited_toy();
+    let genes: Vec<usize> = (0..toy::N_GENES).collect();
+    let cells: Vec<usize> = (0..t.cell_type.len()).collect();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
+        me[(5, 1)] = bad;
+        let res = kme_from_store(&t.counts().cells(), &cells, me.as_ref(), &genes, TARGET);
+        assert!(res.is_err(), "{bad} in an eigengene must be an error");
+    }
+}
+
+/// One-gene and all-constant modules are legal inputs: eigengene columns stay finite.
+#[test]
+fn test_one_gene_and_constant_modules_are_finite() {
+    let t = edited_toy();
+    let sets = vec![vec![0usize], vec![1, 2, 3]];
+    let me = single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, 10.0).unwrap();
+    assert!((0..me.nrows()).all(|c| (0..me.ncols()).all(|m| me[(c, m)].is_finite())));
+    // a gene no cell expresses is constant after scaling
+    let mut dense = t.dense();
+    let silent = 7;
+    dense.iter_mut().for_each(|row| row[silent] = 0);
+    let silent_toy = t.with_counts(&dense);
+    let me = single_cell_module_eigengenes(
+        &silent_toy.counts().cells(),
+        &[vec![silent], vec![8, 9]],
+        TARGET,
+        10.0,
+    )
+    .unwrap();
+    assert!((0..me.nrows()).all(|c| (0..2).all(|m| me[(c, m)].is_finite())));
+}
+
+/// NaN or non-positive scalars are refused rather than propagated into every output value.
+#[test]
+fn test_non_positive_or_non_finite_scales_are_rejected() {
+    let t = edited_toy();
+    let sets = vec![vec![0usize, 1, 2]];
+    for bad in [f64::NAN, f64::INFINITY, 0.0, -1.0] {
+        assert!(single_cell_module_eigengenes(&t.counts().cells(), &sets, bad, 10.0).is_err());
+    }
+    for bad in [f64::NAN, 0.0, -1.0] {
+        assert!(single_cell_module_eigengenes(&t.counts().cells(), &sets, TARGET, bad).is_err());
+    }
+}
