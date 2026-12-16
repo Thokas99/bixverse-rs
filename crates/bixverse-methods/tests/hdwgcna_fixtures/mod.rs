@@ -3,10 +3,6 @@ pub const LCG_SEED: u64 = 20260101;
 pub const N_SAMPLES: usize = 50;
 pub const SIZES: [usize; 3] = [25, 20, 15];
 pub const POWER: u32 = 6;
-pub const TOM_CUT_LABELS: [u8; 60] = [
-    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3,
-    3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
-];
 pub const COR_R2: [f64; 5] = [
     0.14214452349021706,
     0.13440821041596476,
@@ -1910,6 +1906,10 @@ pub const HCLUST_HEIGHTS_SORTED: [f64; 59] = [
     0.93219203246428906,
     0.95199070525480578,
 ];
+pub const TOM_CUT_LABELS: [u8; 60] = [
+    1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2,
+    2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
+];
 pub const ME_COLMAJOR: [f64; 150] = [
     -0.03729533230294528,
     0.082688074464612682,
@@ -2354,7 +2354,7 @@ pub const BICOR_EDGE_COLMAJOR: [f64; 64] = [
 // [25] splines_4.6.2         base64enc_0.1-6       otel_0.3.0
 // [28] tools_4.6.2           parallel_4.6.2        checkmate_2.3.4
 // [31] htmlTable_2.5.0       dplyr_1.2.1           colorspace_2.1-4
-// [34] ggplot2_4.0.5         impute_1.86.0         vctrs_0.7.4
+// [34] ggplot2_4.0.5         impute_1.88.0         vctrs_0.7.4
 // [37] R6_2.6.1              rpart_4.1.27          matrixStats_1.5.0
 // [40] lifecycle_1.0.5       stringr_1.6.0         htmlwidgets_1.6.4
 // [43] foreign_0.8-92        cluster_2.1.8.3       pkgconfig_2.0.3
