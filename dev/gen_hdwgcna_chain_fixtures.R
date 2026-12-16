@@ -1,4 +1,5 @@
 # Writes crates/bixverse-sc/tests/hdwgcna_chain_fixtures/mod.rs from the real hdWGCNA 0.4.13 functions.
+# After regenerating, run: rustfmt --edition 2024 crates/bixverse-sc/tests/hdwgcna_chain_fixtures/mod.rs
 # Run from the repository root: R_LIBS=<lib> Rscript dev/gen_hdwgcna_chain_fixtures.R
 #
 # Phase 2A chain oracle: the planted-module toy of dev/hdwgcna_toy.R goes through SetupForWGCNA (custom genes),

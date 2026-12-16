@@ -1,4 +1,5 @@
 # Writes crates/bixverse-methods/tests/hdwgcna_softpower_fixtures/mod.rs from WGCNA::pickSoftThreshold.
+# After regenerating, run: rustfmt --edition 2024 crates/bixverse-methods/tests/hdwgcna_softpower_fixtures/mod.rs
 # Run from the repository root: R_LIBS=<lib> Rscript dev/gen_hdwgcna_softpower_fixtures.R
 # One seeded matrix (30 samples, 40 genes, 25 sharing a factor) plus three exactly constant genes and one
 # zero-MAD gene, called exactly as hdWGCNA::TestSoftPowers does (signed, no corOptions). The probe

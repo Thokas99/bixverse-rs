@@ -42,8 +42,10 @@ fn read_matrix(path: &Path, dim_file: &Path) -> Result<Mat<f64>, Box<dyn Error>>
     let mut bytes = Vec::new();
     fs::File::open(path)?.read_to_end(&mut bytes)?;
     let values: Vec<f64> = bytes
-        .chunks_exact(8)
-        .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| f64::from_le_bytes(*b))
         .collect();
     Ok(Mat::from_fn(dim[0], dim[1], |i, j| values[i * dim[1] + j]))
 }
@@ -81,11 +83,9 @@ fn n_modules(labels: &[usize]) -> usize {
 /// Hubert-Arabie adjusted Rand index of two labelings of the same genes (grey counts as a class).
 fn adjusted_rand_index(a: &[usize], b: &[usize]) -> f64 {
     let choose2 = |n: usize| (n * n.saturating_sub(1) / 2) as f64;
-    let (mut joint, mut ra, mut rb): (
-        FxHashMap<(usize, usize), usize>,
-        FxHashMap<_, usize>,
-        FxHashMap<_, usize>,
-    ) = Default::default();
+    let mut joint: FxHashMap<(usize, usize), usize> = FxHashMap::default();
+    let mut ra: FxHashMap<usize, usize> = FxHashMap::default();
+    let mut rb: FxHashMap<usize, usize> = FxHashMap::default();
     for (&x, &y) in a.iter().zip(b) {
         *joint.entry((x, y)).or_default() += 1;
         *ra.entry(x).or_default() += 1;
@@ -121,23 +121,31 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut bytes = Vec::new();
     fs::File::open(zhou.join("counts.bin"))?.read_to_end(&mut bytes)?;
     let header: Vec<usize> = bytes[..24]
-        .chunks_exact(8)
-        .map(|b| i64::from_le_bytes(b.try_into().unwrap()) as usize)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| i64::from_le_bytes(*b) as usize)
         .collect();
     let (n_genes, n_cells, nnz) = (header[0], header[1], header[2]);
     let at = 24;
     let col_ptr: Vec<usize> = bytes[at..at + 8 * (n_cells + 1)]
-        .chunks_exact(8)
-        .map(|b| i64::from_le_bytes(b.try_into().unwrap()) as usize)
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| i64::from_le_bytes(*b) as usize)
         .collect();
     let at = at + 8 * (n_cells + 1);
     let row: Vec<u32> = bytes[at..at + 4 * nnz]
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
         .collect();
     let value: Vec<u32> = bytes[at + 4 * nnz..at + 8 * nnz]
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
         .collect();
     // R's dgCMatrix is genes x cells in CSC, i.e. the cells are the runs: already cell-major.
     let counts = InMemoryCounts::new(

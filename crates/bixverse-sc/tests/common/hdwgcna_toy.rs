@@ -11,6 +11,7 @@ pub const N_GENES: usize = 150;
 pub const TYPE_SIZES: [usize; 2] = [240, 160];
 const DIMS: usize = 5;
 
+#[allow(dead_code)]
 pub struct Toy {
     pub values: Vec<u32>,
     pub indices: Vec<u32>,
@@ -45,6 +46,7 @@ fn module_of(g: usize) -> usize {
     }
 }
 
+#[allow(clippy::needless_range_loop)]
 pub fn toy(seed: u64) -> Toy {
     let cell_type: Vec<usize> = TYPE_SIZES
         .iter()

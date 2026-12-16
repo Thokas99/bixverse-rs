@@ -1294,6 +1294,7 @@ mod tests {
 mod oracle_parity {
     use super::*;
 
+    #[allow(dead_code, clippy::excessive_precision, clippy::large_const_arrays)]
     mod fx {
         include!("../../tests/hdwgcna_fixtures/mod.rs");
     }
@@ -1349,6 +1350,7 @@ mod oracle_parity {
         );
     }
 
+    #[allow(dead_code, clippy::excessive_precision, clippy::large_const_arrays)]
     mod trimming_fx {
         include!("../../tests/hdwgcna_trimming_fixtures/mod.rs");
     }
@@ -1460,6 +1462,7 @@ mod oracle_parity {
         }
     }
 
+    #[allow(dead_code, clippy::excessive_precision, clippy::large_const_arrays)]
     mod softpower_fx {
         include!("../../tests/hdwgcna_softpower_fixtures/mod.rs");
     }
@@ -1629,6 +1632,7 @@ mod oracle_parity {
     }
 
     #[test]
+    #[allow(clippy::excessive_precision)]
     fn test_fixed_partition_iterative_merge_matches_wgcna() {
         // WGCNA 1.74 mergeCloseModules: the first merge exposes a second
         // only after PCA is recomputed. The correlated grey gene stays grey.

@@ -9,7 +9,7 @@ use bixverse_methods::methods::hdwgcna::*;
 use bixverse_sc::mc_generation::hdwgcna_prep::*;
 use faer::Mat;
 
-#[allow(dead_code, clippy::excessive_precision)]
+#[allow(dead_code, clippy::excessive_precision, clippy::large_const_arrays)]
 mod fx {
     include!("hdwgcna_chain_fixtures/mod.rs");
 }

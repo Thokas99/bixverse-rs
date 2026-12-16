@@ -1,4 +1,5 @@
 # Writes crates/bixverse-methods/tests/hdwgcna_fixtures/mod.rs from the R WGCNA oracle.
+# After regenerating, run: rustfmt --edition 2024 crates/bixverse-methods/tests/hdwgcna_fixtures/mod.rs
 # Run from the repository root: Rscript dev/gen_hdwgcna_fixtures.R
 # References: WGCNA 1.74, dynamicTreeCut 1.63-1, fastcluster 1.3.0 (hdWGCNA calls
 # blockwiseConsensusModules with corType = "pearson", TOMType = "signed",

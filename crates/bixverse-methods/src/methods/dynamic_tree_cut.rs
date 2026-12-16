@@ -270,10 +270,10 @@ pub fn dynamic_tree_cut_hybrid(
 
     // Above-cut joins never occur. Test every surviving branch at the cut height.
     for node in nodes.into_iter().flatten() {
-        if let Node::Open(branch) = node {
-            if classify(&branch, criteria.cut_height) == Some(true) {
-                branch.finish(&mut clusters);
-            }
+        if let Node::Open(branch) = node
+            && classify(&branch, criteria.cut_height) == Some(true)
+        {
+            branch.finish(&mut clusters);
         }
     }
 
@@ -297,6 +297,7 @@ pub fn dynamic_tree_cut_hybrid(
 mod oracle_parity {
     use super::*;
 
+    #[allow(dead_code, clippy::excessive_precision)]
     mod fx {
         include!("../../tests/dynamictreecut_fixtures/mod.rs");
     }

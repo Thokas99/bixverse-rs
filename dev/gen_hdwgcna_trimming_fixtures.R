@@ -1,4 +1,5 @@
 # Writes crates/bixverse-methods/tests/hdwgcna_trimming_fixtures/mod.rs from the R WGCNA oracle.
+# After regenerating, run: rustfmt --edition 2024 crates/bixverse-methods/tests/hdwgcna_trimming_fixtures/mod.rs
 # Run from the repository root: Rscript dev/gen_hdwgcna_trimming_fixtures.R
 # Two seeded datasets where WGCNA's module trimming (minCoreKME = 0.5, minCoreKMESize = minModuleSize / 3,
 # minKMEtoStay = 0.2) changes the single-set blockwiseConsensusModules partition: A removes genes from

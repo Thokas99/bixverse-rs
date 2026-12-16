@@ -1,4 +1,5 @@
 # Writes crates/bixverse-methods/tests/dynamictreecut_fixtures/mod.rs from dynamicTreeCut
+# After regenerating, run: rustfmt --edition 2024 crates/bixverse-methods/tests/dynamictreecut_fixtures/mod.rs
 # (black-box oracle; no dynamicTreeCut source was read). Run from the repository root:
 #   Rscript dev/gen_dynamictreecut_fixtures.R
 # Points come from a seeded LCG that the Rust test replays, so no input floats cross as text.
