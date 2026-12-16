@@ -66,6 +66,10 @@ pub(crate) fn column_statistics(n_samples: usize, value: impl Fn(usize) -> f64) 
     (mean, norm)
 }
 
+/////////////////////////
+// Order and membership //
+/////////////////////////
+
 /// Column order of WGCNA's `orderMEs`: average linkage on `1 - cor` of the eigengenes, columns in
 /// dendrogram leaf order.
 ///
@@ -119,6 +123,16 @@ pub fn order_eigengenes(eigengenes: MatRef<'_, f64>) -> Result<Vec<usize>, Metho
     Ok(order)
 }
 
+/// Check that labels and kME describe the same genes and every label has a kME column.
+///
+/// ### Params
+///
+/// * `labels` - Programme of every gene
+/// * `kme` - Genes x programmes
+///
+/// ### Returns
+///
+/// `Ok` when consistent, `LengthMismatch` or `InvalidArgument` otherwise.
 fn check_labels_and_kme(labels: &[usize], kme: MatRef<'_, f64>) -> Result<(), MethodsErrors> {
     if labels.len() != kme.nrows() {
         return Err(CoreErrors::LengthMismatch {
@@ -177,6 +191,10 @@ pub fn reassign_modules(
         })
         .collect())
 }
+
+////////////////////
+// Hubs and naming //
+////////////////////
 
 /// `GetHubGenes`: per non-grey module in order, the `n_hubs` genes of highest own-module kME, with
 /// ties at the cut kept (dplyr `slice_max`), highest first and equal values in gene order. Reads

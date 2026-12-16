@@ -29,12 +29,26 @@ const CONSTANT_TOL: f64 = 1e-12;
 /// mean square) means a constant column. A real signal on a large offset stays valid.
 const EIGENGENE_CONSTANT_TOL: f64 = 1e-24;
 
+/// Invalid-argument error in the single cell error type.
+///
+/// ### Params
+///
+/// * `msg` - What was wrong with the input
+///
+/// ### Returns
+///
+/// `ScErrors` wrapping `CoreErrors::InvalidArgument`.
 fn invalid(msg: String) -> ScErrors {
     CoreErrors::InvalidArgument(msg).into()
 }
 
+//////////////////////
+// Shared streaming //
+//////////////////////
+
 /// Gene -> slot map, slots numbered module by module.
 struct Layout {
+    /// Slot of every gene on the store's gene axis, `NONE` for genes outside every set.
     slot: Vec<u32>,
     /// Module of every slot.
     module_of: Vec<u32>,
@@ -43,6 +57,16 @@ struct Layout {
 }
 
 impl Layout {
+    /// Number the genes of the sets module by module.
+    ///
+    /// ### Params
+    ///
+    /// * `gene_sets` - Gene indices of every module
+    /// * `n_genes` - Size of the store's gene axis
+    ///
+    /// ### Returns
+    ///
+    /// The layout, or an error for an out-of-range or repeated gene.
     fn new(gene_sets: &[Vec<usize>], n_genes: usize) -> Result<Self, ScErrors> {
         let mut slot = vec![NONE; n_genes];
         let mut module_of = Vec::new();
@@ -72,6 +96,14 @@ impl Layout {
 
 /// `data` layer entries of one cell on the slotted genes, `ln(1 + x / total * target_size)` with
 /// the total over all genes, sorted by slot. A cell without counts has no entries.
+///
+/// ### Params
+///
+/// * `reader` - Cell-major raw counts
+/// * `cell` - Cell to read
+/// * `slot` - Slot of every gene, `NONE` to skip it
+/// * `target_size` - `scale.factor` of `NormalizeData`
+/// * `out` - Cleared and filled with `(slot, value)`; reused across cells to avoid allocation
 fn data_entries<S: SingleCellReading>(
     reader: &S,
     cell: usize,
@@ -96,7 +128,20 @@ fn data_entries<S: SingleCellReading>(
     Ok(())
 }
 
-/// Parallel fold over all cells with per-thread accumulators.
+/// Parallel fold over all cells with per-thread accumulators and a per-thread entry buffer.
+///
+/// ### Params
+///
+/// * `reader` - Cell-major raw counts
+/// * `slot` - Slot of every gene, `NONE` to skip it
+/// * `target_size` - `scale.factor` of `NormalizeData`
+/// * `init` - Fresh accumulator
+/// * `step` - Folds the entries of one cell into an accumulator
+/// * `merge` - Combines two accumulators
+///
+/// ### Returns
+///
+/// The merged accumulator.
 fn fold_cells<S, A>(
     reader: &S,
     slot: &[u32],
@@ -125,10 +170,24 @@ where
         .unwrap_or_else(|| Ok(init()))
 }
 
+/// Elementwise `a += b`.
+///
+/// ### Params
+///
+/// * `a` - Accumulator, consumed
+/// * `b` - Addend of the same length
+///
+/// ### Returns
+///
+/// `a` with `b` added.
 fn add_into(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
     a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
     a
 }
+
+////////////////
+// Eigengenes //
+////////////////
 
 /// Module eigengenes of every cell, `ModuleEigengenes` without `group.by.vars`.
 ///
@@ -302,6 +361,10 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
         sign[p] * rows[c * width + p]
     }))
 }
+
+/////////
+// kME //
+/////////
 
 /// Pearson correlation of the `data` layer of `genes` with every eigengene, in one sparse pass
 /// over the cells (no cells x genes matrix is built).
