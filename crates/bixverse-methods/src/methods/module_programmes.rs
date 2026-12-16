@@ -81,7 +81,7 @@ pub(crate) fn column_statistics(n_samples: usize, value: impl Fn(usize) -> f64) 
 ///
 /// hdWGCNA's eigengene columns carry module names, never WGCNA's `MEgrey`, so `greyLast` has no
 /// effect there and every column, grey included, takes part. A constant eigengene has no
-/// correlation (R errors in `hclust`); here it counts as uncorrelated with every other column.
+/// correlation (R's `orderMEs` stops with a NaN dissimilarity); here it counts as uncorrelated with every other column.
 ///
 /// ### Params
 ///
