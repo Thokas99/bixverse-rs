@@ -32,10 +32,11 @@ centroids, and by ulps for other kNN searches.
 - `store::gene_file::write_gene_file` takes a `codec: ChunkCodec` after
   `max_nnz_in_memory`. `ChunkCodec::Lz4` writes the same bytes as before.
 - The meta cell twins are gone: `mc_processing`, every `mc_analysis` module
-  but `metacell_density`, `fast_ranking::rank_within_rows_f32` and
-  `rank_f32`, and the GPU `run_scenic_grn_in_memory_gpu` and
-  `sanity_bonsai_mc_gpu`. Meta cells run the single-cell drivers over
-  `InMemoryCounts` instead. `nmf_*_run_mc` are `nmf_*_run_sparse`, which take
+  but `metacell_density`, `fast_ranking::rank_within_rows_f32`, `rank_f32`,
+  `fast_csr_ranking` and `csr_rank_sum_stats_two_groups`,
+  `bonsai::stream_chunks` (use `stream_sanity`), and the GPU
+  `run_scenic_grn_in_memory_gpu` and `sanity_bonsai_mc_gpu`. Meta cells run
+  the single-cell drivers over `InMemoryCounts` instead. `nmf_*_run_mc` are `nmf_*_run_sparse`, which take
   CSR or CSC.
 - `fit_residuals_in_memory`, `residual_variance_in_memory` and
   `pca_residuals_in_memory` take `&InMemoryCounts`.
