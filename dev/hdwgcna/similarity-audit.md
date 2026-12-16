@@ -34,7 +34,7 @@ Per Rust file, the maximum over all references (raw / abstract): `dynamic_tree_c
 
 `TreeCutParams` against `WGCNA_rs`: the shared 58 tokens are the field list `max_core_scatter`, `min_gap`, `max_abs_core_scatter`, `min_abs_gap`, `min_split_height`, `min_abs_split_height` (all `Option<f64>`) plus `impl Default for`. Those names are the public parameters of `cutreeHybrid`, so any port exposes them. The run ends where logic would begin. The abstract run (83) is the same declaration plus the start of `default()`, in which identifiers and numbers are collapsed.
 
-Not shared: the algorithm. After the declaration, no run in either view exceeds 20 tokens against any dynamicTreeCut file or against `WGCNA_rs`.
+The tool keeps only the longest run per file pair, so it cannot show what follows the declaration. Other pairs for `dynamic_tree_cut.rs`: abstract 51 against `WGCNA_rs` `wgcna-preservation/src/permutation.rs` (not read; abstract runs are dominated by punctuation and collapsed identifiers, and the raw view for that pair is below 18), 24 against py-hdWGCNA `consensus.py`, at most 18 raw against anything else. A reviewer should still read the 83-token and 51-token spans side by side; the script prints the offsets (`rust_token_start`).
 
 ## What this does not show
 

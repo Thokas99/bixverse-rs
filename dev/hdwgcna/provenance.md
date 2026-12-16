@@ -35,7 +35,7 @@ Phase 2B reading was not recorded in the earlier provenance document; this table
 
 ## Independence and similarity
 
-Reading a GPL function body before writing a numerically identical function is the exposure that matters. For the rows marked `read`, the implementations are one-line-per-rule label operations whose behaviour is fixed by the fixtures; the streaming eigengene and kME kernels have no counterpart in the references (the references densify). `similarity-audit.md` reports no run above 18 raw tokens against any R, C or Python source, and one declaration-only run of 58 against `WGCNA_rs`.
+Reading a GPL function body before writing a numerically identical function is the exposure that matters. For the rows marked `read`, the implementations are one-line-per-rule label operations whose behaviour is fixed by the fixtures; the streaming eigengene and kME kernels have no counterpart in the references (the references densify). `similarity-audit.md` reports no raw run above 18 tokens against any R, C or Python source, and a 58-token raw run against `WGCNA_rs` that is a parameter declaration.
 
 Not done: a strict clean-room re-implementation. Open for the maintainer: whether the `read` rows are acceptable under MIT, or should be re-derived by an implementer who has not seen the source.
 
