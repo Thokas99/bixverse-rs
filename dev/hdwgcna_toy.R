@@ -8,6 +8,14 @@
 # correlated blocks. Cell type B is shifted on factor 1, so the first module also separates the types.
 suppressMessages({library(Seurat); library(Matrix)})
 
+# Seurat object of a toy count matrix; the Phase 2B generators call it again on counts they edit.
+toy_object <- function(counts, emb, cell_type, Sample) {
+  o <- CreateSeuratObject(counts = Matrix::Matrix(counts, sparse = TRUE), assay = "RNA")
+  o$cell_type <- cell_type; o$Sample <- Sample
+  o[["emb"]] <- CreateDimReducObject(embeddings = emb, key = "E_", assay = "RNA")
+  NormalizeData(o, verbose = FALSE)
+}
+
 make_toy <- function() {
   st <- 15
   unif <- function() { st <<- (1664525 * st + 1013904223) %% 4294967296; st / 4294967296 }
@@ -32,10 +40,7 @@ make_toy <- function() {
   rownames(counts) <- sprintf("g%03d", seq_len(n_genes)); colnames(counts) <- sprintf("c%03d", seq_len(n_cells))
   rownames(emb) <- colnames(counts); colnames(emb) <- paste0("E_", seq_len(dims))
   names(cell_type) <- names(Sample) <- colnames(counts)
-  o <- CreateSeuratObject(counts = Matrix::Matrix(counts, sparse = TRUE), assay = "RNA")
-  o$cell_type <- cell_type; o$Sample <- Sample
-  o[["emb"]] <- CreateDimReducObject(embeddings = emb, key = "E_", assay = "RNA")
-  o <- NormalizeData(o, verbose = FALSE)
+  o <- toy_object(counts, emb, cell_type, Sample)
   list(obj = o, counts = counts, emb = emb, cell_type = cell_type, Sample = Sample, module_of = module_of)
 }
 

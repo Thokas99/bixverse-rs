@@ -14,6 +14,7 @@ pub mod graph_diffusions;
 pub mod hdwgcna;
 pub mod ica;
 pub mod lda;
+pub mod module_programmes;
 pub mod multi_cca;
 pub mod nmf_bulk;
 pub mod nmf_hals;

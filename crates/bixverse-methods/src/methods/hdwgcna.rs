@@ -8,6 +8,7 @@ use bixverse_core::ml::clustering::hierarchical::{LinkageMethod, linkage};
 use super::dynamic_tree_cut::{TreeCutParams, dynamic_tree_cut_hybrid};
 use faer::{Mat, MatRef};
 
+use super::module_programmes::{column_statistics, kme_matrix};
 use crate::errors::MethodsErrors;
 
 /// Adjacency transformation applied to correlation values.
@@ -772,49 +773,6 @@ fn module_labels(n_genes: usize, modules: &[Vec<usize>]) -> Vec<usize> {
         }
     }
     labels
-}
-
-fn kme_matrix(expr: MatRef<'_, f64>, eigengenes: MatRef<'_, f64>) -> Mat<f64> {
-    let n_samples = expr.nrows();
-    let mut result = Mat::<f64>::zeros(expr.ncols(), eigengenes.ncols());
-    let gene_statistics: Vec<_> = (0..expr.ncols())
-        .map(|gene| column_statistics(n_samples, |sample| expr[(sample, gene)]))
-        .collect();
-    let eigengene_statistics: Vec<_> = (0..eigengenes.ncols())
-        .map(|module| column_statistics(n_samples, |sample| eigengenes[(sample, module)]))
-        .collect();
-
-    for gene in 0..expr.ncols() {
-        let (gene_mean, gene_norm) = gene_statistics[gene];
-        for module in 0..eigengenes.ncols() {
-            let (module_mean, module_norm) = eigengene_statistics[module];
-            let covariance = (0..n_samples)
-                .map(|sample| {
-                    (expr[(sample, gene)] - gene_mean)
-                        * (eigengenes[(sample, module)] - module_mean)
-                })
-                .sum::<f64>();
-            let denominator = gene_norm * module_norm;
-            result[(gene, module)] = if denominator == 0.0 {
-                0.0
-            } else {
-                (covariance / denominator).clamp(-1.0, 1.0)
-            };
-        }
-    }
-    result
-}
-
-fn column_statistics(n_samples: usize, value: impl Fn(usize) -> f64) -> (f64, f64) {
-    let mean = (0..n_samples).map(&value).sum::<f64>() / n_samples as f64;
-    let norm = (0..n_samples)
-        .map(|sample| {
-            let centered = value(sample) - mean;
-            centered * centered
-        })
-        .sum::<f64>()
-        .sqrt();
-    (mean, norm)
 }
 
 fn pearson_correlation(x: &[f64], y: &[f64]) -> f64 {

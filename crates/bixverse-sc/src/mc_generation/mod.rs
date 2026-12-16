@@ -11,6 +11,7 @@
 pub mod cell_aggregation_utils;
 pub mod generate;
 pub mod hdwgcna_meta_cells;
+pub mod hdwgcna_modules;
 pub mod hdwgcna_prep;
 pub mod metacells2;
 pub mod seacells;

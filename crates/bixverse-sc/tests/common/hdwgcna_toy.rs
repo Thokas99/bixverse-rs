@@ -124,4 +124,41 @@ impl Toy {
         )
         .unwrap()
     }
+
+    #[allow(dead_code)]
+    /// Cells x genes dense counts.
+    pub fn dense(&self) -> Vec<Vec<u32>> {
+        (0..self.cell_type.len())
+            .map(|c| {
+                let mut row = vec![0u32; N_GENES];
+                for k in self.indptr[c]..self.indptr[c + 1] {
+                    row[self.indices[k] as usize] = self.values[k];
+                }
+                row
+            })
+            .collect()
+    }
+
+    #[allow(dead_code)]
+    /// The same cells, embedding and annotations with other counts (cells x genes).
+    pub fn with_counts(&self, dense: &[Vec<u32>]) -> Toy {
+        let (mut values, mut indices, mut indptr) = (Vec::new(), Vec::new(), vec![0usize]);
+        for row in dense {
+            for (g, &v) in row.iter().enumerate().filter(|&(_, &v)| v > 0) {
+                values.push(v);
+                indices.push(g as u32);
+            }
+            indptr.push(values.len());
+        }
+        Toy {
+            counts_sum: values.iter().map(|&v| f64::from(v)).sum(),
+            values,
+            indices,
+            indptr,
+            embedding: self.embedding.clone(),
+            cell_type: self.cell_type.clone(),
+            sample: self.sample.clone(),
+            emb_sum: self.emb_sum,
+        }
+    }
 }
