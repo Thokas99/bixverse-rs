@@ -1,42 +1,73 @@
-# hdWGCNA handoff (2026-12-16, after the consolidation phase)
+# hdWGCNA handoff (2026-12-16, end of day)
 
-Worktree `worktrees/bixverse-hdwgcna`, branch `feat/hdwgcna`, 44 commits ahead of `origin/dev` `75c446c2` (fetched 2026-12-16: `main` and `origin/dev` had not moved). Everything is local: nothing pushed, no PR, scbix untouched. Companion branch `feat/hdwgcna-on-0.15` (worktree `worktrees/bixverse-hdwgcna-on-0.15`) is `feat/hdwgcna` merged with `origin/review-0.15.0` plus the AUCell/UCell interop test.
+## Resume prompt for the next session
+
+> Read `dev/hdwgcna/handoff.md` in `worktrees/bixverse-hdwgcna`. Before changing anything, check every claim in "Current state" against git (`git worktree list`, `git log --oneline`, `git status --short`, `git cat-file -e` on each hash) and report the differences. Then wait for instructions. Rules: no push, no PR, no change to scbix, `main` or `origin/dev`, no new hdWGCNA features, leave `merge_cut_height` as it is until the maintainer decides, and run one R job at a time.
+
+## Current state
+
+Everything is local. Nothing is pushed, no PR is open, scbix is untouched. `origin/dev` is `75c446c2` and `origin/review-0.15.0` is `37171e6c`, both as last fetched (not refetched today; `main` drift not checked). All three trees were clean (`git status --short` empty) before this commit.
+
+| Branch | Tip | Worktree (under `worktrees/`) | Ahead of `origin/dev` |
+|---|---|---|---|
+| `feat/hdwgcna` | `50743295` (this file adds one commit) | `bixverse-hdwgcna` | 49 at `50743295` |
+| `feat/hdwgcna-on-0.15-v2` | `a2f3853c` | `bixverse-hdwgcna-on-0.15-v2` | 94 |
+| `feat/hdwgcna-on-0.15` (old, kept for comparison) | `659ba1ee` | `bixverse-hdwgcna-on-0.15` | 92 |
+
+Commits after the consolidation handoff `9101a261` (15:53 on 2026-12-16), in order:
+- `feat/hdwgcna`: `5434e3f9` tree-cut provenance review (`review.md` section 3); `e9599521` provenance record; `a3306d0c` early-exit fix and regression test; `2af352b8` 600-tree parity harness; `50743295` regenerated references, real-tree parity, verified and pending split.
+- `feat/hdwgcna-on-0.15-v2`, from `9101a261`: `1319b3a2` merge of `origin/review-0.15.0`; `65833cbe` and `2aa566b4` AUCell/UCell interop test (cherry-picked from the old merge branch); `b9c57302` compat doc rerun; `a2f3853c` note on why sc is 792. It does not contain `a3306d0c` or later.
+
+Last gates (Linux x86_64, from the logs of this session):
+
+| Run | methods `--features dge` | sc `--features multi-modal,cnv` | clippy |
+|---|---|---|---|
+| `feat/hdwgcna` at `a3306d0c` plus the parity test, then uncommitted (`2af352b8`) | 382 passed, 1 ignored (the random-tree test needs R output) | 813 passed | `--workspace --exclude bixverse-rs --all-targets`, default features: exit 0; diagnostics only in `bixverse-core/src/utils/simd.rs` and `bixverse-sc/src/sc_analysis/milo/de.rs`, none in an hdWGCNA file |
+| `feat/hdwgcna` at `50743295` | 382 passed, 1 ignored (methods rerun after the last code edit) | not rerun (nothing it uses changed) | `-p bixverse-methods --features dge --all-targets`: only the `simd.rs` warnings |
+| v2 at `2aa566b4` | 381 passed | 792 passed | same workspace line: exit 0 |
+
+Clippy excluded `bixverse-rs` (so no `mlx`, GPU or other facade features); the `mlx` package name matched nothing on Linux. `cargo fmt --check` was clean on the two edited Rust files only.
+
+## Verified today
+
+- 0.15.0 compatibility: no conflicts; 792 sc tests is expected because #167 deleted 51 tests upstream (813 - 51 + 30 = 792); the changed sources match `origin/review-0.15.0` byte for byte. Evidence: `compat-0.15.md` on the v2 branch (`a2f3853c`); on `feat/hdwgcna` that file still holds the earlier run.
+- `bixverse-r`: no call or binding of `single_cell_module_eigengenes`, `kme_matrix` or `module_gene_sets`; `cargo test -p bixverse-r`, with and without `single-cell,multi-modal,cnv`: 6 passed each. Evidence: session record only, no file. The R package bixverse is downstream and was not checked.
+- Tree-cut provenance review against WGCNA_rs: `review.md` section 3 (58-token field-list span, 37-token default span, 19-token preset span; rules defined in R source only; WGCNA_rs licence). `provenance.md`, last section, records that `treeCut.R` was read before the fix.
+- Early exit (`treeCut.R` 270-276): `a3306d0c`; fixture `dynamictreecut_early_exit_fixtures`; the test failed before and passes after. `validation.md`.
+- Random-tree parity: 600 seeded trees, 474 identical, 126 renumbering only, 0 real mismatches; the pre-fix source gave 2. `validation.md`, `dtc_random_parity.R`.
+- Real-tree parity: 9 of 9 dendrograms identical (R's `hclust` on the saved consensus TOM, not the fastcluster tree). `validation.md`, `dtc_real_tree_parity.R`.
+- TOM and PAM: `calc_tom` (`bixverse-core`, `cors_similarity.rs:1059`) is the only TOM in the workspace; hdWGCNA 0.4.13 passes `pamStage=FALSE` by default. `validation.md`, last section.
+- Regenerated references: two runs of `regen_pending_references.sh` are byte-identical except timings, RSS, manifest paths and a Seurat time stamp; nine distinct module partitions; Phase 2B parity figures unchanged. `validation.md`.
+
+## Decisions waiting
+
+Maintainer:
+1. Licence posture for the tree cut and the WGCNA_rs spans (`review.md` section 3, `provenance.md`). No conclusion drawn in the record. WGCNA_rs states `GPL-2.0-or-later` and has no LICENSE file.
+
+Thom:
+2. The module header line "No dynamicTreeCut source was read" (`dynamic_tree_cut.rs`, top): true of the original work, incomplete as history now (`provenance.md`). Not edited.
+3. `merge_cut_height` range: accepted up to 2.0, R rejects values above 1 (`review.md` finding 9). Unchanged.
+4. Tie order: keep ours (lowest object index; only label numbers differ, documented in `validation.md`) or match R's branch-creation order.
+5. `calc_tom` is called with `signed = false` where hdWGCNA passes `TOMType = "signed"`. Equivalent for non-negative adjacency and the R fixture matches at 1e-12; decide whether to pass `true` for clarity.
+6. Three stacked PRs and the squash policy, to settle with the maintainer.
+
+## Pending, not done
+
+- Redo the v2 merge after #168 lands, with today's `feat/hdwgcna` commits (`a3306d0c` and later are not on v2); rerun `compat-0.15.md`.
+- Benchmark timings (quiet machine; `benchmarks.md`). The regeneration ran on a shared machine.
+- Harmony-corrected eigengenes (hdWGCNA's default) and the PAM stage: not implemented.
+- Not run: GPU, atac and large-test suites, other crates' tests, clippy with `mlx`, Windows and macOS, other linkages, the fastcluster tree WGCNA cuts, trees above 150 objects, `main` drift check.
+
+## Proposed PR split
+
+1. Metacells, only if the branch holds anything not already in #167 (unverified; diff against `origin/review-0.15.0` first).
+2. The engine: soft power and tree cut on any feature by sample matrix, reusing `calc_tom`.
+3. The hdWGCNA single-cell layer (prep, module eigengenes, kME, reassignment, hubs).
 
 ## Where things are
 
-Index in `README.md`. Code: `crates/bixverse-methods/src/methods/{hdwgcna,dynamic_tree_cut,module_programmes}.rs`, `crates/bixverse-sc/src/mc_generation/{hdwgcna_prep,hdwgcna_modules}.rs`. Tests: `crates/*/tests/{hdwgcna_*,module_programmes}*.rs` and fixture modules.
-
-## Gate at `0103efa0` (2026-12-16, Linux x86_64)
-
-| Check | Result |
-|---|---|
-| `cargo test -p bixverse-methods --features dge` | 381 passed, 0 failed |
-| `cargo test -p bixverse-sc --features multi-modal,cnv` | 813 passed, 0 failed |
-| `cargo check -p bixverse-methods`, `-p bixverse-sc` with `--no-default-features --all-targets` | exit 0 |
-| `cargo fmt --all --check` | clean |
-| workspace clippy (AGENTS.md line, without `bixverse-rs/mlx`, which does not compile on Linux) | exit 0; no diagnostic in an hdWGCNA file (warnings elsewhere: `accelerate_gemm_bench.rs`, `milo/de.rs`, `tests/sctransform.rs`, `tests/gene_trends.rs`) |
-| `dev/hdwgcna/regen_fixtures.sh` | 8 of 8 byte-identical |
-| 0.15.0 merge (`compat-0.15.md`) | 381 and 792 passed, no conflicts |
-
-Not run: `bixverse-r` (needs R), facade, GPU, atac, large-test suites, clippy with `mlx`, Windows and macOS CI.
-
-## Consolidation results
-
-Pinned R environment and scripted regeneration (`r-env/`, `regen_*.sh`); provenance disclosure and token-similarity audit (`provenance.md`, `similarity-audit.md`); independent review with fixes (`review.md`); 0.15.0 compatibility (`compat-0.15.md`); reuse audit with classification and a programme contract (`reuse-audit.md`); coverage of all 144 exports, validation and benchmark records.
-
-## Open items
-
-Blockers before an upstream PR:
-1. Maintainer decision on the licence posture (provenance rows marked `read`) and on the `WGCNA_rs` spans in `review.md`.
-2. Wait for #168 and repeat `compat-0.15.md` immediately before submitting.
-3. Real-data validation pending: medium seed-1 reference, reseeded `rs_*` references, Harmony-corrected eigengenes (see `validation.md`).
-4. PR split: three stacked PRs (Phase 1, 2A, 2B) preferred, subject to the maintainer; squash policy unasked.
-5. `merge_cut_height` range question (`review.md` finding 9).
-
-Optional: `cor_two_matrices` for `kme_matrix` (only with a parity test and a benchmark); benchmark rerun on a quiet machine; clippy on a Mac with `mlx`; whether the `mlx` bench failure also occurs on `origin/dev`.
-
-Later phases (not started): scalability (dense genes x genes TOM, per-thread cross-product memory, budget now exposed), upstream submission, scbix integration (`worktrees/scbix-hdwgcna` draft untouched and stale), further functionality.
+Index in `README.md`. Code: `crates/bixverse-methods/src/methods/{hdwgcna,dynamic_tree_cut,module_programmes}.rs`, `crates/bixverse-sc/src/mc_generation/{hdwgcna_prep,hdwgcna_modules}.rs`. Tests: `crates/*/tests/{hdwgcna_*,module_programmes,dtc_random_parity}*.rs` and fixture modules. R environment: `r-env/`; pinned library of this session was a scratch directory, rebuild with `Rscript dev/hdwgcna/r-env/install.R <lib>`. Regeneration: `regen_fixtures.sh`, `regen_real_subsets.sh`, `regen_pending_references.sh`.
 
 ## Rules learned
 
-Seurat's `[` resets the RNG, so `ref_*/seed2-4` are copies of seed 1. Run one R job at a time. Generators overwrite fixture modules: run `regen_fixtures.sh`, which restores them. A worktree must sit under `worktrees/` or it builds into its own `target/`.
+Seurat's `[` resets the RNG, so `ref_*/seed2-4` are copies of seed 1. Run one R job at a time. Generators overwrite fixture modules: run `regen_fixtures.sh`, which restores them. A worktree must sit under `worktrees/` or it builds into its own `target/`. Target directory is `~/.cache/cargo/bixverse` (sccache); never override it.
