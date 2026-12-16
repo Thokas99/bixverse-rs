@@ -1,0 +1,322 @@
+//! hdWGCNA Phase 2B on a validation subset: single-cell eigengenes, kME, reassignment, hubs and
+//! module names, against the hdWGCNA 0.4.13 run of `dev/hdwgcna_phase2_reference.R`.
+//!
+//! ```text
+//! Rscript dev/hdwgcna_phase2b_exact.R <subset_dir>/subset.rds <ref_dir>/seed1
+//! cargo run --release -p bixverse-sc --example hdwgcna_zhou_modules -- <subset_dir> <ref_dir>/seed1
+//! ```
+//!
+//! Two controlled comparisons, so any difference is the stage under test:
+//!
+//! * eigengenes: the Rust ones against R's irlba ones (`mes.f64`) and against an exact `svd()`
+//!   (`mes_exact.f64`), independently;
+//! * kME, reassignment, hubs and names: R's Harmony eigengenes (`hmes.f64`) go in, so Harmony is
+//!   not under test. kME is compared to R's table, then reassignment and hubs are run on both the
+//!   Rust and R's kME.
+
+use std::{env, error::Error, fs, io::Read, path::Path, time::Instant};
+
+use bixverse_methods::methods::module_programmes::*;
+use bixverse_sc::mc_generation::hdwgcna_modules::*;
+use bixverse_sc_data::store::in_memory::*;
+use faer::Mat;
+use rustc_hash::FxHashMap;
+
+/// Group the kME is computed over (`group_name` of `ModuleConnectivity`).
+const GROUP: &str = "INH";
+/// `scale.factor` of `NormalizeData`.
+const TARGET_SIZE: f64 = 1e4;
+/// `scale.max` of `ScaleData`.
+const SCALE_MAX: f64 = 10.0;
+/// `n_hubs` of `GetHubGenes`.
+const N_HUBS: usize = 10;
+
+/// Read a row-major `f64` matrix and its `.dim` file.
+fn read_matrix(path: &Path) -> Result<Mat<f64>, Box<dyn Error>> {
+    let dim = fs::read_to_string(format!("{}.dim", path.display()))?;
+    let dim: Vec<usize> = dim
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<_, _>>()?;
+    let mut bytes = Vec::new();
+    fs::File::open(path)?.read_to_end(&mut bytes)?;
+    let values: Vec<f64> = bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| f64::from_le_bytes(*b))
+        .collect();
+    Ok(Mat::from_fn(dim[0], dim[1], |i, j| values[i * dim[1] + j]))
+}
+
+/// Header and rows of a tab-separated file.
+fn read_tsv(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>), Box<dyn Error>> {
+    let text = fs::read_to_string(path)?;
+    let mut lines = text
+        .lines()
+        .map(|l| l.split('\t').map(str::to_owned).collect::<Vec<_>>());
+    let header = lines.next().ok_or("empty table")?;
+    Ok((header, lines.collect()))
+}
+
+/// Lines of a text file.
+fn read_lines(path: &Path) -> Result<Vec<String>, Box<dyn Error>> {
+    Ok(fs::read_to_string(path)?
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+
+/// Largest absolute entry of a matrix.
+fn max_abs(m: &Mat<f64>) -> f64 {
+    (0..m.nrows())
+        .flat_map(|i| (0..m.ncols()).map(move |j| (i, j)))
+        .map(|(i, j)| m[(i, j)].abs())
+        .fold(0.0, f64::max)
+}
+
+/// High-water resident set of this process in GiB (Linux `/proc/self/status`).
+fn peak_rss_gib() -> f64 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with("VmHWM"))
+                .map(str::to_owned)
+        })
+        .and_then(|l| {
+            l.split_whitespace()
+                .nth(1)
+                .and_then(|kb| kb.parse::<f64>().ok())
+        })
+        .map_or(f64::NAN, |kb| kb / 1024.0 / 1024.0)
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    let args: Vec<String> = env::args().collect();
+    let (subset, reference) = (Path::new(&args[1]), Path::new(&args[2]));
+
+    // Load: counts (R's dgCMatrix, genes x cells CSC, so the cells are the runs), genes, cells.
+    let mut bytes = Vec::new();
+    fs::File::open(subset.join("counts.bin"))?.read_to_end(&mut bytes)?;
+    let header: Vec<usize> = bytes[..24]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| i64::from_le_bytes(*b) as usize)
+        .collect();
+    let (n_genes, n_cells, nnz) = (header[0], header[1], header[2]);
+    let at = 24;
+    let col_ptr: Vec<usize> = bytes[at..at + 8 * (n_cells + 1)]
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|b| i64::from_le_bytes(*b) as usize)
+        .collect();
+    let at = at + 8 * (n_cells + 1);
+    let row: Vec<u32> = bytes[at..at + 4 * nnz]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect();
+    let value: Vec<u32> = bytes[at + 4 * nnz..at + 8 * nnz]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_le_bytes(*b))
+        .collect();
+    let counts = InMemoryCounts::new(
+        &value,
+        &row,
+        col_ptr,
+        true,
+        (n_cells, n_genes),
+        NormLayer::Derived {
+            target_size: TARGET_SIZE as f32,
+        },
+        None,
+    )?;
+    let reader = counts.cells();
+    let gene_index: FxHashMap<String, usize> = read_lines(&subset.join("genes.txt"))?
+        .into_iter()
+        .enumerate()
+        .map(|(i, g)| (g, i))
+        .collect();
+    let (_, cell_rows) = read_tsv(&subset.join("cells.tsv"))?;
+    let group_cells: Vec<usize> = (0..cell_rows.len())
+        .filter(|&c| cell_rows[c][1] == GROUP)
+        .collect();
+    assert_eq!(
+        read_lines(&reference.join("me_cells.txt"))?.len(),
+        n_cells,
+        "cells of the reference"
+    );
+
+    // Programmes: grey first (the convention of `module_programmes`), then R's eigengene column order.
+    let me_cols = read_lines(&reference.join("me_cols.txt"))?;
+    let programmes: Vec<&str> = std::iter::once("grey")
+        .chain(me_cols.iter().map(String::as_str).filter(|&m| m != "grey"))
+        .collect();
+    let programme_of = |name: &str| {
+        programmes
+            .iter()
+            .position(|&p| p == name)
+            .expect("known module")
+    };
+    let r_column = |name: &str| {
+        me_cols
+            .iter()
+            .position(|m| m == name)
+            .expect("known module")
+    };
+    let (_, network) = read_tsv(&reference.join("modules_network.tsv"))?;
+    let net_genes: Vec<usize> = network.iter().map(|r| gene_index[&r[0]]).collect();
+    let labels: Vec<usize> = network.iter().map(|r| programme_of(&r[1])).collect();
+    // `module_gene_sets` indexes the network gene axis; the store wants its own.
+    let gene_sets: Vec<Vec<usize>> = module_gene_sets(&labels, programmes.len())
+        .into_iter()
+        .map(|set| set.into_iter().map(|g| net_genes[g]).collect())
+        .collect();
+    println!(
+        "{} cells, {} network genes, programmes {:?}, sizes {:?}",
+        n_cells,
+        net_genes.len(),
+        programmes,
+        gene_sets.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+
+    // Eigengenes against R's irlba and R's exact svd, independently.
+    let clock = Instant::now();
+    let me = single_cell_module_eigengenes(&reader, &gene_sets, TARGET_SIZE, SCALE_MAX)?;
+    println!("eigengenes: {:.2?}", clock.elapsed());
+    for (label, file) in [
+        ("irlba (mes.f64)", "mes.f64"),
+        ("exact svd (mes_exact.f64)", "mes_exact.f64"),
+    ] {
+        let r = read_matrix(&reference.join(file))?;
+        let rel: Vec<String> = programmes
+            .iter()
+            .enumerate()
+            .map(|(p, name)| {
+                let c = r_column(name);
+                let gap = (0..n_cells)
+                    .map(|i| (me[(i, p)] - r[(i, c)]).abs())
+                    .fold(0.0, f64::max);
+                let scale = (0..n_cells).map(|i| r[(i, c)].abs()).fold(0.0, f64::max);
+                format!("{name} {:.1e}", gap / scale)
+            })
+            .collect();
+        println!("  relative gap to {label}: {}", rel.join(", "));
+    }
+
+    // kME over the group's cells, with R's Harmony eigengenes in.
+    // The Harmony columns carry their own order (`hme_cols.txt`), which can differ from the plain one.
+    let hmes = read_matrix(&reference.join("hmes.f64"))?;
+    let hme_cols = read_lines(&reference.join("hme_cols.txt"))?;
+    let hme_column = |name: &str| {
+        hme_cols
+            .iter()
+            .position(|m| m == name)
+            .expect("known module")
+    };
+    let group_me = Mat::from_fn(group_cells.len(), programmes.len(), |i, p| {
+        hmes[(group_cells[i], hme_column(programmes[p]))]
+    });
+    let clock = Instant::now();
+    let kme = kme_from_store(
+        &reader,
+        &group_cells,
+        group_me.as_ref(),
+        &net_genes,
+        TARGET_SIZE,
+    )?;
+    println!(
+        "kME over {} {GROUP} cells: {:.2?}",
+        group_cells.len(),
+        clock.elapsed()
+    );
+    let (header, table) = read_tsv(&reference.join("modules_kme_reassigned.tsv"))?;
+    assert!(
+        table.iter().zip(&network).all(|(a, b)| a[0] == b[0]),
+        "gene order of the kME table"
+    );
+    let kme_r = Mat::from_fn(table.len(), programmes.len(), |g, p| {
+        let col = header
+            .iter()
+            .position(|h| *h == format!("kME_{}", programmes[p]))
+            .expect("kME column");
+        table[g][col].parse::<f64>().expect("number")
+    });
+    let kme_gap = (0..kme.nrows())
+        .flat_map(|g| (0..kme.ncols()).map(move |p| (g, p)))
+        .map(|(g, p)| (kme[(g, p)] - kme_r[(g, p)]).abs())
+        .fold(0.0, f64::max);
+    println!(
+        "  kME max abs gap to R: {kme_gap:.1e} (max |kME| {:.2})",
+        max_abs(&kme_r)
+    );
+
+    // Reassignment, on the Rust kME and on R's own.
+    let expected: Vec<usize> = table.iter().map(|r| programme_of(&r[1])).collect();
+    for (label, k) in [("R kME", &kme_r), ("Rust kME", &kme)] {
+        let after = reassign_modules(&labels, k.as_ref())?;
+        let moved = (0..labels.len()).filter(|&g| after[g] != labels[g]).count();
+        let wrong = (0..labels.len())
+            .filter(|&g| after[g] != expected[g])
+            .count();
+        println!("  reassignment on {label}: {moved} genes moved, {wrong} differ from R");
+    }
+
+    // Hubs and names.
+    let after = reassign_modules(&labels, kme.as_ref())?;
+    let levels_network = read_lines(&reference.join("module_levels_network.txt"))?;
+    let levels_final = read_lines(&reference.join("module_levels_final.txt"))?;
+    let renamed = reset_module_names(
+        &levels_network
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        "INH-M",
+    );
+    println!("  names match R: {}", renamed == levels_final);
+    let final_name = |p: usize| {
+        let at = levels_network
+            .iter()
+            .position(|l| l == programmes[p])
+            .expect("level");
+        renamed[at].clone()
+    };
+    let hubs = hub_genes(&after, kme.as_ref(), N_HUBS)?;
+    let (_, hubs_r) = read_tsv(&reference.join("hubs.tsv"))?;
+    let rust_hubs: Vec<(String, String)> = hubs
+        .iter()
+        .map(|&(g, p, _)| (network[g][0].clone(), final_name(p)))
+        .collect();
+    let r_hubs: Vec<(String, String)> = hubs_r
+        .iter()
+        .map(|r| (r[0].clone(), r[1].clone()))
+        .collect();
+    // R lists modules in level order, Rust in programme order; within a module both go by kME.
+    let mut sorted = (rust_hubs.clone(), r_hubs.clone());
+    sorted.0.sort_by(|a, b| a.1.cmp(&b.1));
+    sorted.1.sort_by(|a, b| a.1.cmp(&b.1));
+    let value_gap = hubs
+        .iter()
+        .map(|&(g, p, k)| {
+            let key = (network[g][0].clone(), final_name(p));
+            let at = r_hubs.iter().position(|h| *h == key);
+            at.map_or(f64::INFINITY, |i| {
+                (k - hubs_r[i][2].parse::<f64>().expect("number")).abs()
+            })
+        })
+        .fold(0.0, f64::max);
+    println!(
+        "  hubs: {} Rust, {} R, same genes and order within modules {}, max kME gap {value_gap:.1e}",
+        rust_hubs.len(),
+        r_hubs.len(),
+        sorted.0 == sorted.1
+    );
+    println!("peak RSS {:.2} GiB (VmHWM)", peak_rss_gib());
+    Ok(())
+}
