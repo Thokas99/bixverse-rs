@@ -414,7 +414,7 @@ pub fn stream_sanity<G, C, F>(
     gene_indices: &[usize],
     gene_chunk: usize,
     verbosity: Verbosity,
-    run_chunk: F,
+    mut run_chunk: F,
 ) -> Result<SanityOutput<f32>, ScErrors>
 where
     G: SingleCellReading,
@@ -428,43 +428,6 @@ where
         .map(|t| t as f64)
         .collect();
 
-    stream_chunks(
-        gene_indices,
-        gene_chunk,
-        &cell_totals,
-        verbosity,
-        |genes| read_count_chunk(gene_reader, genes, &cell_set),
-        run_chunk,
-    )
-}
-
-/// The chunk loop behind [`stream_sanity`].
-///
-/// ### Params
-///
-/// * `gene_indices` - Genes to run, 0-indexed
-/// * `gene_chunk` - Genes per chunk
-/// * `cell_totals` - Total UMI count of every cell over all genes
-/// * `verbosity` - How much to print
-/// * `read_chunk` - One chunk's counts and the input gene index of each of its
-///   columns, `None` if every gene in it was empty
-/// * `run_chunk` - Sanity over one chunk's counts and the cell totals
-///
-/// ### Returns
-///
-/// As [`stream_sanity`].
-pub fn stream_chunks<R, F>(
-    gene_indices: &[usize],
-    gene_chunk: usize,
-    cell_totals: &[f64],
-    verbosity: Verbosity,
-    mut read_chunk: R,
-    mut run_chunk: F,
-) -> Result<SanityOutput<f32>, ScErrors>
-where
-    R: FnMut(&[usize]) -> Result<Option<(CountMatrix, Vec<usize>)>, ScErrors>,
-    F: FnMut(&CountMatrix, &[f64]) -> Result<SanityOutput<f32>, ScErrors>,
-{
     let started = Instant::now();
     let n_cells = cell_totals.len();
 
@@ -481,10 +444,10 @@ where
 
     let n_chunks = gene_indices.len().div_ceil(gene_chunk.max(1));
     for (i, genes) in gene_indices.chunks(gene_chunk.max(1)).enumerate() {
-        let Some((counts, chunk_genes)) = read_chunk(genes)? else {
+        let Some((counts, chunk_genes)) = read_count_chunk(gene_reader, genes, &cell_set)? else {
             continue;
         };
-        let post = run_chunk(&counts, cell_totals)?;
+        let post = run_chunk(&counts, &cell_totals)?;
         drop(counts);
 
         out.log_fold_changes.extend(post.log_fold_changes);
