@@ -1,4 +1,4 @@
-# hdWGCNA Phase 2B: reuse audit, divergences from R, validation
+# hdWGCNA reuse audit (Phase 2B detail, updated against 0.15.0), divergences from R, validation
 
 Scope: single cell module characterisation after network construction (eigengenes, `orderMEs`, kME,
 `ReassignModules`, `ResetModuleNames`, `GetHubGenes`). Branch `feat/hdwgcna`, local commits only.
@@ -26,7 +26,7 @@ maps a method's own level order onto that (the tests and the example do, with gr
 | `scale_matrix_col`, `dense_covariance_svd` | tests only, as the dense reference | contract mismatch: both need a dense cells x genes block per module, `scale_matrix_col` has an sd floor and no upper clip. The streaming code keeps the zeros implicit instead (see below) |
 | `hdwgcna_prep::normalised_metacell_expression` | not used | averages groups of cells; 2B needs the per-cell `data` layer |
 | `store::chunk::norm_value` | not used | public but `f32`; R's `data` layer is `f64` and the parity target is 1e-13 |
-| `calculate_aucell_metacells`, `calculate_module_scores_main`, `Vision` | not called; `module_gene_sets` returns their gene-set type (`Vec<Vec<usize>>`) | discovered modules can be scored with no conversion layer. The indices address the labels' gene axis; map them to the store's axis first when that differs (the example does) |
+| `calculate_aucell` (0.15.0: `calculate_aucell_metacells` and the other `*_mc` drivers are removed by #167), `calculate_ucell`, `calculate_module_scores_main` | not called by the library; `module_gene_sets` returns their gene-set type (`Vec<Vec<usize>>`) | modules score with no conversion layer. Shown by `hdwgcna_aucell_interop.rs` on `feat/hdwgcna-on-0.15`, see Classification |
 | `fast_ranking` rank-sum, `dge_pathway_scores` | not used | module-level differential tests (DMEs) are not 2B |
 | UCell, `InMemoryStore` developments | not on this branch | 2B depends on `SingleCellReading` only, so it should rebase cleanly; re-check when they land |
 
@@ -136,3 +136,50 @@ peak resident set 0.63 GiB for the whole process, which includes the loaded coun
 - Harmony is out of scope, so kME is validated with R's Harmony eigengenes as input.
 - Near-degenerate leading singular values, and dendrograms with tied distances, have no fixture.
 - Workspace-wide clippy and the CI test sets are run separately (see the hand-back note).
+
+## Status against 0.15.0 (review-0.15.0 = #168, merge `0e24feb4` on `feat/hdwgcna-on-0.15`)
+
+Rechecked against the merged tree, not against the diff:
+
+- #167 removed `calculate_aucell_metacells` and the per-metacell drivers; `calculate_aucell(reader, &[Vec<usize>], cells, params, verbose)` is the single entry. The earlier audit cited the removed names; fixed above.
+- The in-memory store is `InMemoryCounts` (`bixverse-sc-data/src/store/in_memory.rs`; the name `InMemoryStore` is not a type). Both 2B functions take `SingleCellReading`, so they run unchanged on it (the whole 2B test set uses it) and on the file store.
+- Metacell generation on 0.15.0: `bootstrapped_metacells_on_store`, `seacells_on_store`, `supercells_on_store`, `metacells2_on_store` (`mc_generation/generate.rs`), `aggregate_meta_cells` and the pseudo-bulk helpers (`cell_aggregation_utils.rs`). hdWGCNA's own kNN-window grouping (`identify_meta_cells`, `build_metacells`) is a different algorithm and stays.
+- Scoring: `calculate_ucell(reader, &[UcellSignature], cells, params, streaming, verbose)`, `calculate_aucell_signed`, `smooth_scores_knn` (`sc_analysis/ucell.rs`).
+- Harmony: `harmony_v2(pca: MatRef<f32>, batch_labels: &[Vec<usize>], &HarmonyParamsV2, seed, verbose) -> Mat<f32>`.
+- All 2A and 2B tests pass on the merge (`compat-0.15.md`).
+
+## Classification
+
+Gap types: `exists` (call it), `adapter` (a few lines of glue), `orchestration` (sequence existing calls), `missing algorithm`.
+
+| Capability | Existing function | Gap | Justification |
+|---|---|---|---|
+| Unsigned module score (AUCell) | `calculate_aucell` | exists | `&module_gene_sets(..)[1..]` is its argument; scores follow the own eigengene best for all three toy modules (`hdwgcna_aucell_interop.rs`) |
+| Module score (UCell) | `calculate_ucell` | adapter | `UcellSignature { positive: set, ..Default::default() }`; same test, UCell correlation with the eigengene 0.95 to 0.97 on the toy |
+| Signed scores | `calculate_aucell_signed`, `SignatureGenes` | exists | hdWGCNA modules are unsigned; not needed |
+| kNN smoothing of scores | `smooth_scores_knn` | exists | not exercised here |
+| Harmony on module eigengenes | `harmony_v2` | adapter, untested | takes `MatRef<f32>`; our eigengenes are `f64` cells x modules, so a cast, then batch labels. Parity with hdWGCNA's Harmony MEs is not measured |
+| Single-cell module eigengene | `core::math::pca_svd`, `sc_processing::pca` | missing algorithm (kept) | contract mismatch: they need a dense cells x genes block; the streaming kernel keeps zeros implicit |
+| kME | `kme_matrix` (dense), `kme_from_store` (streaming) | exists, two forms | see Duplication verdicts |
+| Module ordering, reassignment, hubs, naming | none | missing algorithm | five small pure functions in `module_programmes.rs` |
+| Scale-free fit, bicor, dynamic tree cut, merge and trim | `calc_tom`, `column_pairwise_cor`, `linkage` reused; the rest new | missing algorithm | Phase 1 |
+| Cell grouping into metacells | `identify_meta_cells`; 0.15.0 metacell methods | exists | different algorithms; no overlap |
+| Differential module eigengenes, trait correlation, preservation, consensus | `enrichment::lm_activity`, DGE, none | orchestration or missing algorithm | out of scope for this phase |
+
+## Duplication verdicts
+
+| Pair | Verdict |
+|---|---|
+| `kme_matrix` (methods, dense, serial triple loop) and `kme_from_store` (sc, streaming) | Keep both: different inputs (a normalised dense matrix vs cells in a store). They share the constancy rule (`column_statistics`, same tolerance). |
+| `kme_matrix` and core `cor_two_matrices` (O2) | Not replaced. Read, not measured: `cor_two_matrices` copies both inputs, scales with `scale_matrix_col` (own sd floor, no constancy tolerance) and does not clamp to [-1, 1], so constant columns and rounding differ from R's rule that the tests pin. A GEMM form could be faster; adopt only with a parity test and a benchmark. |
+| `single_cell_module_eigengenes` and `sc_processing::pca` | Keep: dense vs implicit-zero. Documented divergence from the dense route, measured against it on degenerate input. |
+| `order_eigengenes` linkage | Reuses core `linkage`; no duplicate. |
+| hdWGCNA module labels, Hotspot `Vec<Option<usize>>` (`renumber_modules`), CoReMo `split_cor_mat_by_sign -> Vec<i32>` | Three label conventions exist. They are not duplicates of each other; they differ in how unassigned is encoded. Not read: cNMF `ConsensusClusters` beyond its type name. |
+
+## Programme contract
+
+What the shared functions in `module_programmes.rs` assume, and nothing more: labels are `Vec<usize>` with `0` = unassigned (grey); a kME matrix has one row per gene and column 0 for grey; gene sets are `Vec<Vec<usize>>`, grey first, indices into the store's gene axis. Hotspot's `Option<usize>` maps with `l.map_or(0, |m| m + 1)`; no trait or conversion type is added, because one adapter line per method is cheaper than an abstraction with one implementer.
+
+## Enrichment extraction map
+
+Nothing is created. If a `bixverse-enrich` crate is wanted, the boundary is `module_programmes.rs` (no single cell, store or hdWGCNA types) plus the scorer adapters. `kme_from_store` depends on `SingleCellReading` and would stay in `bixverse-sc`. Stays with hdWGCNA: `hdwgcna.rs`, `hdwgcna_prep.rs`, the Seurat scaling constants, `reset_module_names`' level convention. `dynamic_tree_cut.rs` names no hdWGCNA type and could sit in `bixverse-core::ml::clustering` if a second consumer appears.
