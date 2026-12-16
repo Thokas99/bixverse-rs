@@ -176,6 +176,10 @@ pub fn dynamic_tree_cut_hybrid(
     }
     let heights: Vec<f64> = steps.iter().map(|step| step.distance).collect();
     let criteria = resolve_criteria(&heights, params)?;
+    // R gives up before building any branch when fewer merges than `min_cluster_size` lie at or below the cut.
+    if heights.iter().filter(|&&h| h <= criteria.cut_height).count() < params.min_cluster_size {
+        return Ok(vec![0; n]);
+    }
     let distance = |i: usize, j: usize| {
         let (a, b) = if i < j { (i, j) } else { (j, i) };
         distances[n * a - a * (a + 1) / 2 + (b - a - 1)]
@@ -432,6 +436,47 @@ mod oracle_parity {
             }
         }
         d
+    }
+
+    #[allow(dead_code, clippy::excessive_precision)]
+    mod early_exit_fx {
+        include!("../../tests/dynamictreecut_early_exit_fixtures/mod.rs");
+    }
+
+    /// R returns all zeros when fewer than `min_cluster_size` merges lie at or below the cut, even if a
+    /// branch of `min_cluster_size` objects has formed (`treeCut.R`, `nMergeBelowCut`).
+    #[test]
+    fn test_fewer_merges_below_cut_than_min_cluster_size_gives_no_clusters() {
+        use early_exit_fx::*;
+        let n = POINTS.len();
+        let steps: Vec<_> = (0..n - 1)
+            .map(|k| LinkageStep {
+                left: MERGE_A[k],
+                right: MERGE_B[k],
+                distance: HEIGHTS[k],
+                size: 0,
+            })
+            .collect();
+        let mut dist = Vec::new();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (dx, dy) = (POINTS[i].0 - POINTS[j].0, POINTS[i].1 - POINTS[j].1);
+                dist.push(f64::from(dx * dx + dy * dy).sqrt());
+            }
+        }
+        for (min_cluster_size, cut_height, expected) in CASES {
+            let params = TreeCutParams {
+                min_cluster_size,
+                deep_split: 1,
+                cut_height: Some(cut_height),
+                max_abs_core_scatter: Some(1e6),
+                min_abs_gap: Some(0.0),
+                ..TreeCutParams::default()
+            };
+            let got = dynamic_tree_cut_hybrid(&steps, n, &dist, &params).unwrap();
+            let expected: Vec<usize> = expected.iter().map(|&x| usize::from(x)).collect();
+            assert_eq!(got, expected, "min_cluster_size {min_cluster_size}");
+        }
     }
 
     /// Partitions equal up to label numbering; label 0 (unassigned) must match exactly.
