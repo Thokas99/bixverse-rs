@@ -9,7 +9,7 @@ Bixverse is MIT. WGCNA, dynamicTreeCut, hdWGCNA, py-hdWGCNA and WGCNA_rs are GPL
 | hdWGCNA | `099a331`, DESCRIPTION 0.4.13 | GPL-3.0 | black-box oracle (installed from this checkout) and read for call arguments |
 | WGCNA (CRAN mirror) | `61a2a7d`, 1.74 | GPL-2.0+ | black-box oracle; installed source of some functions read (below) |
 | dynamicTreeCut (CRAN mirror) | `de1f3f3`, 1.63-1 | GPL-2.0+ | black-box oracle only |
-| fastcluster | 1.3.0 (CRAN) | BSD-2 (R package; check) | oracle for `hclust` |
+| fastcluster | 1.3.0 (CRAN) | `FreeBSD \| GPL-2 \| file LICENSE` (DESCRIPTION; permissive terms in the installed `LICENSE`, copyright Daniel Muellner and Google Inc.) | black-box oracle for `hclust`; no code ported (the linkage is Bixverse core `linkage`) |
 | py-hdWGCNA (omicverse) | `c7abb62` | GPL-3.0 | similarity audit only |
 | WGCNA_rs | `3cfc2ca`, v1.74.3 | GPL-2.0-or-later | similarity audit only |
 
