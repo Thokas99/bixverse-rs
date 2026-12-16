@@ -46,6 +46,33 @@ fn invalid(msg: String) -> ScErrors {
 // Shared streaming //
 //////////////////////
 
+/// Cells visited by a pass: the first `n` of the store, or an explicit list.
+#[derive(Clone, Copy)]
+enum Cells<'a> {
+    /// Store cells `0..n`, without an index list.
+    All(usize),
+    /// Store indices in visiting order.
+    Subset(&'a [usize]),
+}
+
+impl Cells<'_> {
+    /// Number of visited cells.
+    fn len(&self) -> usize {
+        match self {
+            Cells::All(n) => *n,
+            Cells::Subset(cells) => cells.len(),
+        }
+    }
+
+    /// Store index of the i-th visited cell.
+    fn at(&self, i: usize) -> usize {
+        match self {
+            Cells::All(_) => i,
+            Cells::Subset(cells) => cells[i],
+        }
+    }
+}
+
 /// Gene -> slot map, slots numbered module by module.
 struct Layout {
     /// Slot of every gene on the store's gene axis, `NONE` for genes outside every set.
@@ -133,10 +160,11 @@ fn data_entries<S: SingleCellReading>(
 /// ### Params
 ///
 /// * `reader` - Cell-major raw counts
+/// * `cells` - Cells to visit
 /// * `slot` - Slot of every gene, `NONE` to skip it
 /// * `target_size` - `scale.factor` of `NormalizeData`
 /// * `init` - Fresh accumulator
-/// * `step` - Folds the entries of one cell into an accumulator
+/// * `step` - Folds the entries of the i-th visited cell into an accumulator
 /// * `merge` - Combines two accumulators
 ///
 /// ### Returns
@@ -144,6 +172,7 @@ fn data_entries<S: SingleCellReading>(
 /// The merged accumulator.
 fn fold_cells<S, A>(
     reader: &S,
+    cells: Cells<'_>,
     slot: &[u32],
     target_size: f64,
     init: impl Fn() -> A + Sync + Send,
@@ -154,14 +183,13 @@ where
     S: SingleCellReading,
     A: Send,
 {
-    let n_cells = reader.dims().total_cells;
-    (0..n_cells)
+    (0..cells.len())
         .into_par_iter()
         .try_fold(
             || (init(), Vec::new()),
-            |(mut acc, mut entries), cell| {
-                data_entries(reader, cell, slot, target_size, &mut entries)?;
-                step(&mut acc, cell, &entries);
+            |(mut acc, mut entries), i| {
+                data_entries(reader, cells.at(i), slot, target_size, &mut entries)?;
+                step(&mut acc, i, &entries);
                 Ok::<_, ScErrors>((acc, entries))
             },
         )
@@ -233,6 +261,7 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     // Pass 1: moments of the data layer. Zeros add nothing, so sparse sums are exact.
     let (sum, sum_sq) = fold_cells(
         reader,
+        Cells::All(n_cells),
         &layout.slot,
         target_size,
         || (vec![0.0; n_slots], vec![0.0; n_slots]),
@@ -266,6 +295,7 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     let sizes: Vec<usize> = layout.start.windows(2).map(|w| w[1] - w[0]).collect();
     let (mut gram, total_shift) = fold_cells(
         reader,
+        Cells::All(n_cells),
         &layout.slot,
         target_size,
         || {
@@ -366,8 +396,10 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
 // kME //
 /////////
 
-/// Pearson correlation of the `data` layer of `genes` with every eigengene, in one sparse pass
-/// over the cells (no cells x genes matrix is built).
+/// Pearson correlation of the `data` layer of `genes` with every eigengene over `cells`, in one
+/// sparse pass (no cells x genes matrix is built). `cells` is hdWGCNA's `group.by` / `group_name`
+/// selection: `ModuleConnectivity` correlates over those cells only, with the library size still
+/// taken over all genes of each cell.
 ///
 /// Zero where the gene is constant (variance below `1e-12` of its sum of squares) or the eigengene
 /// is constant at rounding level (variance below `1e-24` of its mean square): no correlation
@@ -376,7 +408,8 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
 /// ### Params
 ///
 /// * `reader` - Cell-major raw counts
-/// * `eigengenes` - Cells x programmes
+/// * `cells` - Distinct store indices of the cells to correlate over
+/// * `eigengenes` - `cells.len()` x programmes, row i belonging to `cells[i]`
 /// * `genes` - Distinct gene indices to return, in output row order
 /// * `target_size` - `scale.factor` of `NormalizeData`
 ///
@@ -385,12 +418,13 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
 /// Genes x programmes.
 pub fn kme_from_store<S: SingleCellReading>(
     reader: &S,
+    cells: &[usize],
     eigengenes: MatRef<'_, f64>,
     genes: &[usize],
     target_size: f64,
 ) -> Result<Mat<f64>, ScErrors> {
     let dims = reader.dims();
-    let n_cells = dims.total_cells;
+    let n_cells = cells.len();
     if eigengenes.nrows() != n_cells {
         return Err(CoreErrors::LengthMismatch {
             name: "eigengenes rows",
@@ -398,6 +432,15 @@ pub fn kme_from_store<S: SingleCellReading>(
             found: eigengenes.nrows(),
         }
         .into());
+    }
+    if n_cells < 2 {
+        return Err(invalid("kME needs at least two cells".to_owned()));
+    }
+    if let Some(&c) = cells.iter().find(|&&c| c >= dims.total_cells) {
+        return Err(invalid(format!(
+            "cell index {c} is out of range for {} cells",
+            dims.total_cells
+        )));
     }
     let (k, p) = (genes.len(), eigengenes.ncols());
     let layout = Layout::new(std::slice::from_ref(&genes.to_vec()), dims.total_genes)?;
@@ -422,16 +465,17 @@ pub fn kme_from_store<S: SingleCellReading>(
 
     let (sum, sum_sq, cross) = fold_cells(
         reader,
+        Cells::Subset(cells),
         &layout.slot,
         target_size,
         || (vec![0.0; k], vec![0.0; k], vec![0.0; k * p]),
-        |(s, q, cross), cell, entries| {
+        |(s, q, cross), i, entries| {
             for &(j, x) in entries {
                 let j = j as usize;
                 s[j] += x;
                 q[j] += x * x;
                 for e in 0..p {
-                    cross[j * p + e] += x * (eigengenes[(cell, e)] - mean_e[e]);
+                    cross[j * p + e] += x * (eigengenes[(i, e)] - mean_e[e]);
                 }
             }
         },

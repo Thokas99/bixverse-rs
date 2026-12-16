@@ -113,7 +113,8 @@ fn test_kme_from_store_matches_module_connectivity() {
     let t = edited_toy();
     let me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
     let genes: Vec<usize> = (0..toy::N_GENES).collect();
-    let kme = kme_from_store(&t.counts().cells(), me.as_ref(), &genes, TARGET).unwrap();
+    let all_cells: Vec<usize> = (0..me.nrows()).collect();
+    let kme = kme_from_store(&t.counts().cells(), &all_cells, me.as_ref(), &genes, TARGET).unwrap();
     let r = rowmajor(&fx::KME_PRE, fx::N_PROG);
     let worst = max_abs_diff(&kme, &r);
     assert!(worst < 1e-9, "kME gap {worst:e}");
@@ -237,7 +238,15 @@ fn test_sparse_kme_matches_the_dense_reference_and_is_stable() {
         .collect();
     genes.reverse();
     let target = 2500.0;
-    let sparse = kme_from_store(&t.counts().cells(), wide.as_ref(), &genes, target).unwrap();
+    let all_cells: Vec<usize> = (0..n).collect();
+    let sparse = kme_from_store(
+        &t.counts().cells(),
+        &all_cells,
+        wide.as_ref(),
+        &genes,
+        target,
+    )
+    .unwrap();
     let all = dense_data(&counts, target);
     let dense = kme_matrix(
         Mat::from_fn(all.nrows(), genes.len(), |c, j| all[(c, genes[j])]).as_ref(),
@@ -308,7 +317,61 @@ fn test_gene_set_and_gene_lists_are_validated() {
     let outside = vec![vec![toy::N_GENES]];
     assert!(single_cell_module_eigengenes(&reader, &outside, TARGET, 10.0).is_err());
     let me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
-    assert!(kme_from_store(&reader, me.as_ref(), &[3, 3], TARGET).is_err());
+    let all_cells: Vec<usize> = (0..me.nrows()).collect();
+    assert!(kme_from_store(&reader, &all_cells, me.as_ref(), &[3, 3], TARGET).is_err());
     let short = Mat::<f64>::zeros(10, 2);
-    assert!(kme_from_store(&reader, short.as_ref(), &[0], TARGET).is_err());
+    assert!(kme_from_store(&reader, &all_cells, short.as_ref(), &[0], TARGET).is_err());
+    let outside = vec![toy::TYPE_SIZES.iter().sum::<usize>(), 0];
+    assert!(
+        kme_from_store(
+            &reader,
+            &outside,
+            Mat::<f64>::zeros(2, 2).as_ref(),
+            &[0],
+            TARGET
+        )
+        .is_err()
+    );
+    assert!(
+        kme_from_store(
+            &reader,
+            &[0],
+            Mat::<f64>::zeros(1, 2).as_ref(),
+            &[0],
+            TARGET
+        )
+        .is_err()
+    );
+}
+
+/// `group.by` / `group_name`: kME over a shuffled, non-contiguous subset of cells (one cell type),
+/// the library size of each cell still taken over all genes, against the dense reference on the
+/// same rows.
+#[test]
+fn test_kme_over_a_cell_subset_matches_the_dense_reference() {
+    let t = edited_toy();
+    let me = rowmajor(&fx::ME_IRLBA, fx::N_PROG);
+    let mut cells: Vec<usize> = (0..t.cell_type.len())
+        .filter(|&c| t.cell_type[c] == 1)
+        .collect();
+    cells.reverse();
+    cells.swap(3, 90);
+    let me_sub = Mat::from_fn(cells.len(), me.ncols(), |i, j| me[(cells[i], j)]);
+    let genes: Vec<usize> = (0..toy::N_GENES).collect();
+    let sparse =
+        kme_from_store(&t.counts().cells(), &cells, me_sub.as_ref(), &genes, TARGET).unwrap();
+    let all = dense_data(&t.dense(), TARGET);
+    let rows = Mat::from_fn(cells.len(), toy::N_GENES, |i, g| all[(cells[i], g)]);
+    let dense = kme_matrix(rows.as_ref(), me_sub.as_ref());
+    assert!(
+        max_abs_diff(&sparse, &dense) < 1e-10,
+        "gap {:e}",
+        max_abs_diff(&sparse, &dense)
+    );
+    let everyone: Vec<usize> = (0..t.cell_type.len()).collect();
+    let full = kme_from_store(&t.counts().cells(), &everyone, me.as_ref(), &genes, TARGET).unwrap();
+    assert!(
+        max_abs_diff(&sparse, &full) > 1e-3,
+        "the subset must change kME"
+    );
 }
