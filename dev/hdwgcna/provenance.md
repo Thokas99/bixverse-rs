@@ -46,3 +46,16 @@ R 4.6.2 with the pinned set in `r-env/versions.tsv` (`check.R` verifies it, `ins
 ## Published references
 
 Langfelder, Zhang, Horvath 2008, Bioinformatics 24(5):719-720. Langfelder and Horvath 2008, BMC Bioinformatics 9:559. Hao et al. 2021 (Seurat) for the scaling definition; Morabito et al. 2023 (hdWGCNA), Cell Reports Methods.
+
+## Tree-cut sources read after the original implementation
+
+Added 2026-12-16. The review recorded in `review.md` section 3 (commit `5434e3f9`) read `references/hdwgcna/dynamicTreeCut/R/treeCut.R` (and, in part, `cutreeDynamic.R`, `cutreeWrapper.R` and the `.Rd` files) and the whole of WGCNA_rs `crates/wgcna-stats/src/dynamic_tree_cut.rs` (`3cfc2ca`), side by side with `dynamic_tree_cut.rs`. The early-exit fix to `dynamic_tree_cut.rs` and the random-tree parity test that followed were therefore written with knowledge of R's source: the early exit is `treeCut.R` lines 270-276 (`nMergeBelowCut`), which the review found missing. The `dynamic_tree_cut.rs` row of the exposure table above describes the original implementation only.
+
+What this file recorded before that review, quoted unchanged:
+
+- Reference table, dynamicTreeCut row: "black-box oracle only".
+- Exposure table, `dynamic_tree_cut.rs` row: "published prose (Langfelder 2008) plus experiments `dev/probes/dtc_*`; implementer not isolated from earlier WGCNA symbol searches".
+- Preamble to the exposure table: "Dated 2026-12-16; derived from the session record, not from a log of every file opened."
+- After the table: "Phase 2B reading was not recorded in the earlier provenance document; this table is its correction." (The Phase 2B rows are `module_programmes.rs` and `hdwgcna_modules.rs`; the tree-cut row is not among them and this sentence says nothing about `treeCut.R`.)
+- Module header of `dynamic_tree_cut.rs`: "This is not a strict clean-room: the implementer was not context-isolated from the repository. No dynamicTreeCut source was read".
+- WGCNA_rs row: "similarity audit only".
