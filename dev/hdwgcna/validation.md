@@ -16,7 +16,7 @@ Mutation checks (reported, not rerun by the consolidation): 14 mutations of the 
 
 ## Deliberate divergences from R
 
-Ties in reassignment go to the lowest module (R errors); a constant eigengene counts as uncorrelated (R's `orderMEs` errors); exact SVD and irlba are both measured; no PAM stage; no manual reassignment modes; no `variable` gene selection; intramodular degree is not ported (R zeroes a triangle, so the result depends on gene order). Details in `reuse-audit.md`.
+Ties in reassignment go to the lowest module (R errors); a constant eigengene counts as uncorrelated (R's `orderMEs` errors); exact SVD and irlba are both measured; no PAM stage; no manual reassignment modes; no `variable` gene selection; intramodular degree is not ported (R zeroes a triangle, so the result depends on gene order); `merge_cut_height` is accepted up to 2.0 whereas R rejects values above 1 (`mergeCloseModules`) and `blockwiseConsensusModules` warns and returns the modules unmerged (open question for the maintainer, `review.md` finding 9). Eigengenes are reproducible to rounding, not bit for bit, across thread counts. Details in `reuse-audit.md`.
 
 ## Pending (not done, do not read as validated)
 
@@ -39,4 +39,4 @@ Result on 2026-12-16 in a library built by `install.R`: 8 of 8 fixtures byte-ide
 
 ## Rust suites
 
-`cargo test -p bixverse-methods --features dge`: 379 passed. `cargo test -p bixverse-sc --features multi-modal,cnv`: 808 passed. Run after the fixture canonicalisation, 2026-12-16. Final gate results: `handoff.md`.
+Counts at the fixture canonicalisation, 2026-12-16: methods 379, sc 808. They have since grown with the review fixes; the gate numbers are in `handoff.md`.
