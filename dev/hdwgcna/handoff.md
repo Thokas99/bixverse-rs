@@ -2,7 +2,7 @@
 
 ## Remaining work (scope frozen 2026-12-17)
 
-The remaining work is non-code only, all to be agreed with Gregor: the maintainer's licence decision (decision 1 below), the target branch, and the PR split (see "Proposed PR split"). Scope and TODOs: `README.md`, "Scope". The items under "Pending, not done" are reruns and verification, not features.
+The PR description is `pr-draft.md` (single PR; `pr-drafts.md` has the three-way split). The remaining work is non-code only, all to be agreed with Gregor: the maintainer's licence decision (decision 1 below), the target branch, and the PR split (see "Proposed PR split"). Scope and TODOs: `README.md`, "Scope". The items under "Pending, not done" are reruns and verification, not features.
 
 ## Resume prompt for the next session
 
