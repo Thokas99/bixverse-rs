@@ -538,6 +538,7 @@ fn build_network(
     }
     drop(correlations);
 
+    // `signed` only changes the denominator for negative adjacency; a signed network has none, so this equals R's TOMType = "signed".
     let tom = calc_tom(adjacency_matrix.as_ref(), false, TomType::Version1);
     drop(adjacency_matrix);
     let mut distances = Vec::with_capacity(n_genes * (n_genes - 1) / 2);
