@@ -1803,6 +1803,40 @@ const SPARSE_SCATTER_CHUNK: usize = 8192;
 // Lanczos: sparse kernels //
 /////////////////////////////
 
+/// Dot product of one major slice with `x`.
+///
+/// Four independent accumulators, combined as `(a0 + a1) + (a2 + a3)` before
+/// the remainder: a single one would wait on every add.
+///
+/// ### Params
+///
+/// * `indices` - Minor-axis indices of the slice.
+/// * `values` - The slice's values, aligned with `indices`.
+/// * `x` - Input, minor-axis length.
+///
+/// ### Returns
+///
+/// `sum_k values[k] * x[indices[k]]`.
+#[inline]
+fn slice_dot<V, F>(indices: &[u32], values: &[V], x: &[F]) -> F
+where
+    V: Copy + Into<F>,
+    F: BixverseFloat,
+{
+    let mut acc = [F::zero(); 4];
+    let ((ic, ir), (vc, vr)) = (indices.as_chunks::<4>(), values.as_chunks::<4>());
+    for (ii, vv) in ic.iter().zip(vc) {
+        for k in 0..4 {
+            acc[k] += vv[k].into() * x[ii[k] as usize];
+        }
+    }
+    let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+    for (&j, &v) in ir.iter().zip(vr) {
+        sum += v.into() * x[j as usize];
+    }
+    sum
+}
+
 /// Sparse product along the major axis: `y[i] = sum_k values[k] * x[indices[k]]`
 /// over the entries of major slice `i`.
 ///
@@ -1823,21 +1857,74 @@ where
 {
     y.par_iter_mut().enumerate().for_each(|(i, yi)| {
         let range = indptr[i] as usize..indptr[i + 1] as usize;
-        let (idx, vals) = (&indices[range.clone()], &values[range]);
-        // four independent chains: one accumulator waits on every add
-        let mut acc = [F::zero(); 4];
-        let ((ic, ir), (vc, vr)) = (idx.as_chunks::<4>(), vals.as_chunks::<4>());
-        for (ii, vv) in ic.iter().zip(vc) {
-            for k in 0..4 {
-                acc[k] += vv[k].into() * x[ii[k] as usize];
-            }
-        }
-        let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
-        for (&j, &v) in ir.iter().zip(vr) {
-            sum += v.into() * x[j as usize];
-        }
-        *yi = sum;
+        *yi = slice_dot(&indices[range.clone()], &values[range], x);
     });
+}
+
+/// [`major_gather`] and then [`minor_scatter`] of its result, in one pass.
+///
+/// Computes `y = fix(A x)` and `z = A^T y` for a long-major matrix, scattering
+/// each major slice while it is still in cache, so the matrix is read once
+/// per Gram product instead of twice. Slices are blocked as in
+/// [`minor_scatter`] and the blocks summed in the same order, so `y` and `z`
+/// are bit for bit what the two separate calls give.
+///
+/// ### Params
+///
+/// * `indptr` - Major-axis pointers of the sparse matrix.
+/// * `indices` - Minor-axis indices of the sparse matrix.
+/// * `values` - The data layer, aligned with `indices`.
+/// * `x` - Input, minor-axis length.
+/// * `fix` - Correction applied to slice `i`'s dot product before the scatter
+/// * `y` - The corrected `A x`, major-axis length. Overwritten.
+/// * `z` - `A^T y`, minor-axis length. Overwritten.
+fn fused_gram<V, F, C>(
+    indptr: &[u64],
+    indices: &[u32],
+    values: &[V],
+    x: &[F],
+    fix: C,
+    y: &mut [F],
+    z: &mut [F],
+) where
+    V: Copy + Into<F> + Sync,
+    F: BixverseFloat,
+    C: Fn(usize, F) -> F + Sync,
+{
+    let n_minor = z.len();
+    z.fill(F::zero());
+    if n_minor == 0 {
+        major_gather(indptr, indices, values, x, y);
+        y.iter_mut()
+            .enumerate()
+            .for_each(|(i, yi)| *yi = fix(i, *yi));
+        return;
+    }
+    let n_blocks = y.len().div_ceil(SPARSE_SCATTER_CHUNK);
+
+    let mut partial = vec![F::zero(); n_blocks * n_minor];
+    partial
+        .par_chunks_mut(n_minor)
+        .zip(y.par_chunks_mut(SPARSE_SCATTER_CHUNK))
+        .enumerate()
+        .for_each(|(block, (acc, y_block))| {
+            let start = block * SPARSE_SCATTER_CHUNK;
+            for (k, yi) in y_block.iter_mut().enumerate() {
+                let i = start + k;
+                let range = indptr[i] as usize..indptr[i + 1] as usize;
+                let (idx, vals) = (&indices[range.clone()], &values[range]);
+                *yi = fix(i, slice_dot(idx, vals, x));
+                for (&j, &v) in idx.iter().zip(vals) {
+                    acc[j as usize] += v.into() * *yi;
+                }
+            }
+        });
+
+    for acc in partial.chunks_exact(n_minor) {
+        for (zj, &a) in z.iter_mut().zip(acc) {
+            *zj += a;
+        }
+    }
 }
 
 /// Sparse product across the major axis: `y[indices[k]] += values[k] * x[i]`
@@ -1967,7 +2054,9 @@ where
         }
     };
 
-    let matvec_a = |x: &[F], y: &mut [F]| {
+    // `x` scaled by the column sds, plus the two sums the row corrections of
+    // `A x` need
+    let prepare_a = |x: &[F]| -> (Vec<F>, F, F) {
         let x_scaled: Vec<F> = if let Some(sd) = col_stds {
             x.iter().enumerate().map(|(j, &v)| v / sd[j]).collect()
         } else {
@@ -1983,21 +2072,31 @@ where
         } else {
             F::zero()
         };
+        (x_scaled, mean_dot, x_sum)
+    };
+    // the row correction of `A x` for row `i`
+    let fix_a = |i: usize, mut yi: F, mean_dot: F, x_sum: F| -> F {
+        if col_means.is_some() {
+            yi -= mean_dot;
+        }
+        if let Some(off) = row_offsets {
+            yi -= off[i] * x_sum;
+        }
+        yi
+    };
 
+    let matvec_a = |x: &[F], y: &mut [F]| {
+        let (x_scaled, mean_dot, x_sum) = prepare_a(x);
         product(false, &x_scaled, y);
         if col_means.is_some() || row_offsets.is_some() {
-            y.par_iter_mut().enumerate().for_each(|(i, yi)| {
-                if col_means.is_some() {
-                    *yi -= mean_dot;
-                }
-                if let Some(off) = row_offsets {
-                    *yi -= off[i] * x_sum;
-                }
-            });
+            y.par_iter_mut()
+                .enumerate()
+                .for_each(|(i, yi)| *yi = fix_a(i, *yi, mean_dot, x_sum));
         }
     };
 
-    let matvec_at = |x: &[F], y: &mut [F]| {
+    // the column corrections of `A^T x`, applied to the raw product in `y`
+    let finish_at = |x: &[F], y: &mut [F]| {
         let x_sum: F = x.iter().copied().sum();
         let m_dot_x: F = if let Some(off) = row_offsets {
             off.iter().zip(x.iter()).map(|(&m_i, &xi)| m_i * xi).sum()
@@ -2005,7 +2104,6 @@ where
             F::zero()
         };
 
-        product(true, x, y);
         y.par_iter_mut().enumerate().for_each(|(j, yj)| {
             if let Some(mu) = col_means {
                 *yj -= mu[j] * x_sum;
@@ -2019,13 +2117,43 @@ where
         });
     };
 
+    let matvec_at = |x: &[F], y: &mut [F]| {
+        product(true, x, y);
+        finish_at(x, y);
+    };
+
     // select Gram matrix operator
     #[allow(clippy::type_complexity)]
     let matvec_gram: Box<dyn Fn(&[F], &mut [F]) + Sync> = if use_ata {
+        // `A^T (A x)` in one pass over the long-major matrix: the same
+        // scaling and corrections as `matvec_a` then `matvec_at`
         Box::new(|x: &[F], y: &mut [F]| {
+            let (x_scaled, mean_dot, x_sum) = prepare_a(x);
+            let fix = |i: usize, yi: F| fix_a(i, yi, mean_dot, x_sum);
+
             let mut temp = vec![F::zero(); n];
-            matvec_a(x, &mut temp);
-            matvec_at(&temp, y);
+            if use_second_layer {
+                fused_gram(
+                    &mat.indptr,
+                    &mat.indices,
+                    layer_2,
+                    &x_scaled,
+                    fix,
+                    &mut temp,
+                    y,
+                );
+            } else {
+                fused_gram(
+                    &mat.indptr,
+                    &mat.indices,
+                    &mat.data,
+                    &x_scaled,
+                    fix,
+                    &mut temp,
+                    y,
+                );
+            }
+            finish_at(&temp, y);
         })
     } else {
         Box::new(|x: &[F], y: &mut [F]| {
@@ -2150,6 +2278,59 @@ mod tests {
         let dot_x = (evecs[0][0] * 1.0 + evecs[2][0] * 2.0) / x_norm;
 
         assert!(dot_x.abs() > 0.999);
+    }
+
+    /// The fused Gram pass gives the bits of the separate gather, row
+    /// correction and scatter, across several scatter blocks and with rows
+    /// longer and shorter than the four accumulators.
+    #[test]
+    fn test_fused_gram_matches_gather_then_scatter() {
+        let (n, m) = (2 * SPARSE_SCATTER_CHUNK + 37, 23);
+        let mut state = 7u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 33) as u32
+        };
+        let mut indptr = vec![0u64];
+        let (mut indices, mut values) = (Vec::new(), Vec::new());
+        for _ in 0..n {
+            for j in 0..m as u32 {
+                if next() % 3 == 0 {
+                    indices.push(j);
+                    values.push((next() % 1000) as f32 / 37.0);
+                }
+            }
+            indptr.push(indices.len() as u64);
+        }
+        let x: Vec<f64> = (0..m)
+            .map(|_| (next() % 1000) as f64 / 91.0 - 5.0)
+            .collect();
+        let fix = |i: usize, yi: f64| yi - 0.25 * (i % 5) as f64;
+
+        let mut y_ref = vec![0.0; n];
+        major_gather(&indptr, &indices, &values, &x, &mut y_ref);
+        y_ref
+            .iter_mut()
+            .enumerate()
+            .for_each(|(i, yi)| *yi = fix(i, *yi));
+        let mut z_ref = vec![0.0; m];
+        minor_scatter(&indptr, &indices, &values, &y_ref, &mut z_ref);
+
+        let (mut y, mut z) = (vec![1.0; n], vec![1.0; m]);
+        fused_gram(&indptr, &indices, &values, &x, fix, &mut y, &mut z);
+
+        assert!(
+            y.iter()
+                .zip(&y_ref)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
+        assert!(
+            z.iter()
+                .zip(&z_ref)
+                .all(|(a, b)| a.to_bits() == b.to_bits())
+        );
     }
 
     /// Lanczos SVD recovers both singular vectors of a sparse rank-one matrix.
