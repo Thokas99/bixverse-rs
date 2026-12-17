@@ -217,7 +217,7 @@ fn harmony_report(
         "skipped"
     );
     let k = ((n_cells as f64 / 30.0).round() as usize).clamp(1, 100);
-    let (mut gate_r, mut gate_floor, mut agreement) = (true, true, Vec::new());
+    let (mut gate_r, mut gate_floor, mut agreement, mut gate_eta) = (true, true, Vec::new(), true);
     let (mut before, mut after, mut keep_ok, mut all_lower) = (Vec::new(), Vec::new(), true, true);
     for (p, name) in programmes.iter().enumerate() {
         let skipped = result.not_corrected.contains(&p);
@@ -277,6 +277,7 @@ fn harmony_report(
             agreement.push(r_end);
             before.push(eta_raw);
             after.push(eta_corr);
+            gate_eta &= (eta_corr - eta2_within(&r_corr, batch, cell_type)).abs() <= 0.02;
             keep_ok &= ct_corr >= 0.9 * ct_raw;
             if eta_raw > 0.02 {
                 all_lower &= eta_corr < eta_raw;
@@ -288,10 +289,9 @@ fn harmony_report(
         median(agreement)
     );
     println!(
-        "gate mixing: corrected eta2 below raw wherever raw > 0.02: {all_lower}; median {:.4} -> {:.4} (halved: {}); cell type kept at 0.9: {keep_ok}",
+        "gate mixing: corrected eta2 below raw wherever raw > 0.02: {all_lower}; median {:.4} -> {:.4}; corrected eta2 within 0.02 of R's for every module: {gate_eta}; cell type kept at 0.9: {keep_ok}",
         median(before.clone()),
-        median(after.clone()),
-        median(after) <= 0.5 * median(before)
+        median(after)
     );
 
     // Negative control: permuted `Sample` within each cell type must leave the eigengene as it was.
