@@ -58,6 +58,8 @@ impl ModuleEigengenes { pub fn for_kme(&self) -> &Mat<f64> } // corrected when p
 
 `batch = None` computes what it computed before. Modules under 3 genes and constant eigengenes are listed in `not_corrected` and keep their uncorrected column. The PC cap is 50. If the modules' PCs exceed `max_memory_bytes` the call errors with the budget and the bytes needed.
 
+`HdWgcnaParams::soft_power: SoftPower` (`Auto { scale_free_fit_cut }`, default 0.8, or `Fixed(u32)`).
+
 Tree cut: the six override fields of `TreeCutParams` are gone (`min_cluster_size`, `deep_split`, `cut_height` remain); the unit tests drive `cut_with_criteria` with resolved thresholds.
 
 TODO (not done, not validated):
@@ -65,8 +67,10 @@ TODO (not done, not validated):
 - `vars.to.regress` in `ModuleEigengenes`.
 - Gaussian kernel.
 - Grouping modules with extra passes over the cells when their PCs exceed `max_memory_bytes` (`shortcut:` comment in `single_cell_module_eigengenes`).
-- Decision 1 of the Harmony design (`SoftPower::{Auto, Fixed}`, `power_range` and `min_power` internal, `soft_power_correlation` removed) is NOT implemented. Selecting the power with the Pearson `network_correlation` changes the automatic power on the `ref/seed1` reference (7, where R and bicor give 8); `harmony-design.md` section 7, item 10. Waiting for Thom.
-- Not verified: kME and hubs against an R run of `ModuleConnectivity` with a second Harmony seed (only one R seed exists for kME), runtime and memory at 50 modules x 100k cells, `d = 1` and `k > N`, the GPU and MLX twins, v2 branch (`feat/hdwgcna-on-0.15-v2`) does not have these commits.
+- Decision 1 of the Harmony design is done: `SoftPower::{Auto { scale_free_fit_cut }, Fixed(power)}`; power selection is fixed to bicor with R's candidates and minimum; `soft_power_correlation`, `power_range`, `min_power` are gone. Auto power equals R on all five references (8, 12, 12, 8, 8); `harmony-design.md` section 7, item 10.
+- kME and hubs from the Rust Harmony eigengenes sit within R's own replicate-to-replicate spread (kME max gap 2.9e-2 and 2.4e-2 against 2.6e-2 and 1.6e-2 between R replicates; hubs 29 of 30 and 69 of 70 against 29 of 30 and 70 of 70); `validation.md`, last section.
+- R environment: `check.R` failed on the default library (nine pinned packages missing); restored from the pins with `install.R` into a scratch library, then exit 0. Real-tree parity now covers 8 dendrograms (`ref_repro` has no `wgcna_params.R`). `validation.md`.
+- Not verified: runtime and memory at 50 modules x 100k cells, `d = 1` and `k > N`, the GPU and MLX twins, v2 branch (`feat/hdwgcna-on-0.15-v2`) does not have these commits.
 
 ## Decisions waiting
 

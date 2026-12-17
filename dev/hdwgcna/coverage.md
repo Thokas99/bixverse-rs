@@ -153,7 +153,7 @@ Counts: validated 4, implemented 10, partial 9, deferred 2, missing 75, not appl
 | `SetWGCNAGenes` | implemented | same |
 | `SetWGCNAParams` | implemented | same |
 | `shuffle_points` | not applicable | plotting helper |
-| `TestSoftPowers` | validated | `test_soft_powers`, `select_power`; fixtures `hdwgcna_softpower_fixtures`, R `pickSoftThreshold` |
+| `TestSoftPowers` | validated | `test_soft_powers`, `select_power`; fixtures `hdwgcna_softpower_fixtures`, R `pickSoftThreshold`; `SoftPower::Auto` (bicor, R's range and minimum) picks R's power on the five Zhou references |
 | `TestSoftPowersConsensus` | missing | consensus networks not ported |
 | `TFNetworkPlot` | not applicable | plot |
 | `TransferModuleGenome` | missing | not ported |

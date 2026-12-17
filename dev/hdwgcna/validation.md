@@ -84,7 +84,9 @@ R_LIBS=<lib> Rscript dev/hdwgcna/dtc_real_tree_parity.R <file> <dir/seedN> ...
 DTC_PARITY_MIN_CASES=1 DTC_RANDOM_PARITY=<file> cargo test -p bixverse-methods --features dge --test dtc_random_parity -- --ignored --nocapture
 ```
 
-| Outcome | Count (9 dendrograms) |
+Since 2026-12-17 the real-tree parity covers 8 dendrograms, not 9: `hdwgcna-phase2/ref_repro/seed1` has no `wgcna_params.R`, which the script needs for each run's `deepSplit`, `detectCutHeight` and `minClusterSize`. That directory holds only files from 2026-12-15 16:07 to 16:12 (`TOM/`, `datexpr.f64`, `metacells.tsv`, `power_table.tsv` and the gene lists); I did not find a log saying whether the file was ever written there, so "lost" is not established. It is left out, not repaired. The 2026-12-16 table below is for the nine.
+
+| Outcome | Count (9 dendrograms, 2026-12-16; since 2026-12-17 the harness covers 8, see below) |
 |---|---|
 | identical labels | 9 |
 | identical up to renumbering | 0 |
@@ -117,4 +119,35 @@ Downstream, INH group (small 1,155 cells, medium 2,314): kME from R's Harmony ei
 Tree-cut override deletion: the 600-tree harness gives 474 exact, 126 renumbering only, 0 real mismatches, 0 Rust errors (as before); the real-tree harness on the 8 reference dendrograms that still have their TOM: 7 exact, 1 renumbering only, 0 mismatches. Pinned `dynamicTreeCut` 1.63-1 and `fastcluster` 1.3.0 were reinstalled from CRAN into a scratch library for this (the older library was gone).
 
 Suites after the change: methods `--features dge` 370 lib tests and every test binary passed; sc `--features multi-modal,cnv` 776 lib tests and all binaries passed (`--no-fail-fast`: `hdwgcna_chain` 5, `hdwgcna_harmony` 9, `hdwgcna_modules` 17, `hdwgcna_prep` 7); clippy with `-p bixverse-sc -p bixverse-methods --all-targets` reports nothing in an hdWGCNA file; `cargo fmt --all --check` clean.
+
+### Soft power, kME baseline and environment (2026-12-17, later)
+
+Soft power: `HdWgcnaParams::soft_power` is `SoftPower::Auto { scale_free_fit_cut }` or `SoftPower::Fixed(power)`; power selection is bicor, candidates 1 to 10 then 12 to 30 by 2, power above 3 (all internal). With the default `Auto` and Pearson `network_correlation` the automatic power on R's own datExpr is:
+
+| Reference | Rust | R | Pearson selection (not used) |
+|---|---|---|---|
+| `ref/seed1` | 8 | 8 | 7 |
+| `ref_small/seed1` | 12 | 12 | 12 |
+| `ref_small_s2/seed2` | 12 | 12 | 12 |
+| `ref_medium/seed1` | 8 | 8 | 8 |
+| `ref_medium_s2/seed2` | 8 | 8 | 8 |
+
+Run by `test_auto_power_matches_r_on_reference_runs` (`crates/bixverse-sc/tests/hdwgcna_chain.rs`, `--ignored`, `HDWGCNA_REF_DIRS=<dir/seedN>:...`).
+
+kME and hubs from R's two direct Harmony replicates per module (seeds 11 and 12, `hme_rep/`, PC1 signed to the uncorrected eigengene; no new R job), INH group, from `hdwgcna_zhou_modules`:
+
+| | small (30 hubs) | medium (70 hubs) |
+|---|---|---|
+| R replicate to replicate: kME max gap (mean) | 2.6e-2 (4.9e-3) | 1.6e-2 (2.3e-3) |
+| R replicate to replicate: hubs shared | 29 of 30 | 70 of 70 |
+| R main run to the two replicates: kME max gap | 2.7e-2 and 2.4e-2 | 2.4e-2 and 2.0e-2 |
+| R main run to the two replicates: hubs shared | 28 and 29 | 69 and 69 |
+| Rust to R main run: kME max gap | 2.9e-2 | 2.4e-2 |
+| Rust to R main run: hubs shared | 29 | 69 |
+| Rust to the two replicates: kME max gap | 2.6e-2 and 3.1e-2 | 1.5e-2 and 1.6e-2 |
+| Rust to the two replicates: hubs shared | 29 and 30 | 69 and 69 |
+
+The Rust kME gap to R's main run (2.9e-2, 2.4e-2) is of the size R's own main run shows against its replicates (2.7e-2 and 2.4e-2; 2.4e-2 and 2.0e-2), and the hub overlaps are the same (one hub differs at most). Two replicates and one subset size each are a small sample of R's variation.
+
+R environment (`dev/hdwgcna/r-env/check.R`): on the default library it failed, R 4.6.2 matched, and nine pinned packages were missing: dynamicTreeCut 1.63-1, fastcluster 1.3.0, impute 1.88.0, WGCNA 1.74, WriteXLS 6.8.0, enrichR 3.4, tester 0.3.1, GeneOverlap 1.48.0 and hdWGCNA 0.4.13; the prerequisite rows (preprocessCore, Seurat 6.0.1, SeuratObject 5.4.0, harmony 2.0.5, UCell, irlba, Matrix, FNN) matched. Restored only from the pinned versions with `Rscript dev/hdwgcna/r-env/install.R <lib>` (about 1 min, CRAN and Bioconductor 3.23 and 3.24 sources, hdWGCNA from `references/hdwgcna/hdWGCNA` at `099a331b`): `check.R` then exits 0, "17 packages + R 4.6.2", and `library(hdWGCNA)` loads 0.4.13. The library was built in the session scratch directory, which a reboot may clear; the earlier references were made in a library that is gone, so the references on disk were not regenerated here.
 
