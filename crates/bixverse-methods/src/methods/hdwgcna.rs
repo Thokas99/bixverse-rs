@@ -51,21 +51,46 @@ pub struct PowerFit {
     /// Maximum node connectivity after soft-thresholding.
     pub max_connectivity: f64,
 }
+/// Auto-selection never returns a power at or below this value, as in hdWGCNA's `ConstructNetwork`.
+const MIN_POWER: u32 = 3;
+
+/// Candidate powers of the auto-selection, hdWGCNA's `TestSoftPowers` default: 1 to 10, then 12 to 30 by 2.
+fn candidate_powers() -> Vec<u32> {
+    (1..=10).chain((12..=30).step_by(2)).collect()
+}
+
+/// How the soft-thresholding power is chosen.
+///
+/// `Auto` builds the power table with bicor on the whole expression matrix, whatever
+/// `network_correlation` is: hdWGCNA's `TestSoftPowers` defaults to bicor while `ConstructNetwork`
+/// defaults to Pearson, and selecting with Pearson moved the power on one of the five Zhou references
+/// (7 instead of R's 8). The candidate range and the lower bound are fixed to R's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SoftPower {
+    /// Lowest candidate power above 3 whose scale-free fit R² reaches `scale_free_fit_cut`.
+    Auto {
+        /// Minimum scale-free fit R² accepted, from -1 to 1.
+        scale_free_fit_cut: f64,
+    },
+    /// Use this power directly (greater than zero).
+    Fixed(u32),
+}
+
+impl Default for SoftPower {
+    fn default() -> Self {
+        Self::Auto {
+            scale_free_fit_cut: 0.8,
+        }
+    }
+}
+
 /// Parameters for a single-block hdWGCNA network construction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HdWgcnaParams {
-    /// Use this power directly, or select one from `power_range`.
-    pub soft_power: Option<u32>,
-    /// Candidate powers considered when `soft_power` is absent.
-    pub power_range: Vec<u32>,
-    /// Auto-selected power must be greater than this value.
-    pub min_power: u32,
-    /// Minimum scale-free fit R² accepted for auto-selection.
-    pub scale_free_fit_cut: f64,
+    /// Soft-thresholding power, given or selected.
+    pub soft_power: SoftPower,
     /// Correlation-to-adjacency transformation.
     pub network_type: NetworkType,
-    /// Correlation method used for power diagnostics.
-    pub soft_power_correlation: CorrelationMethod,
     /// Correlation method used to build the gene network.
     pub network_correlation: CorrelationMethod,
     /// Minimum number of genes retained in a module.
@@ -81,12 +106,8 @@ pub struct HdWgcnaParams {
 impl Default for HdWgcnaParams {
     fn default() -> Self {
         Self {
-            soft_power: None,
-            power_range: (1..=10).chain((12..=30).step_by(2)).collect(),
-            min_power: 3,
-            scale_free_fit_cut: 0.8,
+            soft_power: SoftPower::default(),
             network_type: NetworkType::Signed,
-            soft_power_correlation: CorrelationMethod::Bicor,
             network_correlation: CorrelationMethod::Pearson,
             min_module_size: 50,
             deep_split: 4,
@@ -188,11 +209,21 @@ fn validate_powers(powers: &[u32]) -> Result<(), MethodsErrors> {
 }
 
 fn validate_params(params: &HdWgcnaParams) -> Result<(), MethodsErrors> {
-    if params.soft_power == Some(0) {
-        return Err(CoreErrors::InvalidArgument(
-            "hdWGCNA soft power must be greater than zero".to_owned(),
-        )
-        .into());
+    match params.soft_power {
+        SoftPower::Fixed(0) => {
+            return Err(CoreErrors::InvalidArgument(
+                "hdWGCNA soft power must be greater than zero".to_owned(),
+            )
+            .into());
+        }
+        SoftPower::Auto { scale_free_fit_cut } if !(-1.0..=1.0).contains(&scale_free_fit_cut) => {
+            // also catches NaN, which no range contains
+            return Err(CoreErrors::InvalidArgument(
+                "hdWGCNA scale_free_fit_cut must be between -1 and 1".to_owned(),
+            )
+            .into());
+        }
+        _ => {}
     }
     if params.min_module_size == 0 {
         return Err(CoreErrors::InvalidArgument(
@@ -203,13 +234,6 @@ fn validate_params(params: &HdWgcnaParams) -> Result<(), MethodsErrors> {
     if params.deep_split > 4 {
         return Err(CoreErrors::InvalidArgument(
             "hdWGCNA deep_split must be between zero and four".to_owned(),
-        )
-        .into());
-    }
-    if !(-1.0..=1.0).contains(&params.scale_free_fit_cut) || !params.scale_free_fit_cut.is_finite()
-    {
-        return Err(CoreErrors::InvalidArgument(
-            "hdWGCNA scale_free_fit_cut must be between -1 and 1".to_owned(),
         )
         .into());
     }
@@ -224,9 +248,6 @@ fn validate_params(params: &HdWgcnaParams) -> Result<(), MethodsErrors> {
             "hdWGCNA merge_cut_height must be between zero and one".to_owned(),
         )
         .into());
-    }
-    if params.soft_power.is_none() {
-        validate_powers(&params.power_range)?;
     }
     Ok(())
 }
@@ -410,6 +431,35 @@ pub fn select_power(
         })
 }
 
+/// The power to build with, and the power table when it was selected (empty for `Fixed`).
+fn resolve_soft_power(
+    expr: MatRef<'_, f64>,
+    params: &HdWgcnaParams,
+) -> Result<(u32, Vec<PowerFit>), MethodsErrors> {
+    match params.soft_power {
+        SoftPower::Fixed(power) => Ok((power, Vec::new())),
+        SoftPower::Auto { scale_free_fit_cut } => pick_power(
+            expr,
+            params.network_type,
+            &candidate_powers(),
+            MIN_POWER,
+            scale_free_fit_cut,
+        ),
+    }
+}
+
+/// Power table by bicor on `powers`, and the lowest power above `min_power` that reaches the cut.
+fn pick_power(
+    expr: MatRef<'_, f64>,
+    network_type: NetworkType,
+    powers: &[u32],
+    min_power: u32,
+    scale_free_fit_cut: f64,
+) -> Result<(u32, Vec<PowerFit>), MethodsErrors> {
+    let fits = test_soft_powers(expr, powers, network_type, CorrelationMethod::Bicor)?;
+    Ok((select_power(&fits, min_power, scale_free_fit_cut)?, fits))
+}
+
 /// Construct a one-block gene network and summarize its retained modules.
 ///
 /// Follows hdWGCNA's call to WGCNA's single-set `blockwiseConsensusModules`: eligible genes
@@ -440,23 +490,9 @@ pub fn construct_network(
     }
     // The power is chosen on the whole matrix, as hdWGCNA's TestSoftPowers sees datExpr before
     // WGCNA drops constant genes.
-    let (selected_power, power_fits) = match params.soft_power {
-        Some(power) => (power, Vec::new()),
-        None => {
-            let fits = test_soft_powers(
-                expr,
-                &params.power_range,
-                params.network_type,
-                params.soft_power_correlation,
-            )?;
-            (
-                select_power(&fits, params.min_power, params.scale_free_fit_cut)?,
-                fits,
-            )
-        }
-    };
+    let (selected_power, power_fits) = resolve_soft_power(expr, params)?;
     let params = &HdWgcnaParams {
-        soft_power: Some(selected_power),
+        soft_power: SoftPower::Fixed(selected_power),
         ..params.clone()
     };
     let mut result = if kept.len() == expr.ncols() {
@@ -512,19 +548,7 @@ fn build_network(
     expr: MatRef<'_, f64>,
     params: &HdWgcnaParams,
 ) -> Result<HdWgcnaResult, MethodsErrors> {
-    let (selected_power, power_fits) = match params.soft_power {
-        Some(power) => (power, Vec::new()),
-        None => {
-            let fits = test_soft_powers(
-                expr,
-                &params.power_range,
-                params.network_type,
-                params.soft_power_correlation,
-            )?;
-            let power = select_power(&fits, params.min_power, params.scale_free_fit_cut)?;
-            (power, fits)
-        }
-    };
+    let (selected_power, power_fits) = resolve_soft_power(expr, params)?;
 
     let n_genes = expr.ncols();
     let correlations = correlation_matrix(expr, params.network_correlation);
@@ -1047,7 +1071,7 @@ mod tests {
     fn test_construct_network_separates_correlated_gene_blocks() {
         let expression = two_block_expression();
         let params = HdWgcnaParams {
-            soft_power: Some(1),
+            soft_power: SoftPower::Fixed(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 2,
             merge_cut_height: 0.2,
@@ -1087,7 +1111,7 @@ mod tests {
             _ => base[(i, j - 1)],
         });
         let params = HdWgcnaParams {
-            soft_power: Some(1),
+            soft_power: SoftPower::Fixed(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 2,
             merge_cut_height: 0.2,
@@ -1114,7 +1138,7 @@ mod tests {
     fn test_construct_network_filters_undersized_modules_to_grey() {
         let expression = two_block_expression();
         let params = HdWgcnaParams {
-            soft_power: Some(1),
+            soft_power: SoftPower::Fixed(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 5,
             ..HdWgcnaParams::default()
@@ -1132,7 +1156,7 @@ mod tests {
     fn test_construct_network_merges_modules_at_me_distance_cutoff() {
         let expression = two_block_expression();
         let params = HdWgcnaParams {
-            soft_power: Some(1),
+            soft_power: SoftPower::Fixed(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 2,
             merge_cut_height: 1.0,
@@ -1148,7 +1172,7 @@ mod tests {
     fn test_construct_network_orients_eigengene_and_aligns_kme() {
         let expression = two_block_expression();
         let params = HdWgcnaParams {
-            soft_power: Some(1),
+            soft_power: SoftPower::Fixed(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 2,
             merge_cut_height: 0.2,
@@ -1170,18 +1194,29 @@ mod tests {
     fn test_construct_network_selects_power_from_diagnostics() {
         let expression = two_block_expression();
         let params = HdWgcnaParams {
-            power_range: vec![1],
-            min_power: 0,
-            scale_free_fit_cut: -1.0,
+            soft_power: SoftPower::Auto {
+                scale_free_fit_cut: -1.0,
+            },
             network_type: NetworkType::Unsigned,
+            network_correlation: CorrelationMethod::Pearson,
             min_module_size: 2,
             merge_cut_height: 0.2,
             ..HdWgcnaParams::default()
         };
         let result = construct_network(expression.as_ref(), &params).unwrap();
 
-        assert_eq!(result.selected_power, 1);
-        assert_eq!(result.power_fits.len(), 1);
+        // every candidate meets a cut of -1, so the answer is the first one above the fixed minimum
+        assert_eq!(result.selected_power, MIN_POWER + 1);
+        assert_eq!(result.power_fits.len(), candidate_powers().len());
+        // the table is bicor's although the network correlation is Pearson
+        let bicor = test_soft_powers(
+            expression.as_ref(),
+            &candidate_powers(),
+            NetworkType::Unsigned,
+            CorrelationMethod::Bicor,
+        )
+        .unwrap();
+        assert_eq!(result.power_fits, bicor);
     }
 
     #[test]
@@ -1189,11 +1224,7 @@ mod tests {
         let expression = two_block_expression();
         let invalid_params = [
             HdWgcnaParams {
-                soft_power: Some(0),
-                ..HdWgcnaParams::default()
-            },
-            HdWgcnaParams {
-                power_range: Vec::new(),
+                soft_power: SoftPower::Fixed(0),
                 ..HdWgcnaParams::default()
             },
             HdWgcnaParams {
@@ -1205,7 +1236,15 @@ mod tests {
                 ..HdWgcnaParams::default()
             },
             HdWgcnaParams {
-                scale_free_fit_cut: f64::NAN,
+                soft_power: SoftPower::Auto {
+                    scale_free_fit_cut: f64::NAN,
+                },
+                ..HdWgcnaParams::default()
+            },
+            HdWgcnaParams {
+                soft_power: SoftPower::Auto {
+                    scale_free_fit_cut: 1.5,
+                },
                 ..HdWgcnaParams::default()
             },
             HdWgcnaParams {
@@ -1227,7 +1266,7 @@ mod tests {
     fn test_construct_network_merge_cut_height_accepts_one_and_rejects_above() {
         let expression = two_block_expression();
         let params = |merge_cut_height| HdWgcnaParams {
-            soft_power: Some(1),
+            soft_power: SoftPower::Fixed(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 2,
             merge_cut_height,
@@ -1250,7 +1289,7 @@ mod tests {
             }
         });
         let params = HdWgcnaParams {
-            soft_power: Some(1),
+            soft_power: SoftPower::Fixed(1),
             network_type: NetworkType::Unsigned,
             min_module_size: 10,
             ..HdWgcnaParams::default()
@@ -1372,7 +1411,7 @@ mod oracle_parity {
     ) -> Vec<usize> {
         let x = trimming_expression(spec);
         let params = HdWgcnaParams {
-            soft_power: Some(3),
+            soft_power: SoftPower::Fixed(3),
             min_module_size: 12,
             merge_cut_height: 0.0,
             ..HdWgcnaParams::default()
@@ -1504,20 +1543,15 @@ mod oracle_parity {
     fn test_auto_power_is_selected_on_all_genes_like_hdwgcna() {
         // hdWGCNA runs TestSoftPowers on the whole datExpr; WGCNA drops constant genes only afterwards.
         let x = softpower_expression();
-        let params = HdWgcnaParams {
-            power_range: vec![1, 2, 3, 6, 10],
-            min_power: 0,
-            scale_free_fit_cut: 0.3,
-            soft_power_correlation: CorrelationMethod::Pearson,
-            min_module_size: 5,
-            ..HdWgcnaParams::default()
-        };
-        let result = construct_network(x.as_ref(), &params).unwrap();
-        assert_eq!(result.selected_power, 10);
-        assert_eq!(result.power_fits.len(), 5);
+        // bicor table on the fixture powers, whatever the network correlation; the first power
+        // above the minimum that reaches the cut is 2 (R2 0.151)
+        let (power, fits) =
+            pick_power(x.as_ref(), NetworkType::Signed, &[1, 2, 3, 6, 10], 0, 0.15).unwrap();
+        assert_eq!(power, 2);
+        assert_eq!(fits.len(), 5);
         assert_close(
-            result.power_fits[4].scale_free_fit_r_squared,
-            softpower_fx::COR_R2[4],
+            fits[4].scale_free_fit_r_squared,
+            softpower_fx::BICOR_R2[4],
             1e-9,
             "R2",
         );
@@ -1651,7 +1685,7 @@ mod oracle_parity {
         let result = construct_network(
             x.as_ref(),
             &HdWgcnaParams {
-                soft_power: Some(fx::POWER),
+                soft_power: SoftPower::Fixed(fx::POWER),
                 min_module_size: 10,
                 merge_cut_height: 0.0,
                 ..HdWgcnaParams::default()
@@ -1707,7 +1741,7 @@ mod oracle_parity {
     fn test_construct_network_partition_matches_wgcna() {
         let x = planted_expression();
         let params = HdWgcnaParams {
-            soft_power: Some(fx::POWER),
+            soft_power: SoftPower::Fixed(fx::POWER),
             min_module_size: 10,
             ..HdWgcnaParams::default()
         };

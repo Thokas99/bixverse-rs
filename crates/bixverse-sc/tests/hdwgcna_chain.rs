@@ -90,7 +90,7 @@ fn test_chain_from_r_windows_to_modules_matches_hdwgcna() {
         normalised_metacell_expression(&t.counts().cells(), &windows_a(), &fx::DATEXPR_GENES, 1e4)
             .unwrap();
     let params = HdWgcnaParams {
-        soft_power: Some(fx::POWER),
+        soft_power: SoftPower::Fixed(fx::POWER),
         min_module_size: fx::MIN_MODULE_SIZE,
         ..HdWgcnaParams::default()
     };
@@ -108,10 +108,51 @@ fn test_chain_from_r_windows_to_modules_matches_hdwgcna() {
 fn test_construct_network_on_r_datexpr_matches_modules_exactly() {
     // Same stage on R's own datExpr: isolates construct_network from the normalisation.
     let params = HdWgcnaParams {
-        soft_power: Some(fx::POWER),
+        soft_power: SoftPower::Fixed(fx::POWER),
         min_module_size: fx::MIN_MODULE_SIZE,
         ..HdWgcnaParams::default()
     };
     let net = construct_network(r_datexpr().as_ref(), &params).unwrap();
     assert!(same_partition(&net.module_labels, &fx::MODULE));
+}
+
+#[test]
+#[ignore = "needs the R reference directories: HDWGCNA_REF_DIRS=<dir/seedN>:<dir/seedN>:..."]
+fn test_auto_power_matches_r_on_reference_runs() {
+    // `dev/hdwgcna_phase2_reference.R` outputs: R's datExpr and the power ConstructNetwork chose.
+    let dirs = std::env::var("HDWGCNA_REF_DIRS").expect("HDWGCNA_REF_DIRS");
+    for dir in dirs.split(':') {
+        let dir = std::path::Path::new(dir);
+        let dim: Vec<usize> = std::fs::read_to_string(dir.join("datexpr.f64.dim"))
+            .unwrap()
+            .split_whitespace()
+            .map(|x| x.parse().unwrap())
+            .collect();
+        let bytes = std::fs::read(dir.join("datexpr.f64")).unwrap();
+        let values: Vec<f64> = bytes
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        let dat = Mat::from_fn(dim[0], dim[1], |i, j| values[i * dim[1] + j]);
+        let params = std::fs::read_to_string(dir.join("wgcna_params.R")).unwrap();
+        let r_power: u32 = params
+            .split("power = ")
+            .nth(1)
+            .and_then(|t| t.split(',').next())
+            .unwrap()
+            .parse()
+            .unwrap();
+        // The default is `Auto` with R's cut, Pearson network correlation notwithstanding.
+        let params = HdWgcnaParams {
+            network_correlation: CorrelationMethod::Pearson,
+            ..HdWgcnaParams::default()
+        };
+        let net = construct_network(dat.as_ref(), &params).unwrap();
+        assert_eq!(net.selected_power, r_power, "{}", dir.display());
+        println!(
+            "{}: power {} (R {r_power})",
+            dir.display(),
+            net.selected_power
+        );
+    }
 }

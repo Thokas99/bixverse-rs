@@ -1,4 +1,4 @@
-use bixverse_methods::methods::hdwgcna::{HdWgcnaParams, construct_network};
+use bixverse_methods::methods::hdwgcna::{HdWgcnaParams, SoftPower, construct_network};
 use faer::Mat;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -15,7 +15,7 @@ fn main() {
             + 0.01 * ((sample + gene) * 0.7).sin()
     });
     let params = HdWgcnaParams {
-        soft_power: Some(6),
+        soft_power: SoftPower::Fixed(6),
         min_module_size: 2,
         ..HdWgcnaParams::default()
     };
