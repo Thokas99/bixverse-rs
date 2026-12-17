@@ -563,7 +563,6 @@ fn build_network(
             cut_height: Some(params.detect_cut_height),
             deep_split: params.deep_split,
             min_cluster_size: params.min_module_size,
-            ..TreeCutParams::default()
         },
     )?;
     drop(distances);
@@ -1591,7 +1590,6 @@ mod oracle_parity {
                 cut_height: Some(0.995),
                 min_cluster_size: 10,
                 deep_split: 4,
-                ..Default::default()
             },
         )
         .unwrap();

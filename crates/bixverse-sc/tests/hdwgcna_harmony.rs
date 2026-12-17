@@ -173,7 +173,7 @@ fn test_no_batch_has_no_corrected_eigengenes() {
 #[test]
 fn test_planted_batch_effect_is_removed() {
     let p = Planted::new(600, 3, true, 7);
-    let me = run(&p, &[p.batch.clone()], 1, None).unwrap();
+    let me = run(&p, std::slice::from_ref(&p.batch), 1, None).unwrap();
     let corrected = me.corrected.as_ref().expect("batch given");
     let cell_type: Vec<usize> = (0..600).map(|c| (c / 3) % 2).collect();
     for m in 0..N_MODULES {
@@ -201,7 +201,7 @@ fn test_planted_batch_effect_is_removed() {
 #[test]
 fn test_corrected_eigengene_has_the_uncorrected_sign() {
     let p = Planted::new(600, 3, true, 7);
-    let me = run(&p, &[p.batch.clone()], 1, None).unwrap();
+    let me = run(&p, std::slice::from_ref(&p.batch), 1, None).unwrap();
     let corrected = me.corrected.as_ref().unwrap();
     for m in 0..N_MODULES {
         assert!(
@@ -214,11 +214,11 @@ fn test_corrected_eigengene_has_the_uncorrected_sign() {
 #[test]
 fn test_same_seed_gives_the_same_corrected_eigengenes() {
     let p = Planted::new(300, 3, true, 3);
-    let a = run(&p, &[p.batch.clone()], 4, None)
+    let a = run(&p, std::slice::from_ref(&p.batch), 4, None)
         .unwrap()
         .corrected
         .unwrap();
-    let b = run(&p, &[p.batch.clone()], 4, None)
+    let b = run(&p, std::slice::from_ref(&p.batch), 4, None)
         .unwrap()
         .corrected
         .unwrap();
@@ -228,7 +228,7 @@ fn test_same_seed_gives_the_same_corrected_eigengenes() {
 #[test]
 fn test_for_kme_prefers_the_corrected_eigengenes() {
     let p = Planted::new(300, 3, true, 3);
-    let me = run(&p, &[p.batch.clone()], 1, None).unwrap();
+    let me = run(&p, std::slice::from_ref(&p.batch), 1, None).unwrap();
     assert!(std::ptr::eq(me.for_kme(), me.corrected.as_ref().unwrap()));
 }
 
@@ -247,7 +247,7 @@ fn test_embedding_over_the_memory_budget_names_budget_and_need() {
     let p = Planted::new(6000, 3, true, 5);
     // modules of 30 genes give 29 PCs each; the 40-gene set gives 39: 8 * 6000 * (3 * 29 + 39)
     let need = 8 * 6000 * (3 * 29 + 39);
-    let err = run(&p, &[p.batch.clone()], 1, Some(need - 1))
+    let err = run(&p, std::slice::from_ref(&p.batch), 1, Some(need - 1))
         .err()
         .expect("over budget");
     let msg = err.to_string();
@@ -255,13 +255,13 @@ fn test_embedding_over_the_memory_budget_names_budget_and_need() {
         msg.contains(&need.to_string()) && msg.contains(&(need - 1).to_string()),
         "{msg}"
     );
-    assert!(run(&p, &[p.batch.clone()], 1, Some(usize::MAX)).is_ok());
+    assert!(run(&p, std::slice::from_ref(&p.batch), 1, Some(usize::MAX)).is_ok());
 }
 
 #[test]
 fn test_few_cells_floor_k_at_one() {
     let p = Planted::new(12, 2, true, 9);
-    let me = run(&p, &[p.batch.clone()], 1, None).unwrap();
+    let me = run(&p, std::slice::from_ref(&p.batch), 1, None).unwrap();
     let corrected = me.corrected.unwrap();
     assert!((0..12).all(|i| (0..4).all(|j| corrected[(i, j)].is_finite())));
 }

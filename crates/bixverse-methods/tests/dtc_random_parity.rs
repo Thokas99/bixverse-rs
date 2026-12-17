@@ -99,7 +99,6 @@ fn test_random_trees_match_cutreehybrid() {
             min_cluster_size: c.min_cluster_size,
             deep_split: c.deep_split,
             cut_height: c.cut_height,
-            ..TreeCutParams::default()
         };
         let run =
             std::panic::catch_unwind(|| dynamic_tree_cut_hybrid(&steps, c.n, &c.dist, &params));
