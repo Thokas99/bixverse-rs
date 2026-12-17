@@ -271,9 +271,9 @@ const MIN_HARMONY_PCS: usize = 2;
 ///
 /// ### Fields
 ///
-/// * `labels` - One label vector per variable, each of length `n_cells` in store cell order, values are level indices `0..n_levels` with at least two levels used
-/// * `params` - Harmony parameters, passed to [`harmony_v2`] unchanged. `None` takes the defaults with `k = min(round(n_cells / 30), 100)` (floor 1), as `RunHarmony` does; a given value is used as is, `k` included
-/// * `seed` - Harmony seed; module `p` runs with `seed + p`
+/// * `labels` - One label vector per variable, each of length `n_cells` in store cell order. Values are level indices below `n_cells` (gaps are allowed, a hash or an id is not: Harmony sizes its tables by the largest label) with at least two levels used
+/// * `params` - Harmony parameters, passed to [`harmony_v2`] unchanged. `None` takes the defaults with `k = min(round(n_cells / 30), 100)` (floor 1), as `RunHarmony` does; a given value is used as is, `k` included, so `HarmonyParamsV2::default()` (`k = 100`) fails on fewer than 100 cells. `k` of 0 is an error
+/// * `seed` - Harmony seed, at most `u32::MAX`; module `p` runs with `seed + p`
 pub struct BatchCorrection<'a> {
     /// One label vector per variable.
     pub labels: &'a [Vec<usize>],
@@ -288,7 +288,7 @@ pub struct BatchCorrection<'a> {
 /// ### Fields
 ///
 /// * `uncorrected` - Cells x programmes, `ModuleEigengenes` without `group.by.vars`
-/// * `corrected` - Same shape and column order, `Some` only when a [`BatchCorrection`] was given. A programme listed in `not_corrected` has its uncorrected column here
+/// * `corrected` - Same shape and column order, `Some` only when a [`BatchCorrection`] was given. Harmony works in f32, so these columns carry about 1e-7 relative rounding that `uncorrected` does not. A programme listed in `not_corrected` has its uncorrected column here
 /// * `not_corrected` - Programmes left uncorrected because Harmony cannot act on them: fewer than 3 genes, or a constant eigengene
 pub struct ModuleEigengenes {
     /// Cells x programmes.
@@ -312,16 +312,36 @@ fn default_harmony_k(n_cells: usize) -> usize {
     ((n_cells as f64 / 30.0).round() as usize).clamp(1, 100)
 }
 
-/// Check the batch labels before any pass over the cells.
+/// Check the batch labels, seed and Harmony parameters before any pass over the cells.
+///
+/// Harmony sizes its per-level tables by the largest label and adds offsets to the seed, so the
+/// labels must be level indices below `n_cells` and the seed must fit in 32 bits; otherwise it
+/// aborts in the allocator or overflows.
 fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErrors> {
     if batch.labels.is_empty() {
         return Err(invalid("batch needs at least one variable".to_owned()));
+    }
+    if batch.seed > u32::MAX as usize {
+        return Err(invalid(format!(
+            "batch seed must fit in 32 bits, got {}",
+            batch.seed
+        )));
+    }
+    if batch.params.as_ref().is_some_and(|p| p.k == 0) {
+        return Err(invalid(
+            "Harmony k must be at least 1 (clusters), got 0".to_owned(),
+        ));
     }
     for (v, labels) in batch.labels.iter().enumerate() {
         if labels.len() != n_cells {
             return Err(invalid(format!(
                 "batch variable {v} has {} labels, expected n_cells = {n_cells}",
                 labels.len()
+            )));
+        }
+        if let Some(&top) = labels.iter().max().filter(|&&top| top >= n_cells) {
+            return Err(invalid(format!(
+                "batch variable {v} has label {top}, labels are level indices below n_cells = {n_cells}"
             )));
         }
         let mut seen = labels.clone();
@@ -360,7 +380,7 @@ fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErro
 /// * `gene_sets` - Gene indices of every programme, grey included; see `module_gene_sets`
 /// * `target_size` - `scale.factor` of `NormalizeData`
 /// * `scale_max` - `scale.max` of `ScaleData`, `10` by default in Seurat
-/// * `max_memory_bytes` - Budget for the cross-products, `None` for no limit. The estimate is
+/// * `max_memory_bytes` - Budget for the cross-products (and, with `batch`, the PC embedding) as estimated below, `None` for no limit. It is not a bound on the process's peak memory: reading buffers, the output matrices and Harmony's own working copies are outside it. The estimate is
 ///   `8 * sum(m^2)` bytes per rayon thread over the module sizes `m`; the call returns an error
 ///   before reading any cell when it exceeds the budget, so the caller can split the module,
 ///   lower the thread count or raise the budget. With `batch` the budget also covers the PC
@@ -421,7 +441,9 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
         .collect();
     if let (Some(budget), Some(_)) = (max_memory_bytes, batch) {
         // shortcut: every module's PCs are held at once, so a budget below this fails; grouping the
-        // modules with one extra pass over the cells per group would lift it (TODO, not built)
+        // modules with one extra pass over the cells per group would lift it (TODO, not built).
+        // The budget is not a process bound: Harmony's own copies of the embedding, the f32 copy and
+        // the output matrices are outside this estimate (measured in `dev/hdwgcna/benchmarks.md`)
         let need = 8usize
             .saturating_mul(n_cells)
             .saturating_mul(n_pcs.iter().sum::<usize>());

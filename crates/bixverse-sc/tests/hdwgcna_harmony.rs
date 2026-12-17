@@ -7,6 +7,7 @@
 //! subsets is measured by `examples/hdwgcna_zhou_modules.rs`, not here.
 
 use bixverse_sc::mc_generation::hdwgcna_modules::*;
+use bixverse_sc::sc_batch_correction::harmony_v2::HarmonyParamsV2;
 use bixverse_sc_data::store::in_memory::*;
 
 const TARGET: f64 = 1e4;
@@ -306,4 +307,96 @@ fn test_small_and_constant_modules_keep_their_uncorrected_eigengene() {
     }
     assert_eq!(me.not_corrected, vec![0, 1]);
     assert!((0..240).all(|c| corrected[(c, 2)].is_finite()));
+}
+
+fn run_with(
+    p: &Planted,
+    labels: &[Vec<usize>],
+    params: Option<HarmonyParamsV2>,
+    seed: usize,
+) -> Result<ModuleEigengenes, bixverse_sc::errors::ScErrors> {
+    let batch = BatchCorrection {
+        labels,
+        params,
+        seed,
+    };
+    single_cell_module_eigengenes(
+        &p.counts().cells(),
+        &Planted::sets(),
+        TARGET,
+        10.0,
+        None,
+        Some(&batch),
+    )
+}
+
+#[test]
+fn test_label_far_above_the_cell_count_is_an_error_not_an_allocation() {
+    // Harmony sizes its per-level tables by the largest label, so a hash used as a level would
+    // abort the process in the allocator; the labels must be level indices
+    let p = Planted::new(120, 3, true, 5);
+    for bad in [120, 1 << 40, usize::MAX] {
+        let mut labels = p.batch.clone();
+        labels[7] = bad;
+        let err = run(&p, &[labels], 1, None).err().expect("bad label");
+        assert!(err.to_string().contains("label"), "{err}");
+    }
+    // gaps among the levels below the cell count are fine
+    let gapped: Vec<usize> = p
+        .batch
+        .iter()
+        .map(|&b| if b == 2 { 5 } else { b })
+        .collect();
+    assert!(run(&p, &[gapped], 1, None).is_ok());
+}
+
+#[test]
+fn test_given_harmony_params_are_used_and_zero_clusters_is_an_error() {
+    let p = Planted::new(300, 3, true, 3);
+    let labels = std::slice::from_ref(&p.batch);
+    let default_k = ((300.0f64 / 30.0).round() as usize).clamp(1, 100);
+    let same = |k| HarmonyParamsV2 {
+        k,
+        ..HarmonyParamsV2::default()
+    };
+    let by_default = run(&p, labels, 1, None).unwrap().corrected.unwrap();
+    let explicit = run_with(&p, labels, Some(same(default_k)), 1)
+        .unwrap()
+        .corrected
+        .unwrap();
+    assert!((0..300).all(|i| (0..4).all(|j| by_default[(i, j)] == explicit[(i, j)])));
+    let other = run_with(&p, labels, Some(same(3)), 1)
+        .unwrap()
+        .corrected
+        .unwrap();
+    assert!((0..300).any(|i| (0..4).any(|j| by_default[(i, j)] != other[(i, j)])));
+    let err = run_with(&p, labels, Some(same(0)), 1).err().expect("k = 0");
+    assert!(err.to_string().contains("at least 1"), "{err}");
+}
+
+#[test]
+fn test_seed_above_u32_is_an_error_and_module_seeds_differ() {
+    let p = Planted::new(120, 3, true, 5);
+    let labels = std::slice::from_ref(&p.batch);
+    assert!(run_with(&p, labels, None, usize::MAX).is_err());
+    assert!(run_with(&p, labels, None, u32::MAX as usize).is_ok());
+    // module p runs with seed + p: seed 1 module 1 equals seed 2 module 0 up to the data
+    let a = run(&p, labels, 1, None).unwrap().corrected.unwrap();
+    let b = run(&p, labels, 2, None).unwrap().corrected.unwrap();
+    assert!(
+        (0..120).any(|i| a[(i, 0)] != b[(i, 0)]),
+        "seed is not ignored"
+    );
+}
+
+#[test]
+fn test_two_batch_variables_and_two_cells_do_not_panic() {
+    let p = Planted::new(240, 3, true, 5);
+    let second: Vec<usize> = (0..240).map(|c| (c / 7) % 2).collect();
+    let me = run(&p, &[p.batch.clone(), second], 1, None).unwrap();
+    let corrected = me.corrected.unwrap();
+    assert!((0..240).all(|i| (0..4).all(|j| corrected[(i, j)].is_finite())));
+    // two cells: whatever comes back, it must come back
+    let tiny = Planted::new(2, 2, true, 9);
+    let _ = run(&tiny, &[vec![0, 1]], 1, None);
 }
