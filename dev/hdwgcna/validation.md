@@ -21,7 +21,7 @@ Ties in reassignment go to the lowest module (R errors); a constant eigengene co
 ## Pending (not done, do not read as validated)
 
 - PAM stage: hdWGCNA's `ConstructNetwork` passes `pamStage = FALSE` by default, so the default path never uses it and this code does not implement it. A user who sets `pamStage = TRUE` gets a different R result that is not reproduced here (R's `blockwiseConsensusModules` itself defaults to `pamStage = TRUE`, `pamRespectsDendro = TRUE`). Not validated, not implemented.
-- Harmony-corrected eigengenes (hdWGCNA's default) are not implemented, so the default hdWGCNA module eigengene output is not reproduced; `hmes.f64` was used only as an input to kME and reassignment.
+- Harmony-corrected eigengenes are not implemented. They are opt-in in hdWGCNA 0.4.13 (`group.by.vars = NULL` by default, `R/ModuleEigengenes.R` 184-201), so the default eigengene output is the non-harmonised one; `hmes.f64` was used only as an input to kME and reassignment.
 - Benchmark timings: not remeasured. `handoff.md` lists the benchmark rerun on a quiet machine as open, and the regeneration below ran on a shared machine, so its `timings.R` and `peak_rss_gib.R` files are not benchmarks.
 - Platforms other than Linux x86_64: not run. `bixverse-rs` with `mlx` does not compile on Linux (`benches/pca_input_bench.rs`, not this branch's file; not checked on `origin/dev`).
 - Largest real run 5,006 cells x 1,000 genes. Real data moves at most one gene in reassignment, so that path is exercised mainly by the toy.

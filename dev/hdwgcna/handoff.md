@@ -55,7 +55,7 @@ Thom:
 
 - Redo the v2 merge after #168 lands, with today's `feat/hdwgcna` commits (`a3306d0c` and later are not on v2); rerun `compat-0.15.md`.
 - Benchmark timings (quiet machine; `benchmarks.md`). The regeneration ran on a shared machine.
-- Harmony-corrected eigengenes (hdWGCNA's default) and the PAM stage: not implemented.
+- Harmony-corrected eigengenes and the PAM stage: not implemented. Harmony is opt-in in hdWGCNA 0.4.13, not its default: `ModuleEigengenes(group.by.vars = NULL, ...)` and `harmonized <- !is.null(group.by.vars)` (`R/ModuleEigengenes.R` 184-201); `ConstructNetwork` passes `pamStage = FALSE`.
 - Not run: GPU, atac and large-test suites, other crates' tests, clippy with `mlx`, Windows and macOS, other linkages, the fastcluster tree WGCNA cuts, trees above 150 objects, `main` drift check.
 
 ## Proposed PR split
