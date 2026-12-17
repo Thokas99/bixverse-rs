@@ -73,6 +73,13 @@ TODO (not done, not validated):
 - R environment: `check.R` failed on the default library (nine pinned packages missing); restored from the pins with `install.R` into a scratch library, then exit 0. Real-tree parity now covers 8 dendrograms (`ref_repro` has no `wgcna_params.R`). `validation.md`.
 - Not verified: runtime and memory at 50 modules x 100k cells, `d = 1` and `k > N`, the GPU and MLX twins, v2 branch (`feat/hdwgcna-on-0.15-v2`) does not have these commits.
 
+## State of 2026-12-17 (afternoon)
+
+- Soft-power fallback: when no candidate above 3 reaches the cut, `select_power` (so `SoftPower::Auto`) returns an error naming the best R2 reached above the minimum and its power. R takes `min()` of an empty vector (`Inf` with a warning), prints "Using soft_power = Inf", and `WGCNA::blockwiseConsensusModules` stops with "power must be between 1 and 50."; the read and the run are in `provenance.md` (last section). Tests: `test_auto_power_errors_when_no_candidate_meets_fit_cutoff`, `test_auto_power_without_a_qualifying_power_is_an_error_not_a_fallback`. `SoftPower::Fixed(p)` still checks only `p > 0` (R also rejects `p > 50`).
+- R library: `dev/hdwgcna/r-env/install.R` and `check.R` use `$HDWGCNA_R_LIB`, default `~/.local/share/R/hdwgcna-oracle` (`r-env/README.md`); rebuilt from the pins there, `check.R` exits 0. The generators take `R_LIBS` as before.
+- Scale: `benchmarks.md`, section "Scale run": 100k cells, 50 modules, 9 to 10 s plain and 21 s with Harmony (provisional, machine busy), peak 2.4 to 3.4 GiB plain and 2.7 to 3.7 GiB with Harmony; smallest budgets 138,240,000 (plain, 16 threads) and 1,600,000,000 (Harmony); a smaller budget returns the named error.
+- gitnexus: `gitnexus analyze` rewrote `AGENTS.md` and `CLAUDE.md` and created `.claude/skills/gitnexus-*` (its default). It has `--skip-agents-md` (skip updating the gitnexus section in `AGENTS.md` and `CLAUDE.md`), `--skip-skills` (skip installing the standard skill files) and `--index-only` (index only, no context files). Use `gitnexus analyze --index-only .` here: with it the status stayed clean. `.gitnexus/`, `.codegraph/` and `.claude/skills/gitnexus-*` are in `.git/info/exclude` of the shared repository (local only, not `.gitignore`; the worktrees share that file). An earlier commit swept the generated edits in by `git add -A` and was amended before any push.
+
 ## Decisions waiting
 
 Maintainer:
