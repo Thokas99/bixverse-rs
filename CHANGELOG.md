@@ -6,7 +6,7 @@ Native MiloDE per-neighbourhood differential expression, neighbourhood grouping
 and the sc_analysis::milo module layout, edgeR's quasi-binomial test, UCell,
 and ann-search-rs 0.15.0, manifolds-rs 0.12.0, bonsai-rs 0.5.1 and cnv-sc-rs
 0.3.0. Results can differ at the same seed for k-means and IVF with up to 200
-centroids, and by ulps for other kNN searches.
+centroids, Leiden and the sparse PCA, and by ulps for other kNN searches.
 
 ### Changed
 
@@ -19,6 +19,11 @@ centroids, and by ulps for other kNN searches.
   `norm_value`, so it can differ by an ulp. Meta cell SCENIC with
   `correlated` batching keeps each batch within a gene cluster, as on single
   cells, so its importances differ at the same seed.
+- Leiden defaults to coloured local moving (`LocalMoving::Coloured`), as
+  Louvain already did. Partitions differ at the same seed;
+  `local_moving = "queue"` gives the previous ones.
+- The sparse PCA sums each row product in four accumulators, so scores and
+  loadings differ by ulps at the same seed.
 
 ### Breaking
 
@@ -69,6 +74,8 @@ centroids, and by ulps for other kNN searches.
   per-array device limit instead of refusing. Results are unchanged.
 - `InMemoryCounts::with_minor_cache` caches the transposed layout. Off by
   default; results are unchanged.
+- `get_gene_set_perc_from_genes`: gene set fractions read from the gene file,
+  only the set's genes. Results equal `get_gene_set_perc`.
 - `plan_major_blocks`, `CompressedSparseData2::plan_minor_blocks` and
   `CompressedSparseData2::minor_band` split a compressed matrix into blocks
   of bounded non-zeros. `store::plan_nnz_ranges` does the same for rows of a
@@ -80,6 +87,8 @@ centroids, and by ulps for other kNN searches.
   on large stores. Results are unchanged.
 - `upgrade_store_to_v5` writes a gene file it rebuilds from a v5 cell file
   with the requested codec instead of always lz4. Reads are unchanged.
+- The sparse PCA column statistics no longer depend on how rayon splits the
+  rows, so the PCA repeats bit for bit at the same seed.
 
 ## 0.14.0
 
