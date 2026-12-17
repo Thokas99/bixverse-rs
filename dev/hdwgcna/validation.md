@@ -30,9 +30,9 @@ Ties in reassignment go to the lowest module (R errors); a constant eigengene co
 ## Regenerating
 
 ```
-Rscript dev/hdwgcna/r-env/install.R <lib> && R_LIBS=<lib> Rscript dev/hdwgcna/r-env/check.R
-R_LIBS=<lib> dev/hdwgcna/regen_fixtures.sh                      # 8 fixtures, byte identity; about 2 min
-R_LIBS=<lib> dev/hdwgcna/regen_real_subsets.sh <work_dir>       # small subset and seed-1 reference; about 1 min
+Rscript dev/hdwgcna/r-env/install.R && Rscript dev/hdwgcna/r-env/check.R   # library: $HDWGCNA_R_LIB, r-env/README.md
+R_LIBS=$HDWGCNA_R_LIB dev/hdwgcna/regen_fixtures.sh                      # 8 fixtures, byte identity; about 2 min
+R_LIBS=$HDWGCNA_R_LIB dev/hdwgcna/regen_real_subsets.sh <work_dir>       # small subset and seed-1 reference; about 1 min
 ```
 
 Result on 2026-12-16 in a library built by `install.R`: 8 of 8 fixtures byte-identical after canonicalising module numbers in `gen_hdwgcna_fixtures.R` (R's numbering differed between package builds, the partition did not); 18 of 18 files of the small chain identical. Zhou input: `~/.cache/bixverse-data/hdwgcna/Zhou_2020_control.rds`, sha256 `b270f152b0b7c8a3d0c1788643318c4a5a1233599a70d87e19d9b190edaa6627`, original URL not recorded.
@@ -149,5 +149,5 @@ kME and hubs from R's two direct Harmony replicates per module (seeds 11 and 12,
 
 The Rust kME gap to R's main run (2.9e-2, 2.4e-2) is of the size R's own main run shows against its replicates (2.7e-2 and 2.4e-2; 2.4e-2 and 2.0e-2), and the hub overlaps are the same (one hub differs at most). Two replicates and one subset size each are a small sample of R's variation.
 
-R environment (`dev/hdwgcna/r-env/check.R`): on the default library it failed, R 4.6.2 matched, and nine pinned packages were missing: dynamicTreeCut 1.63-1, fastcluster 1.3.0, impute 1.88.0, WGCNA 1.74, WriteXLS 6.8.0, enrichR 3.4, tester 0.3.1, GeneOverlap 1.48.0 and hdWGCNA 0.4.13; the prerequisite rows (preprocessCore, Seurat 6.0.1, SeuratObject 5.4.0, harmony 2.0.5, UCell, irlba, Matrix, FNN) matched. Restored only from the pinned versions with `Rscript dev/hdwgcna/r-env/install.R <lib>` (about 1 min, CRAN and Bioconductor 3.23 and 3.24 sources, hdWGCNA from `references/hdwgcna/hdWGCNA` at `099a331b`): `check.R` then exits 0, "17 packages + R 4.6.2", and `library(hdWGCNA)` loads 0.4.13. The library was built in the session scratch directory, which a reboot may clear; the earlier references were made in a library that is gone, so the references on disk were not regenerated here.
+R environment (`dev/hdwgcna/r-env/check.R`): on the default library it failed, R 4.6.2 matched, and nine pinned packages were missing: dynamicTreeCut 1.63-1, fastcluster 1.3.0, impute 1.88.0, WGCNA 1.74, WriteXLS 6.8.0, enrichR 3.4, tester 0.3.1, GeneOverlap 1.48.0 and hdWGCNA 0.4.13; the prerequisite rows (preprocessCore, Seurat 6.0.1, SeuratObject 5.4.0, harmony 2.0.5, UCell, irlba, Matrix, FNN) matched. Restored only from the pinned versions with `Rscript dev/hdwgcna/r-env/install.R <lib>` (about 1 min, CRAN and Bioconductor 3.23 and 3.24 sources, hdWGCNA from `references/hdwgcna/hdWGCNA` at `099a331b`): `check.R` then exits 0, "17 packages + R 4.6.2", and `library(hdWGCNA)` loads 0.4.13. The library was first built in a session scratch directory; it is now at `~/.local/share/R/hdwgcna-oracle` (`HDWGCNA_R_LIB`, `dev/hdwgcna/r-env/README.md`), rebuilt from the pins, and `check.R` exits 0 there too. The library the earlier references were made in is gone, so the references on disk were not regenerated here.
 

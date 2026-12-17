@@ -1,7 +1,8 @@
 # Verifies that the R oracle environment matches versions.tsv.
-# Run: R_LIBS=<lib> Rscript dev/hdwgcna/r-env/check.R
+# Run: Rscript dev/hdwgcna/r-env/check.R   (library: $HDWGCNA_R_LIB, default ~/.local/share/R/hdwgcna-oracle, see README.md)
 # Exits 0 when R and every pinned package are present at the pinned version, 1 otherwise.
 # The generators in dev/ assert the versions they depend on themselves; this checks all of them at once.
+.libPaths(c(normalizePath(Sys.getenv("HDWGCNA_R_LIB", "~/.local/share/R/hdwgcna-oracle"), mustWork = FALSE), .libPaths()))
 pins <- read.delim("dev/hdwgcna/r-env/versions.tsv", stringsAsFactors = FALSE)
 r_pin <- "4.6.2"
 bad <- character()
