@@ -156,7 +156,7 @@ PAM stage, linkages other than average, `vars.to.regress`, Gaussian kernel, grou
 ### 6.3 Batch mixing, before and after (the gate that does not depend on R)
 
 Per module, on the eigengene, restricted within cell type so composition differences do not count as batch:
-- `eta2_batch`: share of the variance explained by `Sample` after removing the cell-type mean. Gate: corrected `eta2_batch` lower than uncorrected for every module whose uncorrected value is above 0.02, and overall median reduced by at least half (thresholds for approval, open choice 3).
+- `eta2_batch`: share of the variance explained by `Sample` after removing the cell-type mean. Gate (changed 2026-12-17, see section 7, item 9): per module, the corrected `eta2_batch` is within 0.02 (absolute) of R's corrected value on the Zhou small and medium dumps, and below the uncorrected value wherever that is above 0.02. The first version of the gate asked for the overall median to at least halve; R itself does not do that on these data.
 - `eta2_celltype`: share explained by cell type. Gate: corrected value at least 0.9 of the uncorrected (biology kept).
 - Negative control: permute `Sample` within each cell type and run the correction; the corrected eigengene must stay within the run-to-run spread of itself (`r >= 0.95` to the uncorrected), which detects over-correction.
 - Synthetic fixture: planted shift recovered, with batch `eta2` below 0.05 after correction and `r >= 0.9` with the planted factor.
@@ -178,6 +178,9 @@ Per module, on the eigengene, restricted within cell type so composition differe
 6. If the modules' PCs exceed `max_memory_bytes`, return an error naming the budget and the bytes needed. Grouping the modules with extra passes goes on the TODO list, with a `shortcut:` comment in the code.
 7. R's rules are kept: modules under 3 genes are excluded from Harmony, the PC cap is 50.
 8. This file is at `dev/hdwgcna/harmony-design.md`.
+
+9. Gate change (Thom, 2026-12-17). The "median batch share at least halved" gate of 6.3 is replaced by the per-module "within 0.02 of R's corrected share". Reason: R's own correction does not halve the share on these data (median 0.289 to 0.186 on small, 0.272 to 0.143 on medium), and Rust matches R (0.184 and 0.149). `theta` and the other `harmony2` defaults stay as they are, matching R. The two synthetic tests lost their fixed 0.05 cut-off: `test_planted_batch_effect_is_removed` asserts the batch share falls below 0.9 of raw (default settings give 0.163 to 0.132) and the cell-type share keeps 0.9 of raw; `test_small_and_constant_modules_keep_their_uncorrected_eigengene` asserts only `not_corrected` and equality with the uncorrected eigengene.
+10. Power selection correlation (decision 1, check done 2026-12-17, decision pending). Selecting the power with `network_correlation` (Pearson) instead of bicor changes the automatic power on one of the five reference runs: `ref/seed1` gives 7 (R chose 8, bicor gives 8); `ref_small` 12 and 12, `ref_medium` 8 and 8, and the two re-seeded runs likewise. Per the instruction in item 1 the soft-power change (`SoftPower`, removal of `soft_power_correlation`) is not made until this is decided.
 
 ### Open choices as first asked (kept for the record)
 

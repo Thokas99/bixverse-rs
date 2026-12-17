@@ -71,10 +71,10 @@ Counts: validated 4, implemented 10, partial 9, deferred 2, missing 75, not appl
 | `HubGeneNetworkPlot` | not applicable | plot |
 | `MetacellsByGroups` | missing | not ported |
 | `MetaspotsByGroups` | missing | not ported |
-| `ModuleConnectivity` | partial | `kme_from_store` and `kme_matrix` validated, cell selection like `group.by`; the `levels > 2` reassignment guard is the caller |
+| `ModuleConnectivity` | partial | `kme_from_store` and `kme_matrix` validated, cell selection like `group.by`; `harmonized = TRUE` is `ModuleEigengenes::for_kme()` (Harmony eigengenes when given, kME gap to R 2.4e-2 to 2.9e-2 from Harmony noise); the `levels > 2` reassignment guard is the caller |
 | `ModuleCorrelogram` | not applicable | plot |
 | `ModuleCorrNetwork` | missing | enrichment, motif or TF-network feature; not ported |
-| `ModuleEigengenes` | partial | `single_cell_module_eigengenes` validated against hdWGCNA (exact SVD and irlba); Harmony-corrected MEs missing |
+| `ModuleEigengenes` | partial | `single_cell_module_eigengenes` validated against hdWGCNA (exact SVD and irlba); optional Harmony correction (`BatchCorrection`, `ModuleEigengenes::corrected`) validated on the Zhou small and medium references. Missing: `vars.to.regress` (TODO) |
 | `ModuleExprScore` | missing | scores come from `calculate_ucell` or `calculate_aucell` (adapter shown in `hdwgcna_aucell_interop.rs` on the 0.15.0 branch); the hdWGCNA wrapper is not ported |
 | `ModuleFeaturePlot` | not applicable | plot |
 | `ModuleNetworkPlot` | not applicable | plot |

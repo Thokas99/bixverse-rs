@@ -10,7 +10,7 @@ Everything is local. Nothing is pushed, no PR is open, scbix is untouched. `orig
 
 | Branch | Tip | Worktree (under `worktrees/`) | Ahead of `origin/dev` |
 |---|---|---|---|
-| `feat/hdwgcna` | `89b0ce6b` (the commit that updates this table is on top of it) | `bixverse-hdwgcna` | 55 at `89b0ce6b` |
+| `feat/hdwgcna` | `614ecd24` (the commit that updates this table is on top of it) | `bixverse-hdwgcna` | 66 at `614ecd24` |
 | `feat/hdwgcna-on-0.15-v2` | `a2f3853c` | `bixverse-hdwgcna-on-0.15-v2` | 94 |
 | `feat/hdwgcna-on-0.15` (old, kept for comparison) | `659ba1ee` | `bixverse-hdwgcna-on-0.15` | 92 |
 
@@ -35,9 +35,38 @@ Clippy excluded `bixverse-rs` (so no `mlx`, GPU or other facade features); the `
 - Tree-cut provenance review against WGCNA_rs: `review.md` section 3 (58-token field-list span, 37-token default span, 19-token preset span; rules defined in R source only; WGCNA_rs licence). `provenance.md`, last section, records that `treeCut.R` was read before the fix.
 - Early exit (`treeCut.R` 270-276): `a3306d0c`; fixture `dynamictreecut_early_exit_fixtures`; the test failed before and passes after. `validation.md`.
 - Random-tree parity: 600 seeded trees, 474 identical, 126 renumbering only, 0 real mismatches; the pre-fix source gave 2. `validation.md`, `dtc_random_parity.R`.
-- Real-tree parity: 9 of 9 dendrograms identical (R's `hclust` on the saved consensus TOM, not the fastcluster tree). `validation.md`, `dtc_real_tree_parity.R`.
+- Real-tree parity: 9 of 9 dendrograms identical at the time (rerun 2026-12-17 after the override deletion: 8 dendrograms, 7 exact, 1 renumbering only, 0 mismatches; the ninth reference directory, `ref_repro`, no longer has its `wgcna_params.R`) (R's `hclust` on the saved consensus TOM, not the fastcluster tree). `validation.md`, `dtc_real_tree_parity.R`.
 - TOM and PAM: `calc_tom` (`bixverse-core`, `cors_similarity.rs:1059`) is the only TOM in the workspace; hdWGCNA 0.4.13 passes `pamStage=FALSE` by default. `validation.md`, last section.
 - Regenerated references: two runs of `regen_pending_references.sh` are byte-identical except timings, RSS, manifest paths and a Seurat time stamp; nine distinct module partitions; Phase 2B parity figures unchanged. `validation.md`.
+
+## Harmony-corrected eigengenes (2026-12-17)
+
+Spec and decisions: `harmony-design.md`. Numbers: `validation.md`, last section.
+
+API (`crates/bixverse-sc/src/mc_generation/hdwgcna_modules.rs`):
+
+```rust
+pub fn single_cell_module_eigengenes<S: SingleCellReading>(
+    reader: &S, gene_sets: &[Vec<usize>], target_size: f64, scale_max: f64,
+    max_memory_bytes: Option<usize>, batch: Option<&BatchCorrection<'_>>,
+) -> Result<ModuleEigengenes, ScErrors>
+pub struct BatchCorrection<'a> { pub labels: &'a [Vec<usize>], pub params: Option<HarmonyParamsV2>, pub seed: usize }
+// params None: HarmonyParamsV2::default() with k = min(round(N / 30), 100), floored at 1. Module p runs with seed + p.
+pub struct ModuleEigengenes { pub uncorrected: Mat<f64>, pub corrected: Option<Mat<f64>>, pub not_corrected: Vec<usize> }
+impl ModuleEigengenes { pub fn for_kme(&self) -> &Mat<f64> } // corrected when present, else uncorrected
+```
+
+`batch = None` computes what it computed before. Modules under 3 genes and constant eigengenes are listed in `not_corrected` and keep their uncorrected column. The PC cap is 50. If the modules' PCs exceed `max_memory_bytes` the call errors with the budget and the bytes needed.
+
+Tree cut: the six override fields of `TreeCutParams` are gone (`min_cluster_size`, `deep_split`, `cut_height` remain); the unit tests drive `cut_with_criteria` with resolved thresholds.
+
+TODO (not done, not validated):
+- PAM stage (`pamStage = TRUE`) and linkages other than average.
+- `vars.to.regress` in `ModuleEigengenes`.
+- Gaussian kernel.
+- Grouping modules with extra passes over the cells when their PCs exceed `max_memory_bytes` (`shortcut:` comment in `single_cell_module_eigengenes`).
+- Decision 1 of the Harmony design (`SoftPower::{Auto, Fixed}`, `power_range` and `min_power` internal, `soft_power_correlation` removed) is NOT implemented. Selecting the power with the Pearson `network_correlation` changes the automatic power on the `ref/seed1` reference (7, where R and bicor give 8); `harmony-design.md` section 7, item 10. Waiting for Thom.
+- Not verified: kME and hubs against an R run of `ModuleConnectivity` with a second Harmony seed (only one R seed exists for kME), runtime and memory at 50 modules x 100k cells, `d = 1` and `k > N`, the GPU and MLX twins, v2 branch (`feat/hdwgcna-on-0.15-v2`) does not have these commits.
 
 ## Decisions waiting
 

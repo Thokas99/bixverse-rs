@@ -94,3 +94,27 @@ DTC_PARITY_MIN_CASES=1 DTC_RANDOM_PARITY=<file> cargo test -p bixverse-methods -
 The tree here is R's `hclust` on the saved TOM, not the `fastcluster` tree WGCNA itself cuts; the saved TOM is the consensus TOM, so the cut was run on the same distances but R's own `blockwiseConsensusModules` tree was not extracted. Stage 1 only: the cluster count is the cut before merging and trimming, so it differs from the final module counts above.
 
 **Network construction defaults.** hdWGCNA 0.4.13 `ConstructNetwork` (`R/ConstructNetwork.R` lines 48-53): `networkType = "signed", TOMType = "signed", TOMDenom = "min", ... deepSplit = 4, pamStage=FALSE, detectCutHeight = 0.995, minModuleSize = 50, mergeCutHeight = 0.2`, passed on to `WGCNA::blockwiseConsensusModules(...)` at lines 127-138 (`TOMType = TOMType`, `pamStage=pamStage`, ...). `pamRespectsDendro` is not passed, so WGCNA's default `TRUE` applies, which has no effect with `pamStage = FALSE`. `HdWgcnaParams::default()` has `network_type` signed, `min_module_size` 50, `deep_split` 4, `detect_cut_height` 0.995, `merge_cut_height` 0.2, no PAM field. The TOM is `bixverse_core::core::base::cors_similarity::calc_tom` (the only TOM implementation in the workspace), called with `signed = false, TomType::Version1`; its `signed` flag changes only the denominator for negative adjacency entries, which a signed network does not have, and `test_tom_and_average_linkage_match_wgcna` matches R's `TOMType = "signed"`, `TOMDenom = "min"` at 1e-12.
+
+## Harmony-corrected module eigengenes (2026-12-17)
+
+Reference: hdWGCNA 0.4.13 `ComputeModuleEigengene(group.by.vars = "Sample")` on the Zhou small (4 modules) and medium (8 modules) subsets, harmony 2.0.5, Seurat 6.0.1, one R job at a time. `dev/hdwgcna_phase2_reference.R` now also dumps per module `me_pca/`, `hme_pca/` and two direct Harmony replicates `hme_rep/` (seeds 11 and 12, the noise floor); `dev/hdwgcna_check_harmony_dumps.R` checks them against `mes.f64` and `hmes.f64` (gap 0 for small). All pre-existing outputs were byte-identical to the earlier run. Harmony is run-to-run stochastic in R: r between two seeds is 0.977 to 0.994, so no `r >= 0.999` assert exists.
+
+Gates (`hdwgcna_zhou_modules`, release build; thresholds from `harmony-design.md` sections 6.2, 6.3 and 7 item 9):
+
+| Gate | small | medium |
+|---|---|---|
+| r(Rust, R) per module, at least 0.95 | 0.976 to 0.994 (median 0.9884), pass | 0.991 to 0.998 (median 0.9960), pass |
+| r(Rust, R) at least r(R, R') - 0.02 | pass | pass |
+| corrected batch share (eta2 within cell type) within 0.02 of R's, every module | pass (largest gap 0.0031; median 0.289 to 0.184, R 0.186) | pass (largest gap 0.0102; median 0.272 to 0.149, R 0.143) |
+| corrected below raw where raw > 0.02 | pass | pass |
+| cell-type share kept at 0.9 of raw | pass | pass |
+| negative control (Sample permuted within cell type), worst r to uncorrected at least 0.95 | 0.9860 | 0.9927 |
+
+The first mixing gate (median at least halved) failed with the numbers above, because R does not halve it either; it was replaced (design, item 9).
+
+Downstream, INH group (small 1,155 cells, medium 2,314): kME from R's Harmony eigengenes matches R to 1.3e-14 and 9.2e-14, reassignment moves 0 and 1 genes, 0 differ from R, hubs identical. From the Rust Harmony eigengenes: kME gap to R 2.9e-2 and 2.4e-2 (the Harmony noise, max |kME| 0.68 and 0.75), reassignment 0 and 1 genes moved, 0 differ from R, hubs 29 of 30 and 69 of 70 shared with R. Not compared against R's own seed-to-seed hub variation.
+
+Tree-cut override deletion: the 600-tree harness gives 474 exact, 126 renumbering only, 0 real mismatches, 0 Rust errors (as before); the real-tree harness on the 8 reference dendrograms that still have their TOM: 7 exact, 1 renumbering only, 0 mismatches. Pinned `dynamicTreeCut` 1.63-1 and `fastcluster` 1.3.0 were reinstalled from CRAN into a scratch library for this (the older library was gone).
+
+Suites after the change: methods `--features dge` 370 lib tests and every test binary passed; sc `--features multi-modal,cnv` 776 lib tests and all binaries passed (`--no-fail-fast`: `hdwgcna_chain` 5, `hdwgcna_harmony` 9, `hdwgcna_modules` 17, `hdwgcna_prep` 7); clippy with `-p bixverse-sc -p bixverse-methods --all-targets` reports nothing in an hdWGCNA file; `cargo fmt --all --check` clean.
+
