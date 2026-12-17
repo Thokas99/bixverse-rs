@@ -10,7 +10,7 @@ Everything is local. Nothing is pushed, no PR is open, scbix is untouched. `orig
 
 | Branch | Tip | Worktree (under `worktrees/`) | Ahead of `origin/dev` |
 |---|---|---|---|
-| `feat/hdwgcna` | `4cea7c01` (this row is as of that commit) | `bixverse-hdwgcna` | 72 at `4cea7c01` |
+| `feat/hdwgcna` | `d883941c` (this row is as of that commit) | `bixverse-hdwgcna` | 78 at `d883941c` |
 | `feat/hdwgcna-on-0.15-v2` | `a2f3853c` | `bixverse-hdwgcna-on-0.15-v2` | 94 |
 | `feat/hdwgcna-on-0.15` (old, kept for comparison) | `659ba1ee` | `bixverse-hdwgcna-on-0.15` | 92 |
 
@@ -22,6 +22,7 @@ Last gates (Linux x86_64, from the logs of this session):
 
 | Run | methods `--features dge` | sc `--features multi-modal,cnv` | clippy |
 |---|---|---|---|
+| `feat/hdwgcna` at `d883941c` (2026-12-17, later) | 384 passed, 1 ignored (`--no-fail-fast`, all binaries) | 822 passed, 1 ignored (`--no-fail-fast`) | AGENTS.md workspace line, `--keep-going`: no diagnostic in an hdWGCNA file (one in the scale example was fixed after the run and rechecked with `-p bixverse-sc`); the same `pca_input_bench` mlx error and unchanged warnings elsewhere |
 | `feat/hdwgcna` at `6bcd87c5` (2026-12-17) | 370 lib tests and every binary passed, 1 ignored | 822 passed over all binaries (`--no-fail-fast`), 1 ignored | the AGENTS.md workspace line with `--keep-going`: no diagnostic in an hdWGCNA file; one error, `crates/bixverse-rs/benches/pca_input_bench.rs` needs `mlx_available` (no libmlxc on this machine); other warnings in `milo/de.rs`, `simd.rs`, `accelerate_gemm_bench.rs`, `sctransform.rs`, `gene_trends.rs`, none changed by this branch |
 | `feat/hdwgcna` at `a3306d0c` plus the parity test, then uncommitted (`2af352b8`) | 382 passed, 1 ignored (the random-tree test needs R output) | 813 passed | `--workspace --exclude bixverse-rs --all-targets`, default features: exit 0; diagnostics only in `bixverse-core/src/utils/simd.rs` and `bixverse-sc/src/sc_analysis/milo/de.rs`, none in an hdWGCNA file |
 | `feat/hdwgcna` at `50743295` | 382 passed, 1 ignored (methods rerun after the last code edit) | not rerun (nothing it uses changed) | `-p bixverse-methods --features dge --all-targets`: only the `simd.rs` warnings |
