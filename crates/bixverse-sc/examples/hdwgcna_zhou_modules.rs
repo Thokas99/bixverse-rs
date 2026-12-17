@@ -473,15 +473,42 @@ fn main() -> Result<(), Box<dyn Error>> {
     let r_group_me = Mat::from_fn(group_cells.len(), programmes.len(), |i, p| {
         hmes[(group_cells[i], hme_column(programmes[p]))]
     });
-    let mut sources = vec![("R's Harmony eigengenes", r_group_me)];
+    let mut sources = vec![("R's Harmony eigengenes".to_owned(), r_group_me)];
     if let Some(h) = &rust_hme {
         sources.push((
-            "Rust Harmony eigengenes",
+            "Rust Harmony eigengenes".to_owned(),
             Mat::from_fn(group_cells.len(), programmes.len(), |i, p| {
                 h[(group_cells[i], p)]
             }),
         ));
     }
+    // R's two direct Harmony runs per module (seeds 11 and 12, `hme_rep/`), PC1 signed to the
+    // uncorrected eigengene; modules R does not correct keep that eigengene.
+    if reference.join("hme_rep").exists() {
+        for seed in [11, 12] {
+            let mut rep = Mat::from_fn(me.nrows(), programmes.len(), |c, p| me[(c, p)]);
+            for (p, name) in programmes.iter().enumerate() {
+                let file = reference
+                    .join("hme_rep")
+                    .join(format!("{name}_s{seed}.f64"));
+                if !file.exists() {
+                    continue;
+                }
+                let pcs = read_matrix(&file)?;
+                let sign = pearson(&column(&pcs, 0), &column(&me, p)).signum();
+                for c in 0..rep.nrows() {
+                    rep[(c, p)] = sign * pcs[(c, 0)];
+                }
+            }
+            sources.push((
+                format!("R Harmony replicate, seed {seed}"),
+                Mat::from_fn(group_cells.len(), programmes.len(), |i, p| {
+                    rep[(group_cells[i], p)]
+                }),
+            ));
+        }
+    }
+    let mut results: Vec<(String, Mat<f64>, Vec<(String, String)>)> = Vec::new();
     for (source, group_me) in sources {
         println!("kME, reassignment and hubs with {source}:");
         let clock = Instant::now();
@@ -579,6 +606,40 @@ fn main() -> Result<(), Box<dyn Error>> {
             rust_hubs.iter().filter(|h| r_hubs.contains(h)).count(),
             sorted.0 == sorted.1
         );
+        results.push((source, kme, rust_hubs));
+    }
+    // Baseline: how far two R runs of the same correction sit from each other.
+    let find = |label: &str| results.iter().find(|r| r.0.contains(label));
+    if let (Some(a), Some(b)) = (find("seed 11"), find("seed 12")) {
+        let gap = |x: &Mat<f64>, y: &Mat<f64>| {
+            let all: Vec<f64> = (0..x.nrows())
+                .flat_map(|g| (0..x.ncols()).map(move |p| (g, p)))
+                .map(|(g, p)| (x[(g, p)] - y[(g, p)]).abs())
+                .collect();
+            (
+                all.iter().copied().fold(0.0, f64::max),
+                all.iter().sum::<f64>() / all.len() as f64,
+            )
+        };
+        let shared = |x: &[(String, String)], y: &[(String, String)]| {
+            x.iter().filter(|h| y.contains(h)).count()
+        };
+        let (max_rr, mean_rr) = gap(&a.1, &b.1);
+        println!(
+            "baseline, R replicate to replicate: kME max gap {max_rr:.1e}, mean gap {mean_rr:.1e}; hubs {} of {} shared",
+            shared(&a.2, &b.2),
+            a.2.len()
+        );
+        for r in results.iter().filter(|r| !r.0.contains("replicate")) {
+            let (max_a, mean_a) = gap(&r.1, &a.1);
+            let (max_b, mean_b) = gap(&r.1, &b.1);
+            println!(
+                "  {} to replicates: kME max gap {max_a:.1e} and {max_b:.1e}, mean gap {mean_a:.1e} and {mean_b:.1e}; hubs shared {} and {}",
+                r.0,
+                shared(&r.2, &a.2),
+                shared(&r.2, &b.2)
+            );
+        }
     }
     println!("peak RSS {:.2} GiB (VmHWM)", peak_rss_gib());
     Ok(())
