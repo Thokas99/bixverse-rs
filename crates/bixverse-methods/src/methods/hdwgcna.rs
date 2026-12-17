@@ -74,7 +74,7 @@ pub struct HdWgcnaParams {
     pub deep_split: u8,
     /// Absolute dissimilarity height that forces tree branches to split.
     pub detect_cut_height: f64,
-    /// Eigengene dissimilarity cutoff for merging modules.
+    /// Eigengene dissimilarity cutoff for merging modules, from 0 to 1 as in R's `mergeCloseModules`.
     pub merge_cut_height: f64,
 }
 
@@ -219,9 +219,9 @@ fn validate_params(params: &HdWgcnaParams) -> Result<(), MethodsErrors> {
         )
         .into());
     }
-    if !(0.0..=2.0).contains(&params.merge_cut_height) || !params.merge_cut_height.is_finite() {
+    if !(0.0..=1.0).contains(&params.merge_cut_height) || !params.merge_cut_height.is_finite() {
         return Err(CoreErrors::InvalidArgument(
-            "hdWGCNA merge_cut_height must be between zero and two".to_owned(),
+            "hdWGCNA merge_cut_height must be between zero and one".to_owned(),
         )
         .into());
     }
@@ -1213,7 +1213,7 @@ mod tests {
                 ..HdWgcnaParams::default()
             },
             HdWgcnaParams {
-                merge_cut_height: 2.01,
+                merge_cut_height: 1.01,
                 ..HdWgcnaParams::default()
             },
         ];
@@ -1221,6 +1221,21 @@ mod tests {
         for params in invalid_params {
             assert!(construct_network(expression.as_ref(), &params).is_err());
         }
+    }
+
+    #[test]
+    fn test_construct_network_merge_cut_height_accepts_one_and_rejects_above() {
+        let expression = two_block_expression();
+        let params = |merge_cut_height| HdWgcnaParams {
+            soft_power: Some(1),
+            network_type: NetworkType::Unsigned,
+            min_module_size: 2,
+            merge_cut_height,
+            ..HdWgcnaParams::default()
+        };
+
+        assert!(construct_network(expression.as_ref(), &params(1.0)).is_ok());
+        assert!(construct_network(expression.as_ref(), &params(1.0 + f64::EPSILON)).is_err());
     }
 
     #[test]
