@@ -1861,6 +1861,39 @@ where
     });
 }
 
+/// [`major_gather`] for a block of vectors: `y[i, :] = sum_k values[k] *
+/// x[indices[k], :]` over the entries of major slice `i`.
+///
+/// Reads the matrix once for all `width` vectors instead of once per vector.
+///
+/// ### Params
+///
+/// * `indptr` - Major-axis pointers of the sparse matrix.
+/// * `indices` - Minor-axis indices of the sparse matrix.
+/// * `values` - The data layer, aligned with `indices`.
+/// * `x` - Input, row-major, minor-axis length times `width`.
+/// * `width` - Vectors in the block.
+/// * `y` - Output, row-major, major-axis length times `width`. Overwritten.
+fn major_gather_block<V, F>(
+    indptr: &[u64],
+    indices: &[u32],
+    values: &[V],
+    x: &[F],
+    width: usize,
+    y: &mut [F],
+) where
+    V: Copy + Into<F> + Sync,
+    F: BixverseFloat + BixverseSimd,
+{
+    y.par_chunks_mut(width).enumerate().for_each(|(i, yi)| {
+        yi.fill(F::zero());
+        for p in indptr[i] as usize..indptr[i + 1] as usize {
+            let j = indices[p] as usize;
+            F::bxv_axpy_simd(yi, values[p].into(), &x[j * width..(j + 1) * width]);
+        }
+    });
+}
+
 /// [`major_gather`] and then [`minor_scatter`] of its result, in one pass.
 ///
 /// Computes `y = fix(A x)` and `z = A^T y` for a long-major matrix, scattering
@@ -2192,28 +2225,55 @@ where
         .map(|&idx| F::from(ritz.values[idx].sqrt()).expect("f64 casts into any float type"))
         .collect();
 
-    let mut u = Mat::<F>::zeros(n, kept.len());
-    let mut v = Mat::<F>::zeros(m, kept.len());
-    let mut other = vec![F::zero(); if use_ata { n } else { m }];
+    let k = kept.len();
+    let gram_evecs: Vec<Vec<F>> = kept
+        .iter()
+        .map(|&idx| {
+            ritz.vectors[idx * krylov_dim..(idx + 1) * krylov_dim]
+                .iter()
+                .map(|&x| F::from(x).expect("f64 casts into any float type"))
+                .collect()
+        })
+        .collect();
 
-    for (c, (&idx, &sigma)) in kept.iter().zip(&singular_values).enumerate() {
-        let gram_evec: Vec<F> = ritz.vectors[idx * krylov_dim..(idx + 1) * krylov_dim]
-            .iter()
-            .map(|&x| F::from(x).expect("f64 casts into any float type"))
-            .collect();
-
-        let (gram_side, other_side) = if use_ata {
-            matvec_a(&gram_evec, &mut other);
-            (&mut v, &mut u)
-        } else {
-            matvec_at(&gram_evec, &mut other);
-            (&mut u, &mut v)
-        };
-        for (i, &x) in gram_evec.iter().enumerate() {
+    let mut u = Mat::<F>::zeros(n, k);
+    let mut v = Mat::<F>::zeros(m, k);
+    let gram_side = if use_ata { &mut v } else { &mut u };
+    for (c, evec) in gram_evecs.iter().enumerate() {
+        for (i, &x) in evec.iter().enumerate() {
             gram_side[(i, c)] = x;
         }
-        for (i, &x) in other.iter().enumerate() {
-            other_side[(i, c)] = x / sigma;
+    }
+
+    if use_ata && k > 0 {
+        // `A V` for all components in one pass over the long-major matrix
+        let prepared: Vec<(Vec<F>, F, F)> = gram_evecs.iter().map(|e| prepare_a(e)).collect();
+        let mut x_block = vec![F::zero(); m * k];
+        for (c, (x_scaled, _, _)) in prepared.iter().enumerate() {
+            for (j, &x) in x_scaled.iter().enumerate() {
+                x_block[j * k + c] = x;
+            }
+        }
+        let mut av = vec![F::zero(); n * k];
+        if use_second_layer {
+            major_gather_block(&mat.indptr, &mat.indices, layer_2, &x_block, k, &mut av);
+        } else {
+            major_gather_block(&mat.indptr, &mat.indices, &mat.data, &x_block, k, &mut av);
+        }
+        u.par_col_iter_mut().enumerate().for_each(|(c, mut col)| {
+            let (_, mean_dot, x_sum) = prepared[c];
+            let sigma = singular_values[c];
+            for i in 0..n {
+                col[i] = fix_a(i, av[i * k + c], mean_dot, x_sum) / sigma;
+            }
+        });
+    } else {
+        let mut other = vec![F::zero(); m];
+        for (c, (evec, &sigma)) in gram_evecs.iter().zip(&singular_values).enumerate() {
+            matvec_at(evec, &mut other);
+            for (i, &x) in other.iter().enumerate() {
+                v[(i, c)] = x / sigma;
+            }
         }
     }
 
