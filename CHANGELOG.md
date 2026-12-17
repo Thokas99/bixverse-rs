@@ -23,7 +23,11 @@ centroids, Leiden and the sparse PCA, and by ulps for other kNN searches.
   cells, so its importances differ at the same seed.
 - Leiden defaults to coloured local moving (`LocalMoving::Coloured`), as
   Louvain already did. Partitions differ at the same seed;
-  `local_moving = "queue"` gives the previous ones.
+  `local_moving = "queue"` gives the previous ones. Coloured local moving
+  stops after ten sweeps over the colour classes, so Louvain partitions on
+  large graphs can differ too.
+- Loading a CSR h5ad reads the counts one time fewer, and `obs_var` writes
+  uncompressed Parquet. Stores and tables are unchanged.
 - The sparse PCA sums each row product in four accumulators, so scores and
   loadings differ by ulps at the same seed.
 

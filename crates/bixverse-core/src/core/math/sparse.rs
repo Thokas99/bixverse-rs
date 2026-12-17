@@ -1908,7 +1908,7 @@ fn major_gather_block<V, F>(
 /// * `indices` - Minor-axis indices of the sparse matrix.
 /// * `values` - The data layer, aligned with `indices`.
 /// * `x` - Input, minor-axis length.
-/// * `fix` - Correction applied to slice `i`'s dot product before the scatter
+/// * `fix` - Correction applied to slice `i`'s dot product before the scatter.
 /// * `y` - The corrected `A x`, major-axis length. Overwritten.
 /// * `z` - `A^T y`, minor-axis length. Overwritten.
 fn fused_gram<V, F, C>(
@@ -2022,7 +2022,10 @@ where
 ///
 /// Only one orientation of the matrix is used: the one whose major axis is
 /// the longer dimension, so `A x` and `A^T x` are a gather and a scatter into
-/// a short buffer (`major_gather`, `minor_scatter`). An input in the other
+/// a short buffer (`major_gather`, `minor_scatter`). With `A^T A` the Gram
+/// product fuses both into one pass over the matrix (`fused_gram`), and the
+/// other singular vectors come from one block gather for all components. An
+/// input in the other
 /// orientation is transposed once, which holds a second copy next to the
 /// borrowed input; callers that can should hand over the long-major form and
 /// drop theirs. Values are read in their stored type and widened per element.

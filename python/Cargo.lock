@@ -679,7 +679,7 @@ dependencies = [
 
 [[package]]
 name = "bixverse-gpu-py"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "ann-search-rs",
  "bixverse-core",
@@ -740,7 +740,7 @@ dependencies = [
 
 [[package]]
 name = "bixverse-py"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "bixverse-atac",
  "bixverse-core",
@@ -5120,7 +5120,7 @@ checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
 
 [[package]]
 name = "py-common"
-version = "0.5.2"
+version = "0.6.0"
 dependencies = [
  "bixverse-methods",
  "bixverse-sc",

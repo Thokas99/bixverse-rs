@@ -2157,13 +2157,14 @@ where
 
 /// Leiden community detection on modularity.
 ///
-/// Mirrors `igraph::cluster_leiden(objective_function = "modularity")`.
+/// Mirrors `igraph::cluster_leiden(objective_function = "modularity")`,
+/// except for the local moving and node order, see [`LeidenParams`].
 /// Communities are guaranteed to be connected.
 ///
 /// ### Params
 ///
 /// * `graph` - Undirected [`SparseGraph`]
-/// * `params` - Optional [`LeidenParams`]; defaults match igraph
+/// * `params` - Optional [`LeidenParams`]; `None` takes the Leiden defaults
 ///
 /// ### Returns
 ///

@@ -3,7 +3,7 @@
 Versions here track the Python package, not the `bixverse-rs` crate. A wheel
 reports the crate it vendored as `bixverse.__core_version__`.
 
-## 0.5.2
+## 0.6.0
 
 Builds against the `bixverse-rs` workspace at 0.15.0 (ann-search-rs 0.15.0,
 bonsai-rs 0.5.1, cnv-sc-rs 0.3.0, edge-rs 0.6.0) and needs the `manifolds-rs`
@@ -56,6 +56,7 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
 - Leiden (`bv.graph.find_clusters`, and fast clusters with
   `algorithm="leiden"`) defaults to `local_moving="coloured"`. Partitions
   differ at the same seed; `local_moving="queue"` gives the previous ones.
+  Louvain partitions on large graphs can differ too.
 - The sparse PCA differs by ulps at the same seed, and now repeats bit for bit
   across runs, which it did not.
 - `bv.qc.gene_set_proportions` reads only the set's genes from the gene file
