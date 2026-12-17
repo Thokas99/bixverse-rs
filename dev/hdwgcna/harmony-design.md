@@ -1,6 +1,6 @@
 # hdWGCNA: Harmony-corrected module eigengenes and a trimmed parameter surface
 
-Status: design for approval. Nothing is built. Written on `feat/hdwgcna` at `a49cd3ea`.
+Status: approved by Thom on 2026-12-17 with the decisions in section 7; nothing is built. Built test-first in the order: R dumps, Rust eigengene code, parameter trim (no separate plan document). Written on `feat/hdwgcna` at `a49cd3ea`.
 Date: 2026-12-17.
 
 ## 1. Decided (not reopened here)
@@ -66,7 +66,7 @@ Consequence of 2.2 for step 1: Harmony needs the top `d_m = min(50, m - 1)` PCs 
 
 **C. Caller runs Harmony on PC1.** Rejected: 1-D input is degenerate (2.1) and differs from hdWGCNA (2.2).
 
-Pick: A, with the kernel split internally so that the Harmony step can be unit-tested on supplied PCs without making it public (the test sits in the same module).
+Pick: A (approved), with the kernel split internally so that the Harmony step can be unit-tested on supplied PCs without making it public (the test sits in the same module).
 
 ## 4. Public API after the change
 
@@ -77,7 +77,7 @@ pub struct BatchCorrection<'a> {
     /// One label vector per variable, length n_cells, values are level indices (store cell order).
     pub labels: &'a [Vec<usize>],
     /// Passed through to `harmony_v2` unchanged.
-    pub params: HarmonyParamsV2,
+    pub params: Option<HarmonyParamsV2>,
     pub seed: usize,
 }
 
@@ -107,9 +107,9 @@ Rules inside:
 - `d_m = min(50, m - 1)` PCs per module, the cap of Seurat's default; whole embedding goes to `harmony_v2`, cast to `f32` and back; corrected PC1 is the eigengene. A module with `d_m < 2` (fewer than 3 genes) is not corrected: its corrected column equals its uncorrected one and this is reported, not silent. (The threshold is a choice, 7.)
 - Sign: the corrected column gets the sign of its module's uncorrected eigengene (same rule as R).
 - Seed per module is derived from `batch.seed` and the programme index, so a rerun is reproducible.
-- `batch.params.k`: see open choice 2.
+- `batch.params.k` defaults to `min(round(N / 30), 100)` with N the number of cells (decision 2); the caller overrides any `HarmonyParamsV2` field, `k` included, so `BatchCorrection.params` is `Option<HarmonyParamsV2>` and `None` means "defaults with that `k`".
 - Zero variables or a label vector of the wrong length is an `ScErrors` error before any pass over the cells.
-- `max_memory_bytes` also bounds the embedding memory; if it does not fit, modules are processed in groups (one extra pass over the cells per group). See open choice 6.
+- `max_memory_bytes` also bounds the embedding memory: `8 * n_cells * sum(d_m)` bytes (all modules' PCs at once) above the budget returns an `ScErrors` error naming the budget and the bytes needed (decision 6). Grouping the modules with extra passes is a TODO, marked in code with a `shortcut:` comment.
 - Column order stays the order of `gene_sets` for both matrices. R's `orderMEs` reordering is not reproduced; callers match by name.
 - Uncorrected output is unchanged: the existing irlba and exact-SVD parity tests must pass untouched.
 
@@ -119,7 +119,8 @@ Parameter surface of the network step (`bixverse-methods`, `HdWgcnaParams`; noth
 
 | Kept as decided | Field |
 |---|---|
-| soft power, auto or fixed | `soft_power: Option<u32>` |
+| soft power, fixed, or auto when `None` | `soft_power: Option<u32>` |
+| auto-power fit threshold | `scale_free_fit_cut` |
 | min module size | `min_module_size` |
 | deep split | `deep_split` |
 | detect cut height | `detect_cut_height` |
@@ -129,13 +130,13 @@ Parameter surface of the network step (`bixverse-methods`, `HdWgcnaParams`; noth
 | max memory | `max_memory_bytes` on the eigengene function (already present) |
 | number of hubs | `n_hubs` argument of `hub_genes` (already present) |
 
-Not in your list but present on `HdWgcnaParams` today: `power_range`, `min_power`, `scale_free_fit_cut` (the auto power rule) and `soft_power_correlation`. See open choice 1.
+Internal after the change: `power_range`, `min_power` (constants at today's values) and `soft_power_correlation` (removed; power selection uses `network_correlation`). See decision 1.
 
-The six advanced fields (`max_core_scatter`, `min_gap`, `max_abs_core_scatter`, `min_abs_gap`, `min_split_height`, `min_abs_split_height`) are in `TreeCutParams` (`dynamic_tree_cut.rs:19`), not in `HdWgcnaParams`. `construct_network` already builds `TreeCutParams` with `..TreeCutParams::default()`. They are named only inside `dynamic_tree_cut.rs` (18 lines) and in docs (`review.md`, `similarity-audit.md`); no other crate, test or example uses them. After the change `TreeCutParams` keeps `min_cluster_size`, `deep_split`, `cut_height`. See open choice 5.
+The six advanced fields (`max_core_scatter`, `min_gap`, `max_abs_core_scatter`, `min_abs_gap`, `min_split_height`, `min_abs_split_height`) are in `TreeCutParams` (`dynamic_tree_cut.rs:19`), not in `HdWgcnaParams`. `construct_network` already builds `TreeCutParams` with `..TreeCutParams::default()`. They are named only inside `dynamic_tree_cut.rs` (18 lines) and in docs (`review.md`, `similarity-audit.md`); no other crate, example or integration test uses them. The two unit tests in that file that set them are handled as in decision 5. After the change `TreeCutParams` keeps `min_cluster_size`, `deep_split`, `cut_height`. See open choice 5.
 
 ## 5. Not built (TODO list, recorded in `coverage.md` when work starts)
 
-PAM stage, linkages other than average, `vars.to.regress`, Gaussian kernel.
+PAM stage, linkages other than average, `vars.to.regress`, Gaussian kernel, grouping of modules with extra passes when their PCs exceed `max_memory_bytes`.
 
 ## 6. Validation plan
 
@@ -167,7 +168,18 @@ Per module, on the eigengene, restricted within cell type so composition differe
 - `batch = None` gives `corrected = None`; zero variables and wrong lengths error; module with `m < 3` handled as specified; same seed gives the same output; `for_kme()` picks the right matrix.
 - Run on a quiet machine, one R job at a time, and record package versions and seeds in `validation.md`.
 
-## 7. Open choices for Thom
+## 7. Decisions on the open choices (Thom, 2026-12-17)
+
+1. Soft power is public as `SoftPower::Auto { scale_free_fit_cut }` or `SoftPower::Fixed(power)` (replaces `soft_power: Option<u32>` plus `scale_free_fit_cut` of section 4). `power_range` and `min_power` become internal at today's values (1 to 10 and 12 to 30 by 2; above 3). `soft_power_correlation` goes: power selection uses `network_correlation`. **Consequence to check:** R's `TestSoftPowers` defaults to `corFnc = 'bicor'` while `ConstructNetwork` defaults to `corType = "pearson"` (`R/SoftPowers.R` 23 and 76, `R/ConstructNetwork.R` 47), and `HdWgcnaParams::default()` has Bicor for the power table and Pearson for the network. After the change the default auto power is chosen on Pearson. The plan measures whether the selected power on the Zhou references changes and stops for a decision if it does.
+2. Harmony `k` defaults to `min(round(N / 30), 100)`, as R does; fields of `HarmonyParamsV2` given by the caller override it, `k` included.
+3. Validation thresholds of 6.2 and 6.3 approved as proposed.
+4. The two missing R dumps (each module's PCA embedding and Harmony output) are regenerated by editing `dev/hdwgcna_phase2_reference.R`. One R job at a time.
+5. The six tree-cut override branches are deleted. The two parity harnesses (`dtc_random_parity.R` with the 600-tree test, `dtc_real_tree_parity.R`) pass unchanged. **Correction to section 4:** the six fields are also set by two unit tests inside `dynamic_tree_cut.rs` (`test_cut_height_and_threshold_boundaries_match_oracle`, `test_fewer_merges_below_cut_than_min_cluster_size_gives_no_clusters`, whose R fixture was generated with `maxAbsCoreScatter = 1e6, minAbsGap = 0`). The plan keeps them by moving the resolved thresholds (`TreeCutCriteria`) into an internal entry point that the two tests call; neither loses an assertion.
+6. If the modules' PCs exceed `max_memory_bytes`, return an error naming the budget and the bytes needed. Grouping the modules with extra passes goes on the TODO list, with a `shortcut:` comment in the code.
+7. R's rules are kept: modules under 3 genes are excluded from Harmony, the PC cap is 50.
+8. This file is at `dev/hdwgcna/harmony-design.md`.
+
+### Open choices as first asked (kept for the record)
 
 1. Parameter surface: `power_range`, `min_power`, `scale_free_fit_cut` and `soft_power_correlation` are on `HdWgcnaParams` but not in your list. Keep them as part of "soft power (auto)", or make them internal at today's defaults?
 2. Harmony `k`: use `HarmonyParamsV2` as given (default 100) or set `k = min(round(N / 30), 100)` as R does when the caller leaves it unset? With a small N, 100 clusters is more than R would use.
