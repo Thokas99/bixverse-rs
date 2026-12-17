@@ -61,6 +61,24 @@ write.table(hubs, "hubs.tsv", sep = "\t", quote = FALSE, row.names = FALSE)
 o <- stage("score", ModuleExprScore(o, n_genes = 25, method = "UCell"))
 sc <- GetModuleScores(o)
 wmat(sc, "ucell.f64"); writeLines(colnames(sc), "ucell_cols.txt")
+# Harmony design dumps (after every other output, so no earlier result depends on the RNG use here).
+# Per module: the PCA embedding hdWGCNA hands to Harmony (me_pca), its Harmony output (hme_pca), and two direct
+# harmony::RunHarmony replicates on that embedding (hme_rep, seeds 11 and 12; the seed is set at the call because
+# Seurat's `[` resets the RNG). Cell order is the object's, written to me_pca_cells.txt / me_pca_batch.txt.
+dir.create("me_pca", showWarnings = FALSE); dir.create("hme_pca", showWarnings = FALSE); dir.create("hme_rep", showWarnings = FALSE)
+writeLines(colnames(o), "me_pca_cells.txt"); writeLines(as.character(o$Sample), "me_pca_batch.txt")
+for (m in levels(m0$module)) {
+  o2 <- hdWGCNA:::ComputeModuleEigengene(o, cur_mod = m, modules = m0, group.by.vars = "Sample", pc_dim = 1,
+                                         verbose = FALSE, wgcna_name = "tutorial")
+  emb <- o2@reductions$ME@cell.embeddings
+  wmat(emb, file.path("me_pca", paste0(m, ".f64")))
+  wmat(o2@reductions$ME_harmony@cell.embeddings, file.path("hme_pca", paste0(m, ".f64")))
+  for (sd in c(11, 12)) {
+    set.seed(sd)
+    h <- harmony::RunHarmony(emb, data.frame(Sample = as.character(o$Sample)), "Sample", verbose = FALSE)
+    wmat(h, file.path("hme_rep", paste0(m, "_s", sd, ".f64")))
+  }
+}
 dput(as.list(timings), "timings.R"); dput(as.list(peaks), "peak_rss_gib.R")
 writeLines(capture.output(sessionInfo()), "sessionInfo.txt")
 cat("done", as.numeric(Sys.time() - t0, units = "mins"), "min\n")
