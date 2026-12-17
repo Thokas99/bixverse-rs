@@ -1,15 +1,23 @@
 # PR draft: hdWGCNA port (`feat/hdwgcna`)
 
-Draft only. Nothing is pushed and no PR is open. The licence, target branch and PR shape are the maintainer's to decide (`handoff.md`). A three-way split of the same work is drafted in `pr-drafts.md`.
-
 **Title:** feat: hdWGCNA network construction, module eigengenes with optional Harmony, kME and hubs
+
+## Licence and provenance (needs your call)
+
+GPL R sources (hdWGCNA, WGCNA, dynamicTreeCut) and WGCNA_rs (GPL-2.0-or-later) were consulted. The full log is in `dev/hdwgcna/provenance.md`. dynamicTreeCut was first written from published prose and black-box runs; later changes were made after reading `treeCut.R`, and the log names the commits. The similarity audit (`dev/hdwgcna/review.md`, section 3) found no copied runs beyond parameter declarations: the longest matches with WGCNA_rs are the `TreeCutParams` field list (58 tokens), its `Default` values (37) and one preset constant array (19). Is this acceptable under bixverse's MIT licence? If not, the tree cut is what I would rewrite or drop.
+
+## Breaking changes (need your OK)
+
+- Six `pub` fields are removed from `TreeCutParams`.
+- `HdWgcnaParams::soft_power` becomes `SoftPower`: `Auto { scale_free_fit_cut }` or `Fixed(1..=50)`.
+- `single_cell_module_eigengenes` takes a new `batch: Option<&BatchCorrection>` argument.
 
 ## What it adds
 
 - `methods::dynamic_tree_cut`: dynamicTreeCut's hybrid cut, stage 1 (no PAM), average linkage.
 - `methods::hdwgcna`: soft-power table (`pickSoftThreshold`) and selection, and `construct_network` (Pearson or bicor, signed or unsigned, TOM via the existing `calc_tom`, tree cut, trimming, iterative eigengene merge, eigengenes, kME).
-  - `SoftPower::Auto { scale_free_fit_cut }` or `SoftPower::Fixed(1..=50)`. Fixed powers outside 1 to 50 are rejected, as in WGCNA.
-- `methods::module_programmes`: eigengene ordering, kME matrix, reassignment, hubs, module naming; nothing in it names hdWGCNA.
+  - `SoftPower` is `Auto { scale_free_fit_cut }` or `Fixed(1..=50)`; powers outside 1 to 50 are rejected, as in WGCNA.
+- `methods::module_programmes`: eigengene ordering, kME matrix, reassignment, hubs and module naming. It does not depend on hdWGCNA.
 - `mc_generation::hdwgcna_prep` and `hdwgcna_modules`: gene selection, metacell expression, and `single_cell_module_eigengenes` (exact per-module SVD over streamed cells) with optional `BatchCorrection` (hdWGCNA's `group.by.vars`, per-module Harmony). `kme_from_store`, `module_gene_sets`.
 - AUCell / UCell interop test.
 - Examples `hdwgcna_zhou_prep`, `hdwgcna_zhou_modules`, `hdwgcna_scale`; R reference generators, fixtures and a pinned R environment under `dev/hdwgcna/`.
@@ -40,10 +48,6 @@ Not verified: GPU and MLX twins, platforms other than Linux x86_64, stores on di
 
 Ties in reassignment go to the lowest module (R errors). A constant eigengene counts as uncorrelated (R's `orderMEs` errors). `merge_cut_height` above 1 is rejected, as in `mergeCloseModules`. A failed power selection is an error that names the best fit reached. Metacell centres are random, so they match R in distribution only.
 
-## Breaking changes
+## Status
 
-Six `pub` fields are removed from `TreeCutParams`, and `HdWgcnaParams::soft_power` is now `SoftPower`. The branch is unpublished, but AGENTS.md says to ask the maintainer before removing `pub` items.
-
-## Provenance
-
-`dev/hdwgcna/provenance.md`. dynamicTreeCut was reimplemented from published prose and black-box runs; later changes were made with knowledge of `treeCut.R`, and the record names the commits. The WGCNA_rs similarity review is `review.md` section 3.
+Based on `dev`; will be rebased after #168. You decide whether this is one PR or a split, and whether to keep it.

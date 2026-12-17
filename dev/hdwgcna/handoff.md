@@ -2,7 +2,7 @@
 
 ## Remaining work (scope frozen 2026-12-17)
 
-The PR description is `pr-draft.md` (single PR; `pr-drafts.md` has the three-way split). The remaining work is non-code only, all to be agreed with Gregor: the maintainer's licence decision (decision 1 below), the target branch, and the PR split (see "Proposed PR split"). Scope and TODOs: `README.md`, "Scope". The items under "Pending, not done" are reruns and verification, not features.
+The PR description is `pr-draft.md`. The remaining work is non-code only, all to be agreed with Gregor: the maintainer's licence decision (decision 1 below), the target branch, and the PR split (see "Proposed PR split"). Scope and TODOs: `README.md`, "Scope". The items under "Pending, not done" are reruns and verification, not features.
 
 ## Resume prompt for the next session
 
@@ -87,7 +87,7 @@ TODO (not done, not validated):
 
 ## Review preparation (2026-12-17, evening)
 
-Stacked local branches, none pushed: `feat/hdwgcna-1-engine` (`907a4f67`, on `origin/dev`), `feat/hdwgcna-2-network` (`eeb5dcbd`), `feat/hdwgcna-3-single-cell` (same tree as `feat/hdwgcna`, which keeps the full history). Drafts of the three descriptions: `pr-drafts.md`. Each branch passed its own gates: methods suite 356, 386 and 386 passed (1 ignored), sc suite 826 passed on the last branch, `cargo check -p bixverse-sc --all-targets` clean on the first two, `cargo fmt --all --check` clean, clippy with nothing in an hdWGCNA file (only `simd.rs` and `milo/de.rs`, which `origin/dev` has too). Docs went with the branch they describe; `provenance.md`, `review.md`, the audits, the tree-cut spec and `r-env` are in the first.
+Stacked local branches, none pushed: `feat/hdwgcna-1-engine` (`907a4f67`, on `origin/dev`), `feat/hdwgcna-2-network` (`eeb5dcbd`), `feat/hdwgcna-3-single-cell` (same tree as `feat/hdwgcna`, which keeps the full history). Each branch passed its own gates: methods suite 356, 386 and 386 passed (1 ignored), sc suite 826 passed on the last branch, `cargo check -p bixverse-sc --all-targets` clean on the first two, `cargo fmt --all --check` clean, clippy with nothing in an hdWGCNA file (only `simd.rs` and `milo/de.rs`, which `origin/dev` has too). Docs went with the branch they describe; `provenance.md`, `review.md`, the audits, the tree-cut spec and `r-env` are in the first.
 
 Fresh-context review of the code added on 2026-12-17 (a subagent that read the code and ran probes against `harmony_v2`; it did not run the repository suites). Fixed test-first: `SoftPower::Fixed` accepted powers above 50; a batch label far above the cell count aborted the process in Harmony's allocator (`1 << 40`) or overflowed (`usize::MAX`); a Harmony `k` of 0 panicked; a seed above `u32::MAX` overflowed; a NaN tree-cut `cut_height` silently became the root height; a misleading test comment. Documented, not changed: `max_memory_bytes` is not a bound on the process peak (the `shortcut:` comment and the doc say so); corrected eigengenes carry f32 rounding. Open:
 - Breaking public API changes (six `pub` fields removed from `TreeCutParams`, `HdWgcnaParams::soft_power` is now `SoftPower`): decided in the design (section 7, items 1 and 5), but AGENTS.md says to ask the maintainer before removing `pub` items; the branches are unpublished.
