@@ -1822,9 +1822,19 @@ where
     F: BixverseFloat,
 {
     y.par_iter_mut().enumerate().for_each(|(i, yi)| {
-        let mut sum = F::zero();
-        for idx in indptr[i] as usize..indptr[i + 1] as usize {
-            sum += values[idx].into() * x[indices[idx] as usize];
+        let range = indptr[i] as usize..indptr[i + 1] as usize;
+        let (idx, vals) = (&indices[range.clone()], &values[range]);
+        // four independent chains: one accumulator waits on every add
+        let mut acc = [F::zero(); 4];
+        let ((ic, ir), (vc, vr)) = (idx.as_chunks::<4>(), vals.as_chunks::<4>());
+        for (ii, vv) in ic.iter().zip(vc) {
+            for k in 0..4 {
+                acc[k] += vv[k].into() * x[ii[k] as usize];
+            }
+        }
+        let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+        for (&j, &v) in ir.iter().zip(vr) {
+            sum += v.into() * x[j as usize];
         }
         *yi = sum;
     });
