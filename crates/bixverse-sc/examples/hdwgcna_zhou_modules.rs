@@ -175,7 +175,7 @@ fn harmony_report(
     batch: &[usize],
     cell_type: &[usize],
     me: &Mat<f64>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Mat<f64>, Box<dyn Error>> {
     let n_cells = me.nrows();
     let labels = [batch.to_vec()];
     let clock = Instant::now();
@@ -320,7 +320,7 @@ fn harmony_report(
         "negative control (Sample permuted within cell type): worst |r| to the uncorrected eigengene {worst:.4} (gate >= 0.95: {})",
         worst >= 0.95
     );
-    Ok(())
+    Ok(result.corrected.expect("batches given"))
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -443,7 +443,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         println!("  relative gap to {label}: {}", rel.join(", "));
     }
 
-    if reference.join("me_pca").exists() {
+    let rust_hme = if reference.join("me_pca").exists() {
         let batch = levels(&read_lines(&reference.join("me_pca_batch.txt"))?);
         let cell_type = levels(&cell_rows.iter().map(|r| r[1].clone()).collect::<Vec<_>>());
         harmony_report(
@@ -454,8 +454,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             &batch,
             &cell_type,
             &me,
-        )?;
-    }
+        )?
+        .into()
+    } else {
+        None
+    };
 
     // kME over the group's cells, with R's Harmony eigengenes in.
     // The Harmony columns carry their own order (`hme_cols.txt`), which can differ from the plain one.
@@ -467,103 +470,116 @@ fn main() -> Result<(), Box<dyn Error>> {
             .position(|m| m == name)
             .expect("known module")
     };
-    let group_me = Mat::from_fn(group_cells.len(), programmes.len(), |i, p| {
+    let r_group_me = Mat::from_fn(group_cells.len(), programmes.len(), |i, p| {
         hmes[(group_cells[i], hme_column(programmes[p]))]
     });
-    let clock = Instant::now();
-    let kme = kme_from_store(
-        &reader,
-        &group_cells,
-        group_me.as_ref(),
-        &net_genes,
-        TARGET_SIZE,
-    )?;
-    println!(
-        "kME over {} {GROUP} cells: {:.2?}",
-        group_cells.len(),
-        clock.elapsed()
-    );
-    let (header, table) = read_tsv(&reference.join("modules_kme_reassigned.tsv"))?;
-    assert!(
-        table.iter().zip(&network).all(|(a, b)| a[0] == b[0]),
-        "gene order of the kME table"
-    );
-    let kme_r = Mat::from_fn(table.len(), programmes.len(), |g, p| {
-        let col = header
-            .iter()
-            .position(|h| *h == format!("kME_{}", programmes[p]))
-            .expect("kME column");
-        table[g][col].parse::<f64>().expect("number")
-    });
-    let kme_gap = (0..kme.nrows())
-        .flat_map(|g| (0..kme.ncols()).map(move |p| (g, p)))
-        .map(|(g, p)| (kme[(g, p)] - kme_r[(g, p)]).abs())
-        .fold(0.0, f64::max);
-    println!(
-        "  kME max abs gap to R: {kme_gap:.1e} (max |kME| {:.2})",
-        max_abs(&kme_r)
-    );
-
-    // Reassignment, on the Rust kME and on R's own.
-    let expected: Vec<usize> = table.iter().map(|r| programme_of(&r[1])).collect();
-    for (label, k) in [("R kME", &kme_r), ("Rust kME", &kme)] {
-        let after = reassign_modules(&labels, k.as_ref())?;
-        let moved = (0..labels.len()).filter(|&g| after[g] != labels[g]).count();
-        let wrong = (0..labels.len())
-            .filter(|&g| after[g] != expected[g])
-            .count();
-        println!("  reassignment on {label}: {moved} genes moved, {wrong} differ from R");
+    let mut sources = vec![("R's Harmony eigengenes", r_group_me)];
+    if let Some(h) = &rust_hme {
+        sources.push((
+            "Rust Harmony eigengenes",
+            Mat::from_fn(group_cells.len(), programmes.len(), |i, p| {
+                h[(group_cells[i], p)]
+            }),
+        ));
     }
+    for (source, group_me) in sources {
+        println!("kME, reassignment and hubs with {source}:");
+        let clock = Instant::now();
+        let kme = kme_from_store(
+            &reader,
+            &group_cells,
+            group_me.as_ref(),
+            &net_genes,
+            TARGET_SIZE,
+        )?;
+        println!(
+            "kME over {} {GROUP} cells: {:.2?}",
+            group_cells.len(),
+            clock.elapsed()
+        );
+        let (header, table) = read_tsv(&reference.join("modules_kme_reassigned.tsv"))?;
+        assert!(
+            table.iter().zip(&network).all(|(a, b)| a[0] == b[0]),
+            "gene order of the kME table"
+        );
+        let kme_r = Mat::from_fn(table.len(), programmes.len(), |g, p| {
+            let col = header
+                .iter()
+                .position(|h| *h == format!("kME_{}", programmes[p]))
+                .expect("kME column");
+            table[g][col].parse::<f64>().expect("number")
+        });
+        let kme_gap = (0..kme.nrows())
+            .flat_map(|g| (0..kme.ncols()).map(move |p| (g, p)))
+            .map(|(g, p)| (kme[(g, p)] - kme_r[(g, p)]).abs())
+            .fold(0.0, f64::max);
+        println!(
+            "  kME max abs gap to R: {kme_gap:.1e} (max |kME| {:.2})",
+            max_abs(&kme_r)
+        );
 
-    // Hubs and names.
-    let after = reassign_modules(&labels, kme.as_ref())?;
-    let levels_network = read_lines(&reference.join("module_levels_network.txt"))?;
-    let levels_final = read_lines(&reference.join("module_levels_final.txt"))?;
-    let renamed = reset_module_names(
-        &levels_network
+        // Reassignment, on the Rust kME and on R's own.
+        let expected: Vec<usize> = table.iter().map(|r| programme_of(&r[1])).collect();
+        for (label, k) in [("R kME", &kme_r), ("Rust kME", &kme)] {
+            let after = reassign_modules(&labels, k.as_ref())?;
+            let moved = (0..labels.len()).filter(|&g| after[g] != labels[g]).count();
+            let wrong = (0..labels.len())
+                .filter(|&g| after[g] != expected[g])
+                .count();
+            println!("  reassignment on {label}: {moved} genes moved, {wrong} differ from R");
+        }
+
+        // Hubs and names.
+        let after = reassign_modules(&labels, kme.as_ref())?;
+        let levels_network = read_lines(&reference.join("module_levels_network.txt"))?;
+        let levels_final = read_lines(&reference.join("module_levels_final.txt"))?;
+        let renamed = reset_module_names(
+            &levels_network
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            "INH-M",
+        );
+        println!("  names match R: {}", renamed == levels_final);
+        let final_name = |p: usize| {
+            let at = levels_network
+                .iter()
+                .position(|l| l == programmes[p])
+                .expect("level");
+            renamed[at].clone()
+        };
+        let hubs = hub_genes(&after, kme.as_ref(), N_HUBS)?;
+        let (_, hubs_r) = read_tsv(&reference.join("hubs.tsv"))?;
+        let rust_hubs: Vec<(String, String)> = hubs
             .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>(),
-        "INH-M",
-    );
-    println!("  names match R: {}", renamed == levels_final);
-    let final_name = |p: usize| {
-        let at = levels_network
+            .map(|&(g, p, _)| (network[g][0].clone(), final_name(p)))
+            .collect();
+        let r_hubs: Vec<(String, String)> = hubs_r
             .iter()
-            .position(|l| l == programmes[p])
-            .expect("level");
-        renamed[at].clone()
-    };
-    let hubs = hub_genes(&after, kme.as_ref(), N_HUBS)?;
-    let (_, hubs_r) = read_tsv(&reference.join("hubs.tsv"))?;
-    let rust_hubs: Vec<(String, String)> = hubs
-        .iter()
-        .map(|&(g, p, _)| (network[g][0].clone(), final_name(p)))
-        .collect();
-    let r_hubs: Vec<(String, String)> = hubs_r
-        .iter()
-        .map(|r| (r[0].clone(), r[1].clone()))
-        .collect();
-    // R lists modules in level order, Rust in programme order; within a module both go by kME.
-    let mut sorted = (rust_hubs.clone(), r_hubs.clone());
-    sorted.0.sort_by(|a, b| a.1.cmp(&b.1));
-    sorted.1.sort_by(|a, b| a.1.cmp(&b.1));
-    let value_gap = hubs
-        .iter()
-        .map(|&(g, p, k)| {
-            let key = (network[g][0].clone(), final_name(p));
-            let at = r_hubs.iter().position(|h| *h == key);
-            at.map_or(f64::INFINITY, |i| {
-                (k - hubs_r[i][2].parse::<f64>().expect("number")).abs()
+            .map(|r| (r[0].clone(), r[1].clone()))
+            .collect();
+        // R lists modules in level order, Rust in programme order; within a module both go by kME.
+        let mut sorted = (rust_hubs.clone(), r_hubs.clone());
+        sorted.0.sort_by(|a, b| a.1.cmp(&b.1));
+        sorted.1.sort_by(|a, b| a.1.cmp(&b.1));
+        let value_gap = hubs
+            .iter()
+            .map(|&(g, p, k)| {
+                let key = (network[g][0].clone(), final_name(p));
+                let at = r_hubs.iter().position(|h| *h == key);
+                at.map_or(f64::INFINITY, |i| {
+                    (k - hubs_r[i][2].parse::<f64>().expect("number")).abs()
+                })
             })
-        })
-        .fold(0.0, f64::max);
-    println!(
-        "  hubs: {} Rust, {} R, same genes and order within modules {}, max kME gap {value_gap:.1e}",
-        rust_hubs.len(),
-        r_hubs.len(),
-        sorted.0 == sorted.1
-    );
+            .fold(0.0, f64::max);
+        println!(
+            "  hubs: {} Rust, {} R, {} shared, same genes and order within modules {}, max kME gap {value_gap:.1e}",
+            rust_hubs.len(),
+            r_hubs.len(),
+            rust_hubs.iter().filter(|h| r_hubs.contains(h)).count(),
+            sorted.0 == sorted.1
+        );
+    }
     println!("peak RSS {:.2} GiB (VmHWM)", peak_rss_gib());
     Ok(())
 }
