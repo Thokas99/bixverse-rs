@@ -1,5 +1,9 @@
 # hdWGCNA handoff (2026-12-16, end of day)
 
+## Remaining work (scope frozen 2026-12-17)
+
+The remaining work is non-code only, all to be agreed with Gregor: the maintainer's licence decision (decision 1 below), the target branch, and the PR split (see "Proposed PR split"). Scope and TODOs: `README.md`, "Scope". The items under "Pending, not done" are reruns and verification, not features.
+
 ## Resume prompt for the next session
 
 > Read `dev/hdwgcna/handoff.md` in `worktrees/bixverse-hdwgcna`. Before changing anything, check every claim in "Current state" against git (`git worktree list`, `git log --oneline`, `git status --short`, `git cat-file -e` on each hash) and report the differences. Then wait for instructions. Rules: no push, no PR, no change to scbix, `main` or `origin/dev`, no new hdWGCNA features, leave `merge_cut_height` as it is until the maintainer decides, and run one R job at a time.

@@ -16,3 +16,20 @@ Scope: a Rust port of the hdWGCNA network and module characterisation steps, in 
 | `similarity_audit.py`, `test_similarity_audit.py`, `coverage_exports.R` | tools |
 
 Generators for the committed fixtures are `dev/gen_*.R`; the real-subset scripts are `dev/hdwgcna_*.R`; throwaway experiments are in `dev/probes/`.
+
+## Scope
+
+Frozen on 2026-12-17. No new features.
+
+In scope: soft power, TOM, dynamic tree cut, merge, module eigengenes with optional Harmony, kME, reassignment, hubs, AUCell / UCell interop.
+
+Out of scope, not planned: the rest of the hdWGCNA ecosystem (plotting, module preservation, DME, projection, TF networks, compact).
+
+Existing TODOs, not built and not validated:
+
+- PAM stage (`pamStage = TRUE`) and linkages other than average.
+- `vars.to.regress` in `ModuleEigengenes`.
+- Gaussian kernel (Harmony).
+- Grouping modules with extra passes over the cells when their PCs exceed `max_memory_bytes` (`shortcut:` comment in `single_cell_module_eigengenes`).
+- Consensus networks and `TestSoftPowersConsensus`.
+- WGCNA's `reassignThresholdPS` kME reassignment inside `blockwiseConsensusModules`.
