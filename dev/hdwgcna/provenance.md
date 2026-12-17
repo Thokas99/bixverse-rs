@@ -59,3 +59,38 @@ What this file recorded before that review, quoted unchanged:
 - After the table: "Phase 2B reading was not recorded in the earlier provenance document; this table is its correction." (The Phase 2B rows are `module_programmes.rs` and `hdwgcna_modules.rs`; the tree-cut row is not among them and this sentence says nothing about `treeCut.R`.)
 - Module header of `dynamic_tree_cut.rs`: "This is not a strict clean-room: the implementer was not context-isolated from the repository. No dynamicTreeCut source was read".
 - WGCNA_rs row: "similarity audit only".
+
+## Index exposure: gitnexus and codegraph (2026-12-17)
+
+Facts only, from file times, `git log` author dates and the Claude Code session logs in `~/.claude/projects/` for this workspace. No conclusion is drawn here. Times are Europe/Brussels (UTC+1); the logs store UTC and are converted.
+
+### Repositories indexed
+
+| Repository | Commit | gitnexus index (`.gitnexus`, last modified) | codegraph (`.codegraph` created, last modified) |
+|---|---|---|---|
+| hdWGCNA | `099a331` | 2026-12-15 15:27:12 | 2026-12-14 14:52:53, 2026-12-15 15:27:02 |
+| py-hdWGCNA | `c7abb62` | 2026-12-15 15:27:24 | 2026-12-14 14:53:17, 2026-12-15 15:27:13 |
+| WGCNA_rs | `3cfc2ca` | 2026-12-15 15:27:33 | 2026-12-14 14:54:15, 2026-12-15 15:27:24 |
+| dynamicTreeCut | `de1f3f3` | 2026-12-15 15:27:38 | 2026-12-14 14:54:15, 2026-12-15 15:27:33 |
+
+- R WGCNA (`61a2a7d`, 1.74) is on disk at `references/hdwgcna/WGCNA` and is not in `gitnexus list`. It has a codegraph index (created 2026-12-14 14:54:15, last modified 14:54:41; 76 files, 786 nodes when queried on 2026-12-14).
+- The codegraph indexes of all five checkouts were created on 2026-12-14 between 14:52 and 14:55, before the first commit on `feat/hdwgcna` that touches the five hdWGCNA source files (`7838b9a6`, 2026-12-14 15:39:11).
+- The times above are directory modification times, not logs of when each index run finished.
+
+### Commits touching the hdWGCNA source files
+
+Files: `dynamic_tree_cut.rs`, `hdwgcna.rs`, `module_programmes.rs` (all `crates/bixverse-methods/src/methods/`), `hdwgcna_modules.rs`, `hdwgcna_prep.rs` (`crates/bixverse-sc/src/mc_generation/`). 30 commits on `feat/hdwgcna`, by author date.
+
+Before 2026-12-15 15:27 (12): `7838b9a6` 12-14 15:39, `16c2ec26` 12-14 15:58, `23b3113b` 12-14 16:11, `fafc3fb6` 12-14 17:30, `2148d169` 12-14 17:34, `fbd7c56f` 12-14 17:47, `3ed1229c` 12-15 11:52, `282244e3` 12-15 12:24, `87a42eaf` 12-15 12:32, `8ac47394` 12-15 14:14, `80b73c63` 12-15 14:56, `0ed8bad8` 12-15 14:58.
+
+After 2026-12-15 15:27 (18): `dd7ec9f0` 12-15 16:00, `929e2332` 12-15 16:07, `fb1d8543` 12-15 16:31, `ad6bb9c1` 12-16 12:11, `d4c4b78d` 12-16 12:30, `d027793c` 12-16 12:45, `085b62df` 12-16 12:57, `9d44a0e0` 12-16 12:58, `5d433559` 12-16 13:02, `dfdc4c5a` 12-16 13:10, `b61aa89e` 12-16 15:11, `ad1f1635` 12-16 15:48, `aec4c70f` 12-16 15:49, `a3306d0c` 12-16 17:20, `2af352b8` 12-16 17:23, `e54ed772` 12-17 09:29, `84a0db21` 12-17 09:30, `ed7eb317` 12-17 09:30.
+
+`module_programmes.rs` has 5 commits, all after the index time (`d4c4b78d`, `d027793c`, `9d44a0e0`, `dfdc4c5a`, `ad1f1635`). `5434e3f9` (tree-cut review, 12-16 17:02) touches only documents and is not in the list.
+
+### What the logs show
+
+- No `tool_use` named `mcp__gitnexus*` or `mcp__codegraph*` appears in any session log of this workspace (searched including subagent logs). There is no `.mcp.json` in the workspace or this worktree, and `~/.claude.json` and `~/.claude/settings.json` do not contain `gitnexus` or `codegraph`. The logs do not record which MCP servers were loaded in a session, so whether a gitnexus MCP server was available is not shown.
+- gitnexus was used through its command line (Bash). The only `gitnexus` query commands in the logs from 2026-12-14 onward (excluding this session's own searches of the logs) are two runs of `gitnexus impact calc_tom` on 2026-12-14 16:25:56Z (17:25:56), one with `--repo bixverse-rs` (it returned an ambiguity error naming two registered `bixverse-rs` paths) and one with `--repo` set to the path of `core/bixverse-rs`, plus `gitnexus impact --help`. The rest are `list`, `analyze` and `group sync`. No `gitnexus query`, `context` or `cypher` call, and no call against a reference checkout, is in the logs; after the 2026-12-15 15:27 index the only gitnexus calls are `list` and `analyze` runs.
+- codegraph was queried through its command line on 2026-12-14 at 16:25:58Z (17:25:58 local): `codegraph query` for `TOMsimilarity`, `moduleEigengenes` and `mergeCloseModules` in `references/hdwgcna/WGCNA`; the results listed `src/networkFunctions.c:408`, `R/blockwiseModulesC.R:115` and `R/Functions.R:31`. That is before `fafc3fb6` (17:30) and after `16c2ec26`.
+- The logs also show direct `Read` and shell calls (`cat`, `grep`, `sed`) on paths under `references/hdwgcna/` for `hdWGCNA`, `WGCNA`, `WGCNA_rs`, `dynamicTreeCut` and `py-hdWGCNA` in sessions from 2026-12-14 to 2026-12-17. The logs list the paths, not what was read; the reading that this file records is in the sections above.
+- Not checked: gitnexus MCP or CLI use outside `~/.claude/projects/` for this workspace, terminal history outside Claude Code, and any index served to a session by a hook.

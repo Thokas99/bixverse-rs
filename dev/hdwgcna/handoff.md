@@ -6,16 +6,16 @@
 
 ## Current state
 
-Everything is local. Nothing is pushed, no PR is open, scbix is untouched. `origin/dev` is `75c446c2` and `origin/review-0.15.0` is `37171e6c`, both as last fetched (not refetched today; `main` drift not checked). All three trees were clean (`git status --short` empty) before this commit.
+Everything is local. Nothing is pushed, no PR is open, scbix is untouched. `origin/dev` is `75c446c2` and `origin/review-0.15.0` is `37171e6c`, both unchanged at the fetch of 2026-12-17; `origin/main` is `6a03dcf6` (2026-12-05), no earlier value recorded to compare. All three trees were clean (`git status --short` empty) before this commit.
 
 | Branch | Tip | Worktree (under `worktrees/`) | Ahead of `origin/dev` |
 |---|---|---|---|
-| `feat/hdwgcna` | `50743295` (this file adds one commit) | `bixverse-hdwgcna` | 49 at `50743295` |
+| `feat/hdwgcna` | `89b0ce6b` (the commit that updates this table is on top of it) | `bixverse-hdwgcna` | 55 at `89b0ce6b` |
 | `feat/hdwgcna-on-0.15-v2` | `a2f3853c` | `bixverse-hdwgcna-on-0.15-v2` | 94 |
 | `feat/hdwgcna-on-0.15` (old, kept for comparison) | `659ba1ee` | `bixverse-hdwgcna-on-0.15` | 92 |
 
 Commits after the consolidation handoff `9101a261` (15:53 on 2026-12-16), in order:
-- `feat/hdwgcna`: `5434e3f9` tree-cut provenance review (`review.md` section 3); `e9599521` provenance record; `a3306d0c` early-exit fix and regression test; `2af352b8` 600-tree parity harness; `50743295` regenerated references, real-tree parity, verified and pending split.
+- `feat/hdwgcna`: `5434e3f9` tree-cut provenance review (`review.md` section 3); `e9599521` provenance record; `a3306d0c` early-exit fix and regression test; `2af352b8` 600-tree parity harness; `50743295` regenerated references, real-tree parity, verified and pending split; `b9fd89ec` handoff. Decisions of 2026-12-17: `e54ed772` tree-cut header line, `84a0db21` `merge_cut_height` above 1 rejected, `ed7eb317` comment at the `calc_tom` call, `33e77bb5` tie order decided, `89b0ce6b` Harmony eigengenes are opt-in in hdWGCNA 0.4.13. The provenance exposure section is in the commit after `89b0ce6b`.
 - `feat/hdwgcna-on-0.15-v2`, from `9101a261`: `1319b3a2` merge of `origin/review-0.15.0`; `65833cbe` and `2aa566b4` AUCell/UCell interop test (cherry-picked from the old merge branch); `b9c57302` compat doc rerun; `a2f3853c` note on why sc is 792. It does not contain `a3306d0c` or later.
 
 Last gates (Linux x86_64, from the logs of this session):
@@ -50,6 +50,7 @@ Thom:
 4. Tie order: keep ours (lowest object index; only label numbers differ, documented in `validation.md`) or match R's branch-creation order. **Decided 2026-12-17:** keep ours, unchanged.
 5. `calc_tom` is called with `signed = false` where hdWGCNA passes `TOMType = "signed"`. Equivalent for non-negative adjacency and the R fixture matches at 1e-12; **Decided 2026-12-17:** leave `signed = false`; a one-line comment at the call in `hdwgcna.rs` explains why it equals `TOMType = "signed"`.
 6. Three stacked PRs and the squash policy, to settle with the maintainer.
+7. Question for Gregor: should hdWGCNA target `dev` after #168 merges, or `feat-mc-refactor`, which is #168's base? At the 2026-12-17 fetch `origin/feat-mc-refactor` is `b6cca870`, 33 commits ahead of `origin/dev` and containing it; `feat/hdwgcna` and v2 are built on `origin/dev` `75c446c2`.
 
 ## Pending, not done
 
