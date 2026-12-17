@@ -81,6 +81,16 @@ TODO (not done, not validated):
 - Scale: `benchmarks.md`, section "Scale run": 100k cells, 50 modules, 9 to 10 s plain and 21 s with Harmony (provisional, machine busy), peak 2.4 to 3.4 GiB plain and 2.7 to 3.7 GiB with Harmony; smallest budgets 138,240,000 (plain, 16 threads) and 1,600,000,000 (Harmony); a smaller budget returns the named error.
 - gitnexus: `gitnexus analyze` rewrote `AGENTS.md` and `CLAUDE.md` and created `.claude/skills/gitnexus-*` (its default). It has `--skip-agents-md` (skip updating the gitnexus section in `AGENTS.md` and `CLAUDE.md`), `--skip-skills` (skip installing the standard skill files) and `--index-only` (index only, no context files). Use `gitnexus analyze --index-only .` here: with it the status stayed clean. `.gitnexus/`, `.codegraph/` and `.claude/skills/gitnexus-*` are in `.git/info/exclude` of the shared repository (local only, not `.gitignore`; the worktrees share that file). An earlier commit swept the generated edits in by `git add -A` and was amended before any push.
 
+## Review preparation (2026-12-17, evening)
+
+Stacked local branches, none pushed: `feat/hdwgcna-1-engine` (`907a4f67`, on `origin/dev`), `feat/hdwgcna-2-network` (`eeb5dcbd`), `feat/hdwgcna-3-single-cell` (same tree as `feat/hdwgcna`, which keeps the full history). Drafts of the three descriptions: `pr-drafts.md`. Each branch passed its own gates: methods suite 356, 386 and 386 passed (1 ignored), sc suite 826 passed on the last branch, `cargo check -p bixverse-sc --all-targets` clean on the first two, `cargo fmt --all --check` clean, clippy with nothing in an hdWGCNA file (only `simd.rs` and `milo/de.rs`, which `origin/dev` has too). Docs went with the branch they describe; `provenance.md`, `review.md`, the audits, the tree-cut spec and `r-env` are in the first.
+
+Fresh-context review of the code added on 2026-12-17 (a subagent that read the code and ran probes against `harmony_v2`; it did not run the repository suites). Fixed test-first: `SoftPower::Fixed` accepted powers above 50; a batch label far above the cell count aborted the process in Harmony's allocator (`1 << 40`) or overflowed (`usize::MAX`); a Harmony `k` of 0 panicked; a seed above `u32::MAX` overflowed; a NaN tree-cut `cut_height` silently became the root height; a misleading test comment. Documented, not changed: `max_memory_bytes` is not a bound on the process peak (the `shortcut:` comment and the doc say so); corrected eigengenes carry f32 rounding. Open:
+- Breaking public API changes (six `pub` fields removed from `TreeCutParams`, `HdWgcnaParams::soft_power` is now `SoftPower`): decided in the design (section 7, items 1 and 5), but AGENTS.md says to ask the maintainer before removing `pub` items; the branches are unpublished.
+- `hdwgcna_scale.rs` recomputes the library's budget formulas (only its `bisect` mode checks them against the library), uses Linux `/proc`, and panics on bad arguments.
+- Tests still missing: a second module-seed check beyond "seeds differ", `n_cells = 2` result values (only "does not panic"), a fixed `k` larger than the cell count.
+- `Some(HarmonyParamsV2::default())` has `k = 100` and fails on fewer than 100 cells; documented on `BatchCorrection::params`.
+
 ## Decisions waiting
 
 Maintainer:
