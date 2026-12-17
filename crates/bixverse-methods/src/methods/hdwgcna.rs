@@ -412,21 +412,39 @@ fn scale_free_fit(connectivity: &[f64]) -> (f64, f64) {
 /// Lowest power above `min_power` whose scale-free fit reaches `scale_free_fit_cut`.
 ///
 /// hdWGCNA's rule in `ConstructNetwork`: `subset(SFT.R.sq >= cut & Power > min_power)`, then the
-/// minimum. Where R returns `Inf` with a warning when nothing qualifies, this errors.
+/// minimum. When nothing qualifies R takes `min()` of an empty vector (`Inf`, with a warning), prints
+/// "Using soft_power = Inf" and `WGCNA::blockwiseConsensusModules` stops with "power must be between 1
+/// and 50"; this errors at the selection instead, naming the best fit reached above `min_power`.
 pub fn select_power(
     fits: &[PowerFit],
     min_power: u32,
     scale_free_fit_cut: f64,
 ) -> Result<u32, MethodsErrors> {
-    fits.iter()
-        .filter(|fit| fit.power > min_power && fit.scale_free_fit_r_squared >= scale_free_fit_cut)
+    let eligible = || fits.iter().filter(|fit| fit.power > min_power);
+    eligible()
+        .filter(|fit| fit.scale_free_fit_r_squared >= scale_free_fit_cut)
         .map(|fit| fit.power)
         .min()
         .ok_or_else(|| {
-            CoreErrors::InvalidArgument(
-                "hdWGCNA found no power above min_power that meets the scale-free fit cutoff"
-                    .to_owned(),
-            )
+            let best = eligible()
+                .filter(|fit| !fit.scale_free_fit_r_squared.is_nan())
+                .fold(None::<&PowerFit>, |best, fit| match best {
+                    Some(b) if b.scale_free_fit_r_squared >= fit.scale_free_fit_r_squared => best,
+                    _ => Some(fit),
+                });
+            let reached = best.map_or_else(
+                || format!("no power above {min_power} was evaluated"),
+                |b| {
+                    format!(
+                        "the best fit reached was R2 {:.3} at power {}",
+                        b.scale_free_fit_r_squared, b.power
+                    )
+                },
+            );
+            CoreErrors::InvalidArgument(format!(
+                "hdWGCNA found no power above {min_power} with a scale-free fit R2 of at least \
+                 {scale_free_fit_cut}; {reached}"
+            ))
             .into()
         })
 }
@@ -1048,16 +1066,43 @@ mod tests {
 
     #[test]
     fn test_auto_power_errors_when_no_candidate_meets_fit_cutoff() {
-        let fits = [PowerFit {
-            power: 4,
-            scale_free_fit_r_squared: 0.79,
+        let fit = |power, r2| PowerFit {
+            power,
+            scale_free_fit_r_squared: r2,
             slope: -1.0,
             mean_connectivity: 1.5,
             median_connectivity: 1.5,
             max_connectivity: 1.5,
-        }];
+        };
+        // power 3 is not above the minimum, so its R2 of 0.95 must not count as reached
+        let fits = [fit(3, 0.95), fit(4, 0.79), fit(5, 0.6), fit(6, f64::NAN)];
 
-        assert!(select_power(&fits, 3, 0.8).is_err());
+        let message = select_power(&fits, 3, 0.8).unwrap_err().to_string();
+        assert!(message.contains("R2 0.790 at power 4"), "{message}");
+        let message = select_power(&fits[..1], 3, 0.8).unwrap_err().to_string();
+        assert!(
+            message.contains("no power above 3 was evaluated"),
+            "{message}"
+        );
+        // the minimum is exclusive, as in `Power > min_power`
+        assert_eq!(select_power(&fits, 2, 0.8).unwrap(), 3);
+    }
+
+    #[test]
+    fn test_auto_power_without_a_qualifying_power_is_an_error_not_a_fallback() {
+        // R would continue with power Inf and fail later; an unreachable cut must not pick a power
+        let expression = two_block_expression();
+        let params = HdWgcnaParams {
+            soft_power: SoftPower::Auto {
+                scale_free_fit_cut: 1.0,
+            },
+            min_module_size: 2,
+            ..HdWgcnaParams::default()
+        };
+        let message = construct_network(expression.as_ref(), &params)
+            .unwrap_err()
+            .to_string();
+        assert!(message.contains("best fit reached"), "{message}");
     }
 
     fn two_block_expression() -> Mat<f64> {

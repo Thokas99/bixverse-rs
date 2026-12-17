@@ -665,3 +665,24 @@ Not read in this session: py-hdWGCNA, WGCNA, WGCNA_rs, dynamicTreeCut, and the s
 ### Addendum: reads while building Harmony-corrected eigengenes (2026-12-17)
 
 `references/hdwgcna/hdWGCNA/R/ModuleEigengenes.R`, lines 17 to 40, 76 to 128 and 196 to 262 re-displayed (`sed`) to implement the per-module PCA, the `RunHarmony` call and the sign rule. No other reference file was read. The R dumps were produced by running the pinned library (`projects/tmp/r-lib`) on the small and medium subsets with `dev/hdwgcna_phase2_reference.R`; the pre-existing outputs (`mes.f64`, `hmes.f64`, module and kME tables, hubs, UCell, `datexpr.f64`) were byte-identical to the earlier run.
+
+## Reference reading for the soft-power fallback (2026-12-17)
+
+Question: what happens when no candidate power reaches the scale-free cut. Reads, all by `grep -n` or `sed -n` on the checkouts under `references/hdwgcna/` (displayed, not copied):
+
+| File | Lines | Why |
+|---|---|---|
+| `hdWGCNA/R/ConstructNetwork.R` (hdWGCNA `099a331`, GPL-3) | grep hits for `SFT.R.sq`, `soft_power`, `min_power`, `stop(`, `warning(`; lines 100 to 125 | the selection and what follows it |
+| `hdWGCNA/R/getters_and_setters.R` | 725 to 737 | `GetPowerTable` returns the stored table |
+| `WGCNA/R/consensusTOM.R` (WGCNA `61a2a7d`, `Version: 1.74` in `DESCRIPTION`, GPL-2.0-or-later) | grep hits for `power` and `checkPower`; lines 55 to 63 | the power check |
+| `WGCNA/R/blockwiseModulesC.R` | grep hits for `checkPower`; lines 1457 to 1460; function headers between 1300 and 1500 | where the check sits in `blockwiseIndividualTOMs`, which `blockwiseConsensusModules` calls |
+| `WGCNA/DESCRIPTION` | line 2 | version |
+
+What the R code does (facts):
+- `ConstructNetwork.R:107-108`: `if(is.null(soft_power) & !consensus){ soft_power <- GetPowerTable(seurat_obj) %>% subset(SFT.R.sq >= 0.8 & Power > min_power) %>% .$Power %>% min`, then `cat(... "Using soft_power = ", soft_power, "\n")`. The cut is the literal 0.8 there. Nothing tests for an empty subset.
+- `min()` of an empty numeric vector is `Inf` with the warning "no non-missing arguments to min; returning Inf" (run in the pinned R 4.6.2).
+- `ConstructNetwork.R:120-121` passes `power = soft_power` to `WGCNA::blockwiseConsensusModules`.
+- `blockwiseModulesC.R:1459` (in `blockwiseIndividualTOMs`): `if ( checkPower & ((sum(power<1)>0) | (sum(power>50)>0) ) ) stop("power must be between 1 and 50.");` and `consensusTOM.R:60-61` (`.checkPower`): `if (any(!is.finite(power)) | (sum(power<1)>0) | (sum(power>50)>0) ) stop("power must be between 1 and 50.");`
+- Run in the pinned WGCNA 1.74 (`R_LIBS` = the restored library): `blockwiseConsensusModules(list(list(data = d)), power = Inf, minModuleSize = 2)` on a 6 by 4 matrix stops with "power must be between 1 and 50.".
+
+So R ends in an error, after one warning and one message that names `Inf`, and without the best fit or its power. The Rust `select_power` errors at the selection and names the best R2 reached above `min_power` and its power. `SoftPower::Fixed(p)` has only a `p > 0` check; R also rejects `p > 50`, which is not ported.
