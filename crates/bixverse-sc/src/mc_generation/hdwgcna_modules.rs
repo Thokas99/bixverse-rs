@@ -2,8 +2,8 @@
 //! `ModuleEigengenes` and `ModuleConnectivity` that read cells.
 //!
 //! Everything that only needs labels and a kME matrix is in
-//! `bixverse_methods::methods::module_programmes`. Not covered: Harmony-corrected eigengenes
-//! (`group.by.vars`) and `vars.to.regress`.
+//! `bixverse_methods::methods::module_programmes`. Harmony-corrected eigengenes (`group.by.vars`)
+//! are optional, see [`BatchCorrection`]. Not covered: `vars.to.regress`.
 //!
 //! Both functions stream over the cells and keep only sparse entries of the `data` layer, never a
 //! cells x genes matrix. `ScaleData` stays sparse because a gene's zeros all take the value
@@ -16,6 +16,7 @@ use rayon::prelude::*;
 use bixverse_core::errors::CoreErrors;
 
 use crate::prelude::*;
+use crate::sc_batch_correction::harmony_v2::{HarmonyParamsV2, harmony_v2};
 
 /// Unassigned gene.
 const NONE: u32 = u32::MAX;
@@ -259,7 +260,81 @@ fn add_into(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
 // Eigengenes //
 ////////////////
 
-/// Module eigengenes of every cell, `ModuleEigengenes` without `group.by.vars`.
+/// Most PCs per module handed to Harmony: the cap of Seurat's `RunPCA` (`npcs = 50`).
+const MAX_HARMONY_PCS: usize = 50;
+
+/// Fewest PCs that make a module eligible for Harmony. With `d_m = min(50, m - 1)` this excludes
+/// modules under 3 genes (hdWGCNA's `RunHarmony` on a one-column embedding is degenerate).
+const MIN_HARMONY_PCS: usize = 2;
+
+/// Batch variables for Harmony-corrected eigengenes, hdWGCNA's `group.by.vars`.
+///
+/// ### Fields
+///
+/// * `labels` - One label vector per variable, each of length `n_cells` in store cell order, values are level indices `0..n_levels` with at least two levels used
+/// * `params` - Harmony parameters, passed to [`harmony_v2`] unchanged. `None` takes the defaults with `k = min(round(n_cells / 30), 100)` (floor 1), as `RunHarmony` does; a given value is used as is, `k` included
+/// * `seed` - Harmony seed; module `p` runs with `seed + p`
+pub struct BatchCorrection<'a> {
+    /// One label vector per variable.
+    pub labels: &'a [Vec<usize>],
+    /// Harmony parameters, `None` for the defaults.
+    pub params: Option<HarmonyParamsV2>,
+    /// Harmony seed.
+    pub seed: usize,
+}
+
+/// Module eigengenes of every cell, with the Harmony-corrected ones when batches were given.
+///
+/// ### Fields
+///
+/// * `uncorrected` - Cells x programmes, `ModuleEigengenes` without `group.by.vars`
+/// * `corrected` - Same shape and column order, `Some` only when a [`BatchCorrection`] was given. A programme listed in `not_corrected` has its uncorrected column here
+/// * `not_corrected` - Programmes left uncorrected because Harmony cannot act on them: fewer than 3 genes, or a constant eigengene
+pub struct ModuleEigengenes {
+    /// Cells x programmes.
+    pub uncorrected: Mat<f64>,
+    /// Same shape, `Some` when batches were given.
+    pub corrected: Option<Mat<f64>>,
+    /// Programmes Harmony did not act on.
+    pub not_corrected: Vec<usize>,
+}
+
+impl ModuleEigengenes {
+    /// The eigengenes kME, reassignment and hubs use: the corrected ones when they exist, as
+    /// hdWGCNA does (`ModuleConnectivity(harmonized = TRUE)`).
+    pub fn for_kme(&self) -> &Mat<f64> {
+        self.corrected.as_ref().unwrap_or(&self.uncorrected)
+    }
+}
+
+/// `min(round(n_cells / 30), 100)` clusters, floored at one.
+fn default_harmony_k(n_cells: usize) -> usize {
+    ((n_cells as f64 / 30.0).round() as usize).clamp(1, 100)
+}
+
+/// Check the batch labels before any pass over the cells.
+fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErrors> {
+    if batch.labels.is_empty() {
+        return Err(invalid("batch needs at least one variable".to_owned()));
+    }
+    for (v, labels) in batch.labels.iter().enumerate() {
+        if labels.len() != n_cells {
+            return Err(invalid(format!(
+                "batch variable {v} has {} labels, expected n_cells = {n_cells}",
+                labels.len()
+            )));
+        }
+        let mut seen = labels.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        if seen.len() < 2 {
+            return Err(invalid(format!("batch variable {v} has a single level")));
+        }
+    }
+    Ok(())
+}
+
+/// Module eigengenes of every cell, `ModuleEigengenes` of hdWGCNA with optional `group.by.vars`.
 ///
 /// Per gene set the `data` layer (`ln(1 + x / total * target_size)`, the total over all genes) is
 /// centred, scaled by the sample sd and clipped above at `scale_max` (Seurat `ScaleData`, no lower
@@ -288,18 +363,25 @@ fn add_into(mut a: Vec<f64>, b: Vec<f64>) -> Vec<f64> {
 /// * `max_memory_bytes` - Budget for the cross-products, `None` for no limit. The estimate is
 ///   `8 * sum(m^2)` bytes per rayon thread over the module sizes `m`; the call returns an error
 ///   before reading any cell when it exceeds the budget, so the caller can split the module,
-///   lower the thread count or raise the budget.
+///   lower the thread count or raise the budget. With `batch` the budget also covers the PC
+///   embedding of every module, `8 * n_cells * sum(d_m)` bytes with `d_m = min(50, m - 1)`; above
+///   it the call returns an error naming the budget and the bytes needed
+/// * `batch` - Batch variables, hdWGCNA's `group.by.vars`. Each module's PCs (up to 50, the
+///   `RunPCA` default) go to [`harmony_v2`] as one embedding, and corrected PC1 is the module's
+///   eigengene, signed like its uncorrected one. `None` gives no corrected eigengenes and the same
+///   computation as before
 ///
 /// ### Returns
 ///
-/// Cells x programmes, in the order of `gene_sets`.
+/// [`ModuleEigengenes`], columns in the order of `gene_sets`.
 pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     reader: &S,
     gene_sets: &[Vec<usize>],
     target_size: f64,
     scale_max: f64,
     max_memory_bytes: Option<usize>,
-) -> Result<Mat<f64>, ScErrors> {
+    batch: Option<&BatchCorrection<'_>>,
+) -> Result<ModuleEigengenes, ScErrors> {
     let dims = reader.dims();
     let n_cells = dims.total_cells;
     if n_cells < 2 {
@@ -323,6 +405,32 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     }
     let (n_slots, n_programmes) = (layout.module_of.len(), gene_sets.len());
     let n = n_cells as f64;
+    if let Some(batch) = batch {
+        check_batch(batch, n_cells)?;
+    }
+    // PCs kept per module: one without batches, `min(50, m - 1)` (and below the cell count) with.
+    let n_pcs: Vec<usize> = gene_sets
+        .iter()
+        .map(|set| match batch {
+            None => 1,
+            Some(_) => MAX_HARMONY_PCS
+                .min(set.len().saturating_sub(1))
+                .min(n_cells - 1)
+                .max(1),
+        })
+        .collect();
+    if let (Some(budget), Some(_)) = (max_memory_bytes, batch) {
+        // shortcut: every module's PCs are held at once, so a budget below this fails; grouping the
+        // modules with one extra pass over the cells per group would lift it (TODO, not built)
+        let need = 8usize
+            .saturating_mul(n_cells)
+            .saturating_mul(n_pcs.iter().sum::<usize>());
+        if need > budget {
+            return Err(invalid(format!(
+                "the Harmony PC embedding needs {need} bytes, over the budget of {budget}"
+            )));
+        }
+    }
 
     // Pass 1: moments of the data layer. Zeros add nothing, so sparse sums are exact.
     let (sum, sum_sq) = fold_cells(
@@ -396,9 +504,21 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
         },
     )?;
 
-    // First right singular vector of every module and its centring constant.
-    let mut loading = vec![0.0; n_slots];
-    let mut constant = vec![0.0; n_programmes];
+    // Top right singular vectors of every module (`n_pcs` of them, largest first) and their
+    // centring constants. Column `k` of module `p` lives at `pc_start[p] + k`; `loading[k]` holds
+    // that PC's loading on every slot.
+    let pc_start: Vec<usize> = n_pcs
+        .iter()
+        .scan(0, |acc, &d| {
+            let start = *acc;
+            *acc += d;
+            Some(start)
+        })
+        .collect();
+    let total_pcs: usize = n_pcs.iter().sum();
+    let mut loading = vec![vec![0.0; n_slots]; n_pcs.iter().copied().max().unwrap_or(1).max(1)];
+    let mut constant = vec![0.0; total_pcs];
+    let mut flat = vec![false; n_programmes];
     for module in 0..n_programmes {
         let (offset, m) = (layout.start[module], sizes[module]);
         if m == 0 {
@@ -415,47 +535,98 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
         let eig = Mat::from_fn(m, m, |a, b| g[a * m + b])
             .self_adjoint_eigen(Side::Lower)
             .map_err(|_| CoreErrors::FaerEigenError)?;
-        let top = (0..m)
-            .max_by(|&a, &b| eig.S()[a].total_cmp(&eig.S()[b]))
-            .expect("module is not empty");
-        for a in 0..m {
-            loading[offset + a] = eig.U()[(a, top)];
+        let mut order: Vec<usize> = (0..m).collect();
+        order.sort_by(|&a, &b| eig.S()[b].total_cmp(&eig.S()[a]));
+        // a module of constant genes has a gram at rounding level, well below one unit-variance gene
+        flat[module] = eig.S()[order[0]] <= CONSTANT_TOL * n;
+        for (k, &col) in order.iter().take(n_pcs[module]).enumerate() {
+            for a in 0..m {
+                loading[k][offset + a] = eig.U()[(a, col)];
+            }
+            constant[pc_start[module] + k] = (0..m)
+                .map(|a| zero[offset + a] * loading[k][offset + a])
+                .sum();
         }
-        constant[module] = (0..m).map(|a| zero[offset + a] * loading[offset + a]).sum();
     }
 
-    // Pass 3: u1 * d1 = Z v1 per cell, and the mean unscaled expression for the sign.
-    let width = 2 * n_programmes;
+    // Pass 3: u_k * d_k = Z v_k per cell for every kept PC, and the mean unscaled expression for
+    // the sign. Without batches the layout is the programme scores, then the means.
+    let width = total_pcs + n_programmes;
     let mut rows = vec![0.0; n_cells * width];
     rows.par_chunks_mut(width.max(1))
         .enumerate()
         .try_for_each_init(Vec::new, |entries, (cell, row)| -> Result<(), ScErrors> {
             data_entries(reader, cell, &layout.slot, target_size, entries)?;
-            row[..n_programmes].copy_from_slice(&constant);
+            row[..total_pcs].copy_from_slice(&constant);
             for &(j, x) in entries.iter() {
                 let module = layout.module_of[j as usize] as usize;
-                row[module] += shift(j, x) * loading[j as usize];
-                row[n_programmes + module] += x / sizes[module] as f64;
+                let s = shift(j, x);
+                for k in 0..n_pcs[module] {
+                    row[pc_start[module] + k] += s * loading[k][j as usize];
+                }
+                row[total_pcs + module] += x / sizes[module] as f64;
             }
             Ok(())
         })?;
 
     let sign: Vec<f64> = (0..n_programmes)
         .map(|p| {
-            let at = |c: usize, k: usize| rows[c * width + k * n_programmes + p];
+            let me = |c: usize| rows[c * width + pc_start[p]];
+            let avg = |c: usize| rows[c * width + total_pcs + p];
             let (mean_me, mean_avg) = (
-                (0..n_cells).map(|c| at(c, 0)).sum::<f64>() / n,
-                (0..n_cells).map(|c| at(c, 1)).sum::<f64>() / n,
+                (0..n_cells).map(me).sum::<f64>() / n,
+                (0..n_cells).map(avg).sum::<f64>() / n,
             );
             let cov: f64 = (0..n_cells)
-                .map(|c| (at(c, 0) - mean_me) * (at(c, 1) - mean_avg))
+                .map(|c| (me(c) - mean_me) * (avg(c) - mean_avg))
                 .sum();
             if cov < 0.0 { -1.0 } else { 1.0 }
         })
         .collect();
-    Ok(Mat::from_fn(n_cells, n_programmes, |c, p| {
-        sign[p] * rows[c * width + p]
-    }))
+    let uncorrected = Mat::from_fn(n_cells, n_programmes, |c, p| {
+        sign[p] * rows[c * width + pc_start[p]]
+    });
+    let Some(batch) = batch else {
+        return Ok(ModuleEigengenes {
+            uncorrected,
+            corrected: None,
+            not_corrected: Vec::new(),
+        });
+    };
+
+    // Harmony per module on its whole PC embedding (RunHarmony on the `ME` reduction); corrected
+    // PC1 takes the uncorrected eigengene's sign, which is R's `pca_cor < 0` flip.
+    let default_params;
+    let params = match &batch.params {
+        Some(given) => given,
+        None => {
+            default_params = HarmonyParamsV2 {
+                k: default_harmony_k(n_cells),
+                ..HarmonyParamsV2::default()
+            };
+            &default_params
+        }
+    };
+    let mut corrected = uncorrected.clone();
+    let mut not_corrected = Vec::new();
+    for p in 0..n_programmes {
+        if n_pcs[p] < MIN_HARMONY_PCS || flat[p] {
+            not_corrected.push(p);
+            continue;
+        }
+        let embedding = Mat::<f32>::from_fn(n_cells, n_pcs[p], |c, k| {
+            rows[c * width + pc_start[p] + k] as f32
+        });
+        let harmonised = harmony_v2(embedding.as_ref(), batch.labels, params, batch.seed + p, 0)?;
+        for c in 0..n_cells {
+            corrected[(c, p)] = sign[p] * f64::from(harmonised[(c, 0)]);
+        }
+    }
+    Ok(ModuleEigengenes {
+        uncorrected,
+        corrected: Some(corrected),
+        not_corrected,
+    })
 }
 
 /////////

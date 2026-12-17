@@ -10,6 +10,10 @@
 //!
 //! * eigengenes: the Rust ones against R's irlba ones (`mes.f64`) and against an exact `svd()`
 //!   (`mes_exact.f64`), independently;
+//! * Harmony: when the reference holds the dumps of `dev/hdwgcna_phase2_reference.R` (`me_pca/`,
+//!   `hme_pca/`, `hme_rep/`), the corrected eigengenes against R's `hmes.f64` (end to end), `harmony_v2`
+//!   on R's own PC embeddings (Harmony alone), R's seed-to-seed spread as the noise floor, and the
+//!   batch mixing before and after (design `dev/hdwgcna/harmony-design.md`, sections 6.2 and 6.3);
 //! * kME, reassignment, hubs and names: R's Harmony eigengenes (`hmes.f64`) go in, so Harmony is
 //!   not under test. kME is compared to R's table, then reassignment and hubs are run on both the
 //!   Rust and R's kME.
@@ -18,7 +22,8 @@ use std::{env, error::Error, fs, io::Read, path::Path, time::Instant};
 
 use bixverse_methods::methods::module_programmes::*;
 use bixverse_sc::mc_generation::hdwgcna_modules::*;
-use bixverse_sc_data::store::in_memory::*;
+use bixverse_sc::sc_batch_correction::harmony_v2::{HarmonyParamsV2, harmony_v2};
+use bixverse_sc_data::store::{in_memory::*, reader::SingleCellReading};
 use faer::Mat;
 use rustc_hash::FxHashMap;
 
@@ -93,6 +98,229 @@ fn peak_rss_gib() -> f64 {
                 .and_then(|kb| kb.parse::<f64>().ok())
         })
         .map_or(f64::NAN, |kb| kb / 1024.0 / 1024.0)
+}
+
+/// Pearson correlation of two equally long slices.
+fn pearson(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len() as f64;
+    let (ma, mb) = (a.iter().sum::<f64>() / n, b.iter().sum::<f64>() / n);
+    let cov: f64 = a.iter().zip(b).map(|(x, y)| (x - ma) * (y - mb)).sum();
+    let va: f64 = a.iter().map(|x| (x - ma).powi(2)).sum();
+    let vb: f64 = b.iter().map(|y| (y - mb).powi(2)).sum();
+    cov / (va * vb).sqrt()
+}
+
+fn column(m: &Mat<f64>, j: usize) -> Vec<f64> {
+    (0..m.nrows()).map(|i| m[(i, j)]).collect()
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v[v.len() / 2]
+}
+
+/// Share of the variance of `x` that `groups` explain after removing the mean of every `strata`
+/// level (batch mixing within cell type, so composition differences do not count).
+fn eta2_within(x: &[f64], groups: &[usize], strata: &[usize]) -> f64 {
+    let n_strata = strata.iter().max().unwrap() + 1;
+    let n_groups = groups.iter().max().unwrap() + 1;
+    let (mut sum, mut cnt) = (vec![0.0; n_strata], vec![0.0; n_strata]);
+    for (v, &s) in x.iter().zip(strata) {
+        sum[s] += v;
+        cnt[s] += 1.0;
+    }
+    let resid: Vec<f64> = x
+        .iter()
+        .zip(strata)
+        .map(|(v, &s)| v - sum[s] / cnt[s])
+        .collect();
+    let total: f64 = resid.iter().map(|v| v * v).sum();
+    let (mut gsum, mut gcnt) = (
+        vec![0.0; n_groups * n_strata],
+        vec![0.0; n_groups * n_strata],
+    );
+    for ((v, &g), &s) in resid.iter().zip(groups).zip(strata) {
+        gsum[g * n_strata + s] += v;
+        gcnt[g * n_strata + s] += 1.0;
+    }
+    let between: f64 = (0..gsum.len())
+        .filter(|&k| gcnt[k] > 0.0)
+        .map(|k| gsum[k] * gsum[k] / gcnt[k])
+        .sum();
+    between / total
+}
+
+/// Index of every distinct string, in order of first appearance.
+fn levels(values: &[String]) -> Vec<usize> {
+    let mut seen: Vec<&String> = Vec::new();
+    values
+        .iter()
+        .map(|v| match seen.iter().position(|s| *s == v) {
+            Some(i) => i,
+            None => {
+                seen.push(v);
+                seen.len() - 1
+            }
+        })
+        .collect()
+}
+
+/// Harmony against R and batch mixing, `harmony-design.md` sections 6.2 and 6.3.
+#[allow(clippy::too_many_arguments)]
+fn harmony_report(
+    reader: &impl SingleCellReading,
+    gene_sets: &[Vec<usize>],
+    programmes: &[&str],
+    reference: &Path,
+    batch: &[usize],
+    cell_type: &[usize],
+    me: &Mat<f64>,
+) -> Result<(), Box<dyn Error>> {
+    let n_cells = me.nrows();
+    let labels = [batch.to_vec()];
+    let clock = Instant::now();
+    let run = |labels: &[Vec<usize>], seed: usize| {
+        single_cell_module_eigengenes(
+            reader,
+            gene_sets,
+            TARGET_SIZE,
+            SCALE_MAX,
+            None,
+            Some(&BatchCorrection {
+                labels,
+                params: None,
+                seed,
+            }),
+        )
+    };
+    let result = run(&labels, 1)?;
+    let again = run(&labels, 2)?;
+    println!("harmony eigengenes (two seeds): {:.2?}", clock.elapsed());
+    let corrected = result.corrected.as_ref().expect("batches given");
+    let corrected2 = again.corrected.as_ref().expect("batches given");
+    let hmes = read_matrix(&reference.join("hmes.f64"))?;
+    let hme_cols = read_lines(&reference.join("hme_cols.txt"))?;
+    println!(
+        "{:<12} {:>4} {:>10} {:>10} {:>10} {:>10} | {:>9} {:>9} {:>9} | {:>8} {:>8} {:>8} {:>8}",
+        "module",
+        "dims",
+        "r(Rust,R)",
+        "r(R,R')",
+        "r(in)",
+        "r(Rs,Rs')",
+        "eta2 raw",
+        "eta2 corr",
+        "eta2 R",
+        "ct raw",
+        "ct corr",
+        "r~raw",
+        "skipped"
+    );
+    let k = ((n_cells as f64 / 30.0).round() as usize).clamp(1, 100);
+    let (mut gate_r, mut gate_floor, mut agreement) = (true, true, Vec::new());
+    let (mut before, mut after, mut keep_ok, mut all_lower) = (Vec::new(), Vec::new(), true, true);
+    for (p, name) in programmes.iter().enumerate() {
+        let skipped = result.not_corrected.contains(&p);
+        let Some(h) = hme_cols.iter().position(|m| m == name) else {
+            continue;
+        };
+        let r_corr = column(&hmes, h);
+        let rust = column(corrected, p);
+        let rust2 = column(corrected2, p);
+        let pc = |dir: &str, file: String| read_matrix(&reference.join(dir).join(file));
+        let (r_floor, r_in, dims) = if skipped {
+            (f64::NAN, f64::NAN, 0)
+        } else {
+            let pcs = pc("me_pca", format!("{name}.f64"))?;
+            let rep1 = pc("hme_rep", format!("{name}_s11.f64"))?;
+            let rep2 = pc("hme_rep", format!("{name}_s12.f64"))?;
+            let input = Mat::<f32>::from_fn(pcs.nrows(), pcs.ncols(), |i, j| pcs[(i, j)] as f32);
+            let params = HarmonyParamsV2 {
+                k,
+                ..HarmonyParamsV2::default()
+            };
+            let out = harmony_v2(input.as_ref(), &labels, &params, 1, 0)?;
+            let rust_in: Vec<f64> = (0..out.nrows()).map(|i| f64::from(out[(i, 0)])).collect();
+            (
+                pearson(&column(&rep1, 0), &column(&rep2, 0)).abs(),
+                pearson(&rust_in, &column(&pc("hme_pca", format!("{name}.f64"))?, 0)).abs(),
+                pcs.ncols(),
+            )
+        };
+        let r_end = pearson(&rust, &r_corr).abs();
+        let eta_raw = eta2_within(&column(me, p), batch, cell_type);
+        let eta_corr = eta2_within(&rust, batch, cell_type);
+        let ct = |x: &[f64]| {
+            let g: Vec<f64> = x.to_vec();
+            eta2_within(&g, cell_type, &vec![0; g.len()])
+        };
+        let (ct_raw, ct_corr) = (ct(&column(me, p)), ct(&rust));
+        println!(
+            "{:<12} {:>4} {:>10.4} {:>10.4} {:>10.4} {:>10.4} | {:>9.4} {:>9.4} {:>9.4} | {:>8.4} {:>8.4} {:>8.4} {:>8}",
+            name,
+            dims,
+            r_end,
+            r_floor,
+            r_in,
+            pearson(&rust, &rust2).abs(),
+            eta_raw,
+            eta_corr,
+            eta2_within(&r_corr, batch, cell_type),
+            ct_raw,
+            ct_corr,
+            pearson(&rust, &column(me, p)).abs(),
+            skipped
+        );
+        if !skipped {
+            gate_r &= r_end >= 0.95;
+            gate_floor &= r_end >= r_floor - 0.02;
+            agreement.push(r_end);
+            before.push(eta_raw);
+            after.push(eta_corr);
+            keep_ok &= ct_corr >= 0.9 * ct_raw;
+            if eta_raw > 0.02 {
+                all_lower &= eta_corr < eta_raw;
+            }
+        }
+    }
+    println!(
+        "gate agreement: r(Rust,R) >= 0.95 for every module: {gate_r}; r(Rust,R) >= r(R,R') - 0.02: {gate_floor} (median r {:.4})",
+        median(agreement)
+    );
+    println!(
+        "gate mixing: corrected eta2 below raw wherever raw > 0.02: {all_lower}; median {:.4} -> {:.4} (halved: {}); cell type kept at 0.9: {keep_ok}",
+        median(before.clone()),
+        median(after.clone()),
+        median(after) <= 0.5 * median(before)
+    );
+
+    // Negative control: permuted `Sample` within each cell type must leave the eigengene as it was.
+    let mut permuted = batch.to_vec();
+    let mut state = 12345u64;
+    for t in 0..=*cell_type.iter().max().unwrap() {
+        let idx: Vec<usize> = (0..n_cells).filter(|&c| cell_type[c] == t).collect();
+        let mut vals: Vec<usize> = idx.iter().map(|&c| batch[c]).collect();
+        for i in (1..vals.len()).rev() {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            vals.swap(i, (state >> 33) as usize % (i + 1));
+        }
+        for (&c, v) in idx.iter().zip(vals) {
+            permuted[c] = v;
+        }
+    }
+    let control = run(&[permuted], 1)?;
+    let control = control.corrected.as_ref().expect("batches given");
+    let worst = (0..programmes.len())
+        .filter(|p| !result.not_corrected.contains(p))
+        .map(|p| pearson(&column(control, p), &column(me, p)).abs())
+        .fold(f64::INFINITY, f64::min);
+    println!(
+        "negative control (Sample permuted within cell type): worst |r| to the uncorrected eigengene {worst:.4} (gate >= 0.95: {})",
+        worst >= 0.95
+    );
+    Ok(())
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -191,7 +419,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Eigengenes against R's irlba and R's exact svd, independently.
     let clock = Instant::now();
-    let me = single_cell_module_eigengenes(&reader, &gene_sets, TARGET_SIZE, SCALE_MAX, None)?;
+    let me =
+        single_cell_module_eigengenes(&reader, &gene_sets, TARGET_SIZE, SCALE_MAX, None, None)?
+            .uncorrected;
     println!("eigengenes: {:.2?}", clock.elapsed());
     for (label, file) in [
         ("irlba (mes.f64)", "mes.f64"),
@@ -211,6 +441,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             })
             .collect();
         println!("  relative gap to {label}: {}", rel.join(", "));
+    }
+
+    if reference.join("me_pca").exists() {
+        let batch = levels(&read_lines(&reference.join("me_pca_batch.txt"))?);
+        let cell_type = levels(&cell_rows.iter().map(|r| r[1].clone()).collect::<Vec<_>>());
+        harmony_report(
+            &reader,
+            &gene_sets,
+            &programmes,
+            reference,
+            &batch,
+            &cell_type,
+            &me,
+        )?;
     }
 
     // kME over the group's cells, with R's Harmony eigengenes in.

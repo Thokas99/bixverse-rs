@@ -661,3 +661,7 @@ Facts only. Reading done to write `docs/superpowers/specs/2026-12-17-hdwgcna-har
 `crates/bixverse-sc/src/sc_batch_correction/{harmony_v2,harmony,harmony_core,mod}.rs`, `crates/bixverse-sc/src/mc_generation/hdwgcna_modules.rs`, `crates/bixverse-methods/src/methods/{hdwgcna,module_programmes,dynamic_tree_cut}.rs`, `crates/bixverse-sc/examples/hdwgcna_zhou_modules.rs`, `dev/hdwgcna_phase2_reference.R`, `dev/export_hdwgcna_zhou.R`, `dev/gen_hdwgcna_fixtures.R`, `dev/hdwgcna/regen_*.sh`, `dev/hdwgcna/r-env/versions.tsv`.
 
 Not read in this session: py-hdWGCNA, WGCNA, WGCNA_rs, dynamicTreeCut, and the source of harmony and Seurat beyond what is listed.
+
+### Addendum: reads while building Harmony-corrected eigengenes (2026-12-17)
+
+`references/hdwgcna/hdWGCNA/R/ModuleEigengenes.R`, lines 17 to 40, 76 to 128 and 196 to 262 re-displayed (`sed`) to implement the per-module PCA, the `RunHarmony` call and the sign rule. No other reference file was read. The R dumps were produced by running the pinned library (`projects/tmp/r-lib`) on the small and medium subsets with `dev/hdwgcna_phase2_reference.R`; the pre-existing outputs (`mes.f64`, `hmes.f64`, module and kME tables, hubs, UCell, `datexpr.f64`) were byte-identical to the earlier run.
