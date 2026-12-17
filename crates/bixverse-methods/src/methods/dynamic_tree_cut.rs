@@ -14,7 +14,7 @@ use bixverse_core::ml::clustering::hierarchical::LinkageStep;
 use crate::errors::MethodsErrors;
 use bixverse_core::errors::CoreErrors;
 
-/// Parameters of the hybrid cut. `None` selects the `deep_split`-derived or default value.
+/// Parameters of the hybrid cut; the other thresholds follow from `deep_split` as in R.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeCutParams {
     /// Minimum number of objects on a branch for it to be a cluster.
@@ -23,19 +23,6 @@ pub struct TreeCutParams {
     pub deep_split: u8,
     /// Maximum joining height considered; default is 99 % of the range above the 5th percentile.
     pub cut_height: Option<f64>,
-    /// Relative maximum core scatter, a fraction of `cut_height - ref_height`.
-    pub max_core_scatter: Option<f64>,
-    /// Relative minimum gap, a fraction of `cut_height - ref_height`.
-    pub min_gap: Option<f64>,
-    /// Absolute maximum core scatter; overrides `max_core_scatter`.
-    pub max_abs_core_scatter: Option<f64>,
-    /// Absolute minimum gap; overrides `min_gap`.
-    pub min_abs_gap: Option<f64>,
-    /// Branches that join below this height are merged without testing, as a fraction of
-    /// `cut_height - ref_height`.
-    pub min_split_height: Option<f64>,
-    /// Absolute version of `min_split_height`; overrides it.
-    pub min_abs_split_height: Option<f64>,
 }
 
 impl Default for TreeCutParams {
@@ -44,12 +31,6 @@ impl Default for TreeCutParams {
             min_cluster_size: 20,
             deep_split: 1,
             cut_height: None,
-            max_core_scatter: None,
-            min_gap: None,
-            max_abs_core_scatter: None,
-            min_abs_gap: None,
-            min_split_height: None,
-            min_abs_split_height: None,
         }
     }
 }
@@ -101,21 +82,12 @@ pub fn resolve_criteria(
     );
     let span = cut_height - ref_height;
     let x = DEEP_SPLIT_CORE_SCATTER[usize::from(params.deep_split)];
-    let max_abs_core_scatter = params
-        .max_abs_core_scatter
-        .unwrap_or_else(|| params.max_core_scatter.unwrap_or(x) * span + ref_height);
-    let min_abs_gap = params
-        .min_abs_gap
-        .unwrap_or_else(|| params.min_gap.unwrap_or(GAP_FACTOR * (1.0 - x)) * span);
-    let min_abs_split_height = params
-        .min_abs_split_height
-        .unwrap_or_else(|| params.min_split_height.unwrap_or(0.0) * span + ref_height);
     Ok(TreeCutCriteria {
         ref_height,
         cut_height,
-        max_abs_core_scatter,
-        min_abs_gap,
-        min_abs_split_height,
+        max_abs_core_scatter: x * span + ref_height,
+        min_abs_gap: GAP_FACTOR * (1.0 - x) * span,
+        min_abs_split_height: ref_height,
     })
 }
 
@@ -177,12 +149,24 @@ pub fn dynamic_tree_cut_hybrid(
     }
     let heights: Vec<f64> = steps.iter().map(|step| step.distance).collect();
     let criteria = resolve_criteria(&heights, params)?;
+    cut_with_criteria(steps, n, distances, params.min_cluster_size, &criteria)
+}
+
+/// The cut itself, with the thresholds already resolved (unit tests drive it with their own).
+fn cut_with_criteria(
+    steps: &[LinkageStep<f64>],
+    n: usize,
+    distances: &[f64],
+    min_cluster_size: usize,
+    criteria: &TreeCutCriteria,
+) -> Result<Vec<usize>, MethodsErrors> {
+    let heights: Vec<f64> = steps.iter().map(|step| step.distance).collect();
     // R gives up before building any branch when fewer merges than `min_cluster_size` lie at or below the cut.
     if heights
         .iter()
         .filter(|&&h| h <= criteria.cut_height)
         .count()
-        < params.min_cluster_size
+        < min_cluster_size
     {
         return Ok(vec![0; n]);
     }
@@ -198,7 +182,7 @@ pub fn dynamic_tree_cut_hybrid(
             return 0.0;
         };
         let size = members.len();
-        let n0 = params.min_cluster_size as f64;
+        let n0 = min_cluster_size as f64;
         let base = n0 / 2.0;
         let core = if size as f64 <= base + 1.0 {
             size
@@ -221,7 +205,7 @@ pub fn dynamic_tree_cut_hybrid(
 
     // R keeps branches at equality separate, but labels only strict scatter/gap passes.
     let classify = |branch: &Branch, attach: f64| -> Option<bool> {
-        if branch.len() < params.min_cluster_size {
+        if branch.len() < min_cluster_size {
             return None;
         }
         let scatter = core_scatter(branch);
@@ -337,38 +321,29 @@ mod oracle_parity {
         let distances: Vec<_> = (0..12)
             .flat_map(|i| (i + 1..12).map(move |j| if i / 6 == j / 6 { 1.0 } else { 10.0 }))
             .collect();
-        let mut params = TreeCutParams {
-            min_cluster_size: 5,
-            cut_height: Some(5.0),
-            max_abs_core_scatter: Some(4.0),
-            min_abs_gap: Some(6.0),
-            ..TreeCutParams::default()
+        let mut criteria = TreeCutCriteria {
+            ref_height: 1.0,
+            cut_height: 5.0,
+            max_abs_core_scatter: 4.0,
+            min_abs_gap: 6.0,
+            min_abs_split_height: 1.0,
         };
-        let labels = dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap();
-        assert_eq!(labels, [0; 12]);
-        params.cut_height = Some(9.0);
-        let labels = dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap();
-        assert_eq!(labels, [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]);
-        params.min_abs_gap = Some(8.0);
-        assert_eq!(
-            dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap(),
-            [0; 12]
-        );
-        params.cut_height = Some(10.0);
-        params.min_abs_gap = Some(0.0);
-        params.max_abs_core_scatter = Some(1.0);
-        assert_eq!(
-            dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap(),
-            [0; 12]
-        );
-        params.cut_height = Some(20.0);
-        params.min_abs_gap = Some(11.0);
-        params.min_abs_split_height = Some(15.0);
-        params.max_abs_core_scatter = Some(100.0);
-        assert_eq!(
-            dynamic_tree_cut_hybrid(&steps, 12, &distances, &params).unwrap(),
-            [0; 12]
-        );
+        let cut = |c: &TreeCutCriteria| cut_with_criteria(&steps, 12, &distances, 5, c).unwrap();
+        assert_eq!(cut(&criteria), [0; 12]);
+        criteria.cut_height = 9.0;
+        assert_eq!(cut(&criteria), [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2]);
+        criteria.min_abs_gap = 8.0;
+        assert_eq!(cut(&criteria), [0; 12]);
+        criteria.cut_height = 10.0;
+        criteria.min_abs_gap = 0.0;
+        criteria.max_abs_core_scatter = 1.0;
+        assert_eq!(cut(&criteria), [0; 12]);
+        // a cut height above the root is clamped to it by `resolve_criteria`
+        criteria.cut_height = 10.0;
+        criteria.min_abs_gap = 11.0;
+        criteria.min_abs_split_height = 15.0;
+        criteria.max_abs_core_scatter = 100.0;
+        assert_eq!(cut(&criteria), [0; 12]);
     }
 
     struct Lcg(u64);
@@ -471,15 +446,14 @@ mod oracle_parity {
             }
         }
         for (min_cluster_size, cut_height, expected) in CASES {
-            let params = TreeCutParams {
-                min_cluster_size,
-                deep_split: 1,
-                cut_height: Some(cut_height),
-                max_abs_core_scatter: Some(1e6),
-                min_abs_gap: Some(0.0),
-                ..TreeCutParams::default()
+            let criteria = TreeCutCriteria {
+                ref_height: 0.0,
+                cut_height,
+                max_abs_core_scatter: 1e6,
+                min_abs_gap: 0.0,
+                min_abs_split_height: 0.0,
             };
-            let got = dynamic_tree_cut_hybrid(&steps, n, &dist, &params).unwrap();
+            let got = cut_with_criteria(&steps, n, &dist, min_cluster_size, &criteria).unwrap();
             let expected: Vec<usize> = expected.iter().map(|&x| usize::from(x)).collect();
             assert_eq!(got, expected, "min_cluster_size {min_cluster_size}");
         }
