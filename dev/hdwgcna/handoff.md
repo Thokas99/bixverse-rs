@@ -47,7 +47,7 @@ Maintainer:
 Thom:
 2. The module header line "No dynamicTreeCut source was read" (`dynamic_tree_cut.rs`, top): true of the original work, incomplete as history now (`provenance.md`). **Decided 2026-12-17:** keep the sentence and add one line saying changes from `5434e3f9` onward were made with knowledge of `treeCut.R`.
 3. `merge_cut_height` range: was accepted up to 2.0, R rejects values above 1 (`review.md` finding 9). **Decided 2026-12-17:** reject above 1.0, as R does; test at 1.0 (accepted) and just above (rejected). No test, fixture or doc used a value above 1 except the old rejection test at 2.01, now 1.01.
-4. Tie order: keep ours (lowest object index; only label numbers differ, documented in `validation.md`) or match R's branch-creation order.
+4. Tie order: keep ours (lowest object index; only label numbers differ, documented in `validation.md`) or match R's branch-creation order. **Decided 2026-12-17:** keep ours, unchanged.
 5. `calc_tom` is called with `signed = false` where hdWGCNA passes `TOMType = "signed"`. Equivalent for non-negative adjacency and the R fixture matches at 1e-12; **Decided 2026-12-17:** leave `signed = false`; a one-line comment at the call in `hdwgcna.rs` explains why it equals `TOMType = "signed"`.
 6. Three stacked PRs and the squash policy, to settle with the maintainer.
 
