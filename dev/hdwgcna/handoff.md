@@ -10,7 +10,7 @@ Everything is local. Nothing is pushed, no PR is open, scbix is untouched. `orig
 
 | Branch | Tip | Worktree (under `worktrees/`) | Ahead of `origin/dev` |
 |---|---|---|---|
-| `feat/hdwgcna` | `6bcd87c5` (the commit that updates this table is on top of it) | `bixverse-hdwgcna` | 71 at `6bcd87c5` |
+| `feat/hdwgcna` | `4cea7c01` (this row is as of that commit) | `bixverse-hdwgcna` | 71 at `6bcd87c5` |
 | `feat/hdwgcna-on-0.15-v2` | `a2f3853c` | `bixverse-hdwgcna-on-0.15-v2` | 94 |
 | `feat/hdwgcna-on-0.15` (old, kept for comparison) | `659ba1ee` | `bixverse-hdwgcna-on-0.15` | 92 |
 
