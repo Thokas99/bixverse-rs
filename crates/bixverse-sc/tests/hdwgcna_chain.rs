@@ -130,8 +130,10 @@ fn test_auto_power_matches_r_on_reference_runs() {
             .collect();
         let bytes = std::fs::read(dir.join("datexpr.f64")).unwrap();
         let values: Vec<f64> = bytes
-            .chunks_exact(8)
-            .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|b| f64::from_le_bytes(*b))
             .collect();
         let dat = Mat::from_fn(dim[0], dim[1], |i, j| values[i * dim[1] + j]);
         let params = std::fs::read_to_string(dir.join("wgcna_params.R")).unwrap();

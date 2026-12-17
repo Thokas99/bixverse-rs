@@ -508,7 +508,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             ));
         }
     }
-    let mut results: Vec<(String, Mat<f64>, Vec<(String, String)>)> = Vec::new();
+    // per source: its label, kME and hubs as (gene, module name)
+    type Source = (String, Mat<f64>, Vec<(String, String)>);
+    let mut results: Vec<Source> = Vec::new();
     for (source, group_me) in sources {
         println!("kME, reassignment and hubs with {source}:");
         let clock = Instant::now();
