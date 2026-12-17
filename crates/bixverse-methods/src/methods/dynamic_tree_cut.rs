@@ -5,6 +5,7 @@
 //! black-box experiments against the R package (`dev/probes/dtc_exp*.R`). This is not a strict
 //! clean-room: the implementer was not context-isolated from the repository. No dynamicTreeCut
 //! source was read; see `dev/hdwgcna/provenance.md`.
+//! Changes from 5434e3f9 onward were made with knowledge of `treeCut.R`; see `dev/hdwgcna/provenance.md`.
 //!
 //! Stage-1 partitions are checked against dynamicTreeCut 1.63-1 fixtures.
 

@@ -45,7 +45,7 @@ Maintainer:
 1. Licence posture for the tree cut and the WGCNA_rs spans (`review.md` section 3, `provenance.md`). No conclusion drawn in the record. WGCNA_rs states `GPL-2.0-or-later` and has no LICENSE file.
 
 Thom:
-2. The module header line "No dynamicTreeCut source was read" (`dynamic_tree_cut.rs`, top): true of the original work, incomplete as history now (`provenance.md`). Not edited.
+2. The module header line "No dynamicTreeCut source was read" (`dynamic_tree_cut.rs`, top): true of the original work, incomplete as history now (`provenance.md`). **Decided 2026-12-17:** keep the sentence and add one line saying changes from `5434e3f9` onward were made with knowledge of `treeCut.R`.
 3. `merge_cut_height` range: accepted up to 2.0, R rejects values above 1 (`review.md` finding 9). Unchanged.
 4. Tie order: keep ours (lowest object index; only label numbers differ, documented in `validation.md`) or match R's branch-creation order.
 5. `calc_tom` is called with `signed = false` where hdWGCNA passes `TOMType = "signed"`. Equivalent for non-negative adjacency and the R fixture matches at 1e-12; decide whether to pass `true` for clarity.
