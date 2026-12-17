@@ -15,6 +15,8 @@ centroids, Leiden and the sparse PCA, and by ulps for other kNN searches.
   releases in one build. k-means and IVF with up to 200 centroids can differ
   at the same seed, other kNN searches by ulps. Bonsai trees are unchanged.
 - rand 0.10, rand_distr 0.6 and statrs 0.19.
+- The `h5` feature pulls in libdeflater, which compiles the C libdeflate with
+  `cc`, for the h5 chunk inflate. Stores are unchanged.
 - `aggregate_meta_cells` derives the meta cell norm through the store's
   `norm_value`, so it can differ by an ulp. Meta cell SCENIC with
   `correlated` batching keeps each batch within a gene cluster, as on single
