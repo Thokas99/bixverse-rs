@@ -97,8 +97,8 @@ impl Synthetic {
                     .map(|m| rng.gauss() + 0.6 * ((cell_type + m) % N_TYPES) as f64)
                     .collect();
                 let (mut idx, mut val) = (Vec::new(), Vec::new());
-                for g in 0..n_genes {
-                    let mut lambda = base[g];
+                for (g, &rate) in base.iter().enumerate() {
+                    let mut lambda = rate;
                     if g < n_modules * MODULE_SIZE {
                         let m = g / MODULE_SIZE;
                         let load = 0.15 * (1.0 + 0.1 * (g % 4) as f64);
