@@ -72,6 +72,9 @@ pub fn resolve_criteria(
             CoreErrors::InvalidArgument("deep_split must be between 0 and 4".to_owned()).into(),
         );
     }
+    if params.cut_height.is_some_and(f64::is_nan) {
+        return Err(CoreErrors::InvalidArgument("cut_height must not be NaN".to_owned()).into());
+    }
     let mut sorted = heights.to_vec();
     sorted.sort_by(f64::total_cmp);
     let ref_height = lower_quantile(&sorted, 0.05);
@@ -338,12 +341,26 @@ mod oracle_parity {
         criteria.min_abs_gap = 0.0;
         criteria.max_abs_core_scatter = 1.0;
         assert_eq!(cut(&criteria), [0; 12]);
-        // a cut height above the root is clamped to it by `resolve_criteria`
         criteria.cut_height = 10.0;
         criteria.min_abs_gap = 11.0;
         criteria.min_abs_split_height = 15.0;
         criteria.max_abs_core_scatter = 100.0;
         assert_eq!(cut(&criteria), [0; 12]);
+    }
+
+    #[test]
+    fn test_cut_height_nan_is_an_error_and_a_height_above_the_root_is_clamped() {
+        let heights = [1.0, 2.0, 4.0, 10.0];
+        let nan = TreeCutParams {
+            cut_height: Some(f64::NAN),
+            ..TreeCutParams::default()
+        };
+        assert!(resolve_criteria(&heights, &nan).is_err());
+        let high = TreeCutParams {
+            cut_height: Some(20.0),
+            ..TreeCutParams::default()
+        };
+        assert_eq!(resolve_criteria(&heights, &high).unwrap().cut_height, 10.0);
     }
 
     struct Lcg(u64);

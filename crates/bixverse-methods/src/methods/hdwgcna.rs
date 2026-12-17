@@ -54,6 +54,9 @@ pub struct PowerFit {
 /// Auto-selection never returns a power at or below this value, as in hdWGCNA's `ConstructNetwork`.
 const MIN_POWER: u32 = 3;
 
+/// Largest power WGCNA accepts (`blockwiseConsensusModules`: "power must be between 1 and 50").
+const MAX_POWER: u32 = 50;
+
 /// Candidate powers of the auto-selection, hdWGCNA's `TestSoftPowers` default: 1 to 10, then 12 to 30 by 2.
 fn candidate_powers() -> Vec<u32> {
     (1..=10).chain((12..=30).step_by(2)).collect()
@@ -72,7 +75,7 @@ pub enum SoftPower {
         /// Minimum scale-free fit R² accepted, from -1 to 1.
         scale_free_fit_cut: f64,
     },
-    /// Use this power directly (greater than zero).
+    /// Use this power directly, from 1 to 50 as WGCNA requires.
     Fixed(u32),
 }
 
@@ -210,10 +213,10 @@ fn validate_powers(powers: &[u32]) -> Result<(), MethodsErrors> {
 
 fn validate_params(params: &HdWgcnaParams) -> Result<(), MethodsErrors> {
     match params.soft_power {
-        SoftPower::Fixed(0) => {
-            return Err(CoreErrors::InvalidArgument(
-                "hdWGCNA soft power must be greater than zero".to_owned(),
-            )
+        SoftPower::Fixed(power) if !(1..=MAX_POWER).contains(&power) => {
+            return Err(CoreErrors::InvalidArgument(format!(
+                "hdWGCNA soft power must be between 1 and {MAX_POWER}, as WGCNA requires, got {power}"
+            ))
             .into());
         }
         SoftPower::Auto { scale_free_fit_cut } if !(-1.0..=1.0).contains(&scale_free_fit_cut) => {
@@ -1086,6 +1089,31 @@ mod tests {
         );
         // the minimum is exclusive, as in `Power > min_power`
         assert_eq!(select_power(&fits, 2, 0.8).unwrap(), 3);
+    }
+
+    #[test]
+    fn test_fixed_power_above_fifty_is_rejected_like_wgcna() {
+        // WGCNA: "power must be between 1 and 50."
+        let expression = two_block_expression();
+        let with = |power| HdWgcnaParams {
+            soft_power: SoftPower::Fixed(power),
+            min_module_size: 2,
+            ..HdWgcnaParams::default()
+        };
+        for power in [0, 51, u32::MAX] {
+            let message = construct_network(expression.as_ref(), &with(power))
+                .unwrap_err()
+                .to_string();
+            assert!(message.contains("between 1 and 50"), "{power}: {message}");
+        }
+        for power in [1, 50] {
+            assert_eq!(
+                construct_network(expression.as_ref(), &with(power))
+                    .unwrap()
+                    .selected_power,
+                power
+            );
+        }
     }
 
     #[test]
