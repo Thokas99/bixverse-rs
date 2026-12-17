@@ -634,3 +634,30 @@ Existing text is left as it is. "Row" refers to the `#` column. A row shows acce
 9. Exposure table, `hdwgcna.rs` rows "bicor: black box experiments" and "module merge and trimming: black box".
    - No row in the table names `bicor`, `mergeCloseModules` or `moduleMergeUsingKME`. The WGCNA rows in 8 show access to `Functions.R` and `blockwiseModulesC.R` without function names. The table can neither support nor contradict these two rows.
 10. Preamble to the exposure table: "derived from the session record, not from a log of every file opened". The access log above is a log-derived list; the preamble is not contradicted. The 12-14 17:24:54 row and the six hand-added rows show the parser could not follow every command.
+
+## Reference reading for the Harmony design (2026-12-17)
+
+Facts only. Reading done to write `docs/superpowers/specs/2026-12-17-hdwgcna-harmony-design.md`. Line ranges are those displayed by the command or `Read`; the Claude Code logs for this session are the source of record.
+
+### Files under `references/hdwgcna/hdWGCNA/` (commit `099a331`, GPL-3, displayed)
+
+| File | Lines displayed | Tool | Looked for |
+|---|---|---|---|
+| `R/ModuleEigengenes.R` | 1 to 178 (comment lines filtered out), 180 to 262, and filtered extracts of 262 to 431 | `sed`, `grep` | signature of `ModuleEigengenes` and `ComputeModuleEigengene`, the `group.by.vars` branch, `RunHarmony` call, sign rule, `SetMEs`/`orderMEs` |
+| `R/getters_and_setters.R` | 860 to 889 (`GetHubGenes`), 906 to 953 (`SetMEs`, `GetMEs`), 954 to 990 (`SetMELoadings`, `GetMELoadings`) | `sed`, `grep` | which MEs are returned, hub ranking |
+| `R/ModuleConnectivity.R` | 13, 48, 60 to 72, 125 to 140 | `sed`, `grep` | default of `harmonized`, which MEs feed kME |
+| `R/ReassignModules.R` | 8, 20 to 60 (comment lines filtered out), 110 to 121, 215 to 245 | `sed`, `grep` | which MEs feed reassignment |
+
+### Installed packages (not under `references/`; the pinned library `projects/tmp/r-lib`)
+
+| Package | What was run | Result recorded |
+|---|---|---|
+| harmony 2.0.5 | `Rscript`: `names(formals(...))` of `RunHarmony.Seurat` and `RunHarmony.default`; `deparse(body(RunHarmony.default))` filtered by `grep` for `nclust`, `theta`, `lambda`, `sigma`, `tau`, `do_pca`, `cos`, `scale` | argument names; defaults `sigma = 0.1`, `max_iter = 10`, `theta`, `lambda`, `nclust` rules in the body. The function body was displayed only where the pattern matched |
+| Seurat 6.0.1 | `formals(getS3method("RunPCA", "Seurat"))`; a `RunPCA` run on a random 30-gene by 200-cell count matrix | `npcs = 50`, `weight.by.var = TRUE`; 29 PCs returned for 30 features |
+| Zhou 2020 control object | `readRDS` of `~/.cache/bixverse-data/hdwgcna/Zhou_2020_control.rds`, `table(o$Sample)`, `table(o$cell_type)[1:6]` | sample and cell-type counts |
+
+### Files of this repository read (for the API and call paths, not references)
+
+`crates/bixverse-sc/src/sc_batch_correction/{harmony_v2,harmony,harmony_core,mod}.rs`, `crates/bixverse-sc/src/mc_generation/hdwgcna_modules.rs`, `crates/bixverse-methods/src/methods/{hdwgcna,module_programmes,dynamic_tree_cut}.rs`, `crates/bixverse-sc/examples/hdwgcna_zhou_modules.rs`, `dev/hdwgcna_phase2_reference.R`, `dev/export_hdwgcna_zhou.R`, `dev/gen_hdwgcna_fixtures.R`, `dev/hdwgcna/regen_*.sh`, `dev/hdwgcna/r-env/versions.tsv`.
+
+Not read in this session: py-hdWGCNA, WGCNA, WGCNA_rs, dynamicTreeCut, and the source of harmony and Seurat beyond what is listed.
