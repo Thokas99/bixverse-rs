@@ -712,7 +712,7 @@ pub fn compute_objective<F: BixverseFloat + Send + Sync>(
 /// ### Returns
 ///
 /// `Ok(())`, or [`CoreErrors::InvalidArgument`] naming the first bad argument.
-fn check_solver_args(
+pub fn check_solver_args(
     shape: (usize, usize),
     k: usize,
     max_iter: usize,
