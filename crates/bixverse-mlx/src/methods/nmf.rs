@@ -322,7 +322,8 @@ impl HalsKernels {
     /// X[i, s]) / G[r, r])` for every `r` in order. Covers the H sweep with
     /// `X = H^T`, `G = W^T W`, `P = (W^T V)^T`, and the W sweep with `X = W`,
     /// `G = H H^T`, `P = V H^T`. A component with a non-positive Gram diagonal
-    /// is skipped, as on the CPU.
+    /// is skipped. The CPU sweeps write `eps` there instead, so the two differ on
+    /// a fully collapsed component.
     ///
     /// ### Params
     ///
@@ -968,7 +969,7 @@ pub fn stabilised_nmf_mlx(
     for i in 0..n_runs {
         let opts_i = HalsOpts {
             init: NmfInit::Random {
-                seed: base_seed + i as u64,
+                seed: base_seed.wrapping_add(i as u64),
             },
             ..opts.clone()
         };

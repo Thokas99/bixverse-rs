@@ -1,6 +1,7 @@
 //! GPU HALS NMF: solver, backends and restarts.
 //!
-//! Mirrors [`bixverse_methods::methods::nmf_hals`] iteration for iteration, but keeps `V`,
+//! Mirrors [`bixverse_methods::methods::nmf_hals`] iteration for iteration (except on a
+//! component with a zero Gram diagonal, which the CPU floors at `eps` and the GPU skips), but keeps `V`,
 //! `W`, `H` and every intermediate on the device for the whole solve. Only the
 //! objective comes back, once per convergence check, as a small partials vector
 //! the host finishes in f64.
@@ -878,7 +879,7 @@ where
     for i in 0..n_runs {
         let opts_i = HalsOpts {
             init: NmfInit::Random {
-                seed: base_seed + i as u64,
+                seed: base_seed.wrapping_add(i as u64),
             },
             ..opts.clone()
         };

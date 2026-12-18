@@ -964,7 +964,8 @@ where
 /// ### Params
 ///
 /// * `v` - Input matrix backend.
-/// * `k_range` - Ranks to evaluate. Must be non-empty, every entry at least 2.
+/// * `k_range` - Ranks to evaluate. Must be non-empty, every entry at least 2
+///   and at most `min(m, n)`.
 /// * `n_runs` - Restarts per k. Must be at least 2.
 /// * `base_seed` - Seed offset. Rank `k` restarts from seed
 ///   `base_seed.wrapping_add(k * n_runs)`, so ranks never share a restart and a
@@ -1000,6 +1001,14 @@ where
     }
     if let Some(&k) = k_range.iter().find(|&&k| k < 2) {
         return Err(MethodsErrors::NmfConsensusInvalidK { k });
+    }
+    // Reject an impossible rank before any restart runs, not midway through.
+    let (m, n) = v.shape();
+    if let Some(&k) = k_range.iter().find(|&&k| k > m.min(n)) {
+        return Err(MethodsErrors::Core(CoreErrors::InvalidArgument(format!(
+            "NMF: k = {k} exceeds min(m, n) = {}",
+            m.min(n)
+        ))));
     }
 
     let params = params.unwrap_or_default();

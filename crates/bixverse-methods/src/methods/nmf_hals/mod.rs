@@ -949,7 +949,7 @@ where
             .map(|i| {
                 let opts_i = HalsOpts {
                     init: NmfInit::Random {
-                        seed: base_seed + i as u64,
+                        seed: base_seed.wrapping_add(i as u64),
                     },
                     ..opts.clone()
                 };
@@ -1333,20 +1333,20 @@ mod tests {
         let opts = HalsOpts::<f64>::new(60, 1e-6, 1e-12, 5, NmfInit::Nndsvd);
 
         let single = nmf_hals(&input, 4, &opts, 0).unwrap();
-        assert_eq!(single.final_loss.to_bits(), 4651834230142658904);
+        assert_rel(single.final_loss, f64::from_bits(4651834230142658904));
         assert_eq!(single.n_iter, 60);
 
         let restarts = stabilised_nmf(&input, 4, 4, 7, &opts, 0).unwrap();
-        let bits: Vec<u64> = restarts.losses.iter().map(|l| l.to_bits()).collect();
-        assert_eq!(
-            bits,
-            [
-                4652037636924052272,
-                4651841454221381416,
-                4651991992039065600,
-                4651940332472103712
-            ]
-        );
+        let expected = [
+            4652037636924052272u64,
+            4651841454221381416,
+            4651991992039065600,
+            4651940332472103712,
+        ];
+        assert_eq!(restarts.losses.len(), expected.len());
+        for (l, b) in restarts.losses.iter().zip(expected) {
+            assert_rel(*l, f64::from_bits(b));
+        }
 
         let cons = nmf_consensus(&input, 3, 6, 11, &opts, None, 0).unwrap();
         let labels: Vec<usize> = cons.clusters.labels.iter().map(|l| l.unwrap()).collect();
@@ -1354,8 +1354,18 @@ mod tests {
             labels,
             [2, 0, 1, 2, 1, 0, 0, 1, 2, 0, 2, 1, 1, 0, 2, 2, 0, 1]
         );
-        assert_eq!(cons.clusters.stability.to_bits(), 4605187366728236789);
-        assert_eq!(cons.error.to_bits(), 4594769138845319200);
+        assert_rel(cons.clusters.stability, f64::from_bits(4605187366728236789));
+        assert_rel(cons.error, f64::from_bits(4594769138845319200));
+    }
+
+    /// Relative 1e-6: loose enough for BLAS / FMA / SIMD-width drift across
+    /// machines (the values were bit-identical through every PR 0 commit on
+    /// x86), tight enough that any real behaviour change fails.
+    fn assert_rel(got: f64, want: f64) {
+        assert!(
+            (got - want).abs() <= 1e-6 * want.abs(),
+            "golden drift: got {got:e}, want {want:e}"
+        );
     }
 
     /// A dense backend whose SVD reports exactly zero singular values past

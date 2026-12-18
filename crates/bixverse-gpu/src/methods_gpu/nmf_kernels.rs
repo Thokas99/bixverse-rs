@@ -82,8 +82,9 @@ pub fn sweep_tier(k: usize) -> Option<(u32, u32)> {
 /// because `G` is symmetric, so `G[r, :]` and `G[:, r]` are the same vector.
 ///
 /// A component whose Gram diagonal is not positive is skipped rather than
-/// floored, matching the CPU path. That is only reachable from a fully
-/// collapsed component.
+/// floored. The CPU sweeps write `eps` there instead (so NNDSVD's dead
+/// components revive on the CPU); the GPU keeps the skip, so the two differ
+/// only on a fully collapsed component.
 ///
 /// ### Params
 ///
@@ -748,7 +749,11 @@ mod tests {
 
         hals_sweep_cols(&mut w, d.as_ref(), c.as_ref(), eps);
         for i in 0..m {
-            // The CPU floored the dead column; put the skipped value back.
+            // The CPU floored the dead column; put the skipped value back. The
+            // live columns only match because `d` is the identity here, so the
+            // floored dead column cannot feed later components. This test pins
+            // the CPU/GPU divergence on dead components; update it if the
+            // kernel ever writes `eps` too.
             w[(i, 2)] = w_flat[i * k + 2];
         }
         assert_close(&got, &to_row_major(w.as_ref()), 1e-5);
