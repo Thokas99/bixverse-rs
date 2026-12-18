@@ -812,7 +812,8 @@ where
         }
     }
 
-    if !n_iter.is_multiple_of(opts.check_every) {
+    // `n_iter == 0` (no iterations) leaves nothing evaluated; 0 is a multiple of everything.
+    if n_iter == 0 || !n_iter.is_multiple_of(opts.check_every) {
         gram_wt_w(w.as_ref(), &mut wtw);
         v.wt_v(w.as_ref(), &mut wtv);
         gram_h_ht(h.as_ref(), &mut hht);
@@ -1373,6 +1374,19 @@ mod tests {
             );
             assert!((0..n).any(|j| res.h[(c, j)] > 0.0), "H row {c} is all zero");
         }
+        assert!(res.final_loss.is_finite());
+    }
+
+    /// With no iterations the loss of the initialisation is still reported, not infinity.
+    #[test]
+    fn zero_iterations_report_a_finite_loss() {
+        let v_mat: Mat<f64> = Mat::from_fn(10, 8, |i, j| (i + 2 * j + 1) as f64);
+        let input = DenseInput::new(v_mat.as_ref()).unwrap();
+        let opts = HalsOpts::<f64>::new(0, 1e-6, 1e-12, 5, NmfInit::Nndsvd);
+
+        let res = nmf_hals(&input, 2, &opts, 0).unwrap();
+
+        assert_eq!(res.n_iter, 0);
         assert!(res.final_loss.is_finite());
     }
 }
