@@ -903,10 +903,11 @@ pub struct StabilisedNmfResult<F: BixverseFloat> {
 ///
 /// Runs `nmf_hals` `n_runs` times with random initialisations seeded by
 /// `base_seed + i` and column-binds the resulting `W` matrices for downstream
-/// consensus clustering. Outer parallelism is capped at
-/// `min(n_runs, max(cores / 2, 1))` to leave headroom for the inner
-/// parallelism inside HALS. The `init` field of `opts` is ignored; random
-/// init is always used.
+/// consensus clustering. The restarts run in the caller's rayon pool, with no
+/// pool of their own: the restart level and the inner HALS products share the
+/// same threads and work stealing divides them, so a caller that limits its
+/// pool limits this function too. `W` and `H` do not depend on the pool size.
+/// The `init` field of `opts` is ignored; random init is always used.
 ///
 /// ### Params
 ///
@@ -942,36 +943,27 @@ where
     check_solver_args(v.shape(), k, opts.max_iter, opts.check_every)?;
 
     let verbosity = parse_verbosity_level(verbose);
-    let cores = rayon::current_num_threads();
-    let n_outer = n_runs.min((cores / 2).max(1));
 
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(n_outer)
-        .build()
-        .expect("failed to build thread pool for stabilised NMF");
+    let runs: Vec<NmfResult<F>> = (0..n_runs)
+        .into_par_iter()
+        .map(|i| {
+            let opts_i = HalsOpts {
+                init: NmfInit::Random {
+                    seed: base_seed.wrapping_add(i as u64),
+                },
+                ..opts.clone()
+            };
+            let inner_verbose = verbose.saturating_sub(1);
 
-    let runs: Vec<NmfResult<F>> = pool.install(|| {
-        (0..n_runs)
-            .into_par_iter()
-            .map(|i| {
-                let opts_i = HalsOpts {
-                    init: NmfInit::Random {
-                        seed: base_seed.wrapping_add(i as u64),
-                    },
-                    ..opts.clone()
-                };
-                let inner_verbose = verbose.saturating_sub(1);
+            let res = nmf_hals(v, k, &opts_i, inner_verbose);
 
-                let res = nmf_hals(v, k, &opts_i, inner_verbose);
+            if verbosity.normal_verbosity() {
+                println!(" Finished stabilised NMF run: {}", i + 1);
+            }
 
-                if verbosity.normal_verbosity() {
-                    println!(" Finished stabilised NMF run: {}", i + 1);
-                }
-
-                res
-            })
-            .collect::<Result<Vec<_>, _>>()
-    })?;
+            res
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
     let (m, _) = v.shape();
 
@@ -1242,7 +1234,7 @@ mod tests {
         }
     }
 
-    /// The same base seed reproduces identical losses and W blocks, despite the outer thread pool.
+    /// The same base seed reproduces identical losses and W blocks, whatever order the restarts run in.
     #[test]
     fn stabilised_nmf_deterministic_with_same_seed() {
         let (m, n, k) = (10, 8, 2);
