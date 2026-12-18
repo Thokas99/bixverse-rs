@@ -104,7 +104,7 @@ the scDblFinder cxds scores and kBET with two batches.
 - The cxds pair scores of scDblFinder use the correct normal tail. cxds scores
   and the doublet calls built on them can differ at the same seed.
 - kBET with two batches caps Yates' correction at the deviation, as R's
-  `chisq.test` does, so a rare batch no longer causes false rejections.
+  `chisq.test` does, so a very rare batch no longer causes false rejections.
   Statistics and p-values differ. With more batches only tiny p-values do.
 - `hypergeom_pval` returns 1 instead of NaN for thresholds below the smallest
   possible overlap. The enrichment functions never asked for those.
