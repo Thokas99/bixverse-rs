@@ -1257,7 +1257,12 @@ pub fn nmf_consensus_mlx(
 /// * `v` - Device-resident `V`
 /// * `k_range` - Ranks to evaluate, non-empty, every entry at least two
 /// * `n_runs` - Restarts per rank, at least two
-/// * `base_seed` - Seed offset; each rank gets a disjoint block of seeds
+/// * `base_seed` - Seed offset. Rank `k` restarts from seed
+///   `base_seed.wrapping_add(k * n_runs)`, so ranks never share a restart and a
+///   row does not depend on where `k` sits in `k_range`. To reproduce the row
+///   for `k`, call [`nmf_consensus_mlx`] with `base_seed` set to
+///   `base_seed.wrapping_add((k * n_runs) as u64)` and the same `n_runs`, `opts`
+///   and `params`.
 /// * `opts` - Solver options; the `init` field is ignored by the restarts
 /// * `params` - Optional [`ConsensusParams`], defaulted if `None`
 /// * `verbose` - `0` silent, `1` normal, `2` detailed
@@ -1309,7 +1314,7 @@ pub fn nmf_k_sweep_mlx(
             );
         }
 
-        let seed = base_seed + (i * n_runs) as u64;
+        let seed = base_seed.wrapping_add((k * n_runs) as u64);
         let restarts = stabilised_nmf_mlx(v, k, n_runs, seed, opts, inner_verbose)?;
 
         // Every pooled component the filter did not keep counts as dropped.

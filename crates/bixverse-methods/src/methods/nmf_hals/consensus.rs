@@ -966,8 +966,12 @@ where
 /// * `v` - Input matrix backend.
 /// * `k_range` - Ranks to evaluate. Must be non-empty, every entry at least 2.
 /// * `n_runs` - Restarts per k. Must be at least 2.
-/// * `base_seed` - Seed offset. Each k gets a disjoint block of seeds, so two
-///   ranks never share a restart.
+/// * `base_seed` - Seed offset. Rank `k` restarts from seed
+///   `base_seed.wrapping_add(k * n_runs)`, so ranks never share a restart and a
+///   row does not depend on where `k` sits in `k_range`. To reproduce the row
+///   for `k`, call [`nmf_consensus`] with `base_seed` set to
+///   `base_seed.wrapping_add((k * n_runs) as u64)` and the same `n_runs`, `opts`
+///   and `params`.
 /// * `opts` - HALS options. The `init` field is ignored by the restarts.
 /// * `params` - Optional [`ConsensusParams`], defaulted if `None`.
 /// * `verbose` - If `0` -> silent, `1` for normal, `2` for detailed verbosity.
@@ -1018,7 +1022,7 @@ where
             );
         }
 
-        let seed = base_seed + (i * n_runs) as u64;
+        let seed = base_seed.wrapping_add((k * n_runs) as u64);
         let restarts = stabilised_nmf(v, k, n_runs, seed, opts, verbose.saturating_sub(1))?;
 
         // Every pooled component the filter did not keep counts as dropped.
@@ -1653,6 +1657,30 @@ mod tests {
         }
     }
 
+    /// A sweep row is reproduced by `nmf_consensus` at the seed the sweep docs
+    /// name, and does not depend on where k sits in the range.
+    #[test]
+    fn k_sweep_row_is_reproduced_by_nmf_consensus() {
+        let (k, n_runs, base_seed) = (3usize, 3usize, 5u64);
+        let v = rank_k_input(30, 24, 3);
+        let input = DenseInput::new(v.as_ref()).unwrap();
+        let opts = test_opts();
+
+        let wide = nmf_k_sweep(&input, &[2, 3, 4], n_runs, base_seed, &opts, None, 0).unwrap();
+        let alone = nmf_k_sweep(&input, &[3], n_runs, base_seed, &opts, None, 0).unwrap();
+        assert_eq!(wide[1].stability.to_bits(), alone[0].stability.to_bits());
+        assert_eq!(wide[1].best_error.to_bits(), alone[0].best_error.to_bits());
+
+        let seed = base_seed.wrapping_add((k * n_runs) as u64);
+        let fit = nmf_consensus(&input, k, n_runs, seed, &opts, None, 0).unwrap();
+        let best = fit.run_errors.iter().copied().fold(f64::INFINITY, f64::min);
+        assert_eq!(
+            wide[1].stability.to_bits(),
+            fit.clusters.stability.to_bits()
+        );
+        assert_eq!(wide[1].best_error.to_bits(), best.to_bits());
+    }
+
     /// When the filter keeps some components, but fewer than k, the failed row must
     /// count every pooled component that did not survive as dropped.
     #[test]
@@ -1661,8 +1689,9 @@ mod tests {
         let v = rank_k_input(25, 18, k);
         let input = DenseInput::new(v.as_ref()).unwrap();
 
-        // The first (and here only) k of a sweep restarts from `base_seed` itself.
-        let restarts = stabilised_nmf(&input, k, n_runs, 0, &test_opts(), 0).unwrap();
+        // The sweep restarts rank k from `base_seed + k * n_runs` (base 0 here).
+        let seed = (k * n_runs) as u64;
+        let restarts = stabilised_nmf(&input, k, n_runs, seed, &test_opts(), 0).unwrap();
         let no_filter = ConsensusParams::<f64>::new(ConsensusTarget::HRows, None, None, 3, 42);
         let densities = consensus_from_restarts(&restarts, k, &no_filter, 0)
             .unwrap()

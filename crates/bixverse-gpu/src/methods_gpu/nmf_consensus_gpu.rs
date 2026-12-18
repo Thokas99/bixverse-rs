@@ -179,7 +179,12 @@ where
 /// * `v` - Device-resident `V`
 /// * `k_range` - Ranks to evaluate, non-empty, every entry at least two
 /// * `n_runs` - Restarts per rank, at least two
-/// * `base_seed` - Seed offset; each rank gets a disjoint block of seeds
+/// * `base_seed` - Seed offset. Rank `k` restarts from seed
+///   `base_seed.wrapping_add(k * n_runs)`, so ranks never share a restart and a
+///   row does not depend on where `k` sits in `k_range`. To reproduce the row
+///   for `k`, call [`nmf_consensus_gpu`] with `base_seed` set to
+///   `base_seed.wrapping_add((k * n_runs) as u64)` and the same `n_runs`, `opts`
+///   and `params`.
 /// * `opts` - Solver options; the `init` field is ignored by the restarts
 /// * `params` - Optional [`ConsensusParams`], defaulted if `None`
 /// * `scratch` - Reusable device buffers, sized for at least `max(k_range)`
@@ -235,7 +240,7 @@ where
             );
         }
 
-        let seed = base_seed + (i * n_runs) as u64;
+        let seed = base_seed.wrapping_add((k * n_runs) as u64);
         let restarts = stabilised_nmf_gpu(
             v,
             k,
@@ -873,6 +878,50 @@ mod tests {
                 assert!(row.stability.is_finite());
             }
         }
+    }
+
+    // The sweep's seed rule is the one its docs state, so `nmf_consensus` at that
+    // seed reproduces the row whatever the position of k in the range.
+    #[test]
+    fn test_k_sweep_row_is_reproduced_by_consensus() {
+        if try_device().is_none() {
+            return;
+        }
+        let (k, n_runs, base_seed) = (3usize, 3usize, 5usize);
+        let v = rank_k_input(30, 20, 3);
+
+        let rows = nmf_k_sweep_run_gpu(
+            v.as_ref(),
+            &[2, 3, 4],
+            "none",
+            Some(test_opts()),
+            None,
+            n_runs,
+            base_seed,
+            WgpuDevice::default().clone().into(),
+            0,
+        )
+        .unwrap();
+
+        let fit = nmf_consensus_run_gpu(
+            v.as_ref(),
+            k,
+            "none",
+            Some(test_opts()),
+            None,
+            n_runs,
+            base_seed + k * n_runs,
+            WgpuDevice::default().clone().into(),
+            0,
+        )
+        .unwrap();
+
+        let best = fit.run_errors.iter().copied().fold(f32::INFINITY, f32::min);
+        assert_eq!(
+            rows[1].stability.to_bits(),
+            fit.clusters.stability.to_bits()
+        );
+        assert_eq!(rows[1].best_error.to_bits(), best.to_bits());
     }
 
     #[test]
