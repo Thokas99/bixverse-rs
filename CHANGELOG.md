@@ -7,7 +7,8 @@ and the sc_analysis::milo module layout, edgeR's quasi-binomial test, UCell,
 and ann-search-rs 0.15.0, manifolds-rs 0.12.0, bonsai-rs 0.5.1 and cnv-sc-rs
 0.3.0. Results can differ at the same seed for k-means and IVF with up to 200
 centroids, Leiden and the sparse PCA, and by ulps for other kNN searches.
-P-values from Z-scores and F-tests differ, mostly in the far tail.
+P-values from Z-scores and F-tests differ, mostly in the far tail, and so do
+the scDblFinder cxds scores and kBET with two batches.
 
 ### Changed
 
@@ -100,6 +101,15 @@ P-values from Z-scores and F-tests differ, mostly in the far tail.
   longer collapse to zero in the far tail. The F statistics are unchanged.
 - `norm_sf` and `norm_cdf` return 0 or 1 at infinity instead of NaN. Other
   values differ by rounding.
+- The cxds pair scores of scDblFinder use the correct normal tail. cxds scores
+  and the doublet calls built on them can differ at the same seed.
+- kBET with two batches caps Yates' correction at the deviation, as R's
+  `chisq.test` does, so a rare batch no longer causes false rejections.
+  Statistics and p-values differ. With more batches only tiny p-values do.
+- `hypergeom_pval` returns 1 instead of NaN for thresholds below the smallest
+  possible overlap. The enrichment functions never asked for those.
+- Hotspot modules find their threshold at very small FDR levels. Results at
+  usual levels are unchanged.
 - The two-group Wilcoxon DGE and the one-vs-rest marker scan use less memory
   on large stores. This does not change results.
 - `upgrade_store_to_v5` writes a gene file it rebuilds from a v5 cell file
