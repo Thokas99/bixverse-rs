@@ -322,7 +322,8 @@ impl HalsKernels {
     /// X[i, s]) / G[r, r])` for every `r` in order. Covers the H sweep with
     /// `X = H^T`, `G = W^T W`, `P = (W^T V)^T`, and the W sweep with `X = W`,
     /// `G = H H^T`, `P = V H^T`. A component with a non-positive Gram diagonal
-    /// is skipped, as on the CPU.
+    /// is skipped. The CPU sweeps write `eps` there instead, so the two differ on
+    /// a fully collapsed component.
     ///
     /// ### Params
     ///
@@ -951,7 +952,8 @@ pub fn nmf_hals_mlx(
 /// ### Returns
 ///
 /// A [`StabilisedNmfResult`] with column-bound `W`, per-run `H`, per-run losses
-/// and convergence flags, and the index of the lowest-loss run.
+/// and convergence flags, and the index of the lowest-loss run. `InvalidArgument`
+/// for `n_runs == 0`.
 pub fn stabilised_nmf_mlx(
     v: &impl MlxNmfData,
     k: usize,
@@ -960,7 +962,10 @@ pub fn stabilised_nmf_mlx(
     opts: &HalsOpts<f32>,
     verbose: usize,
 ) -> Result<StabilisedNmfResult<f32>, MlxErrors> {
-    assert!(n_runs >= 1, "n_runs must be >= 1");
+    if n_runs == 0 {
+        let err = CoreErrors::InvalidArgument("NMF: n_runs must be at least 1".into());
+        return Err(MethodsErrors::from(err).into());
+    }
     let verbosity = parse_verbosity_level(verbose);
     let inner_verbose = verbose.saturating_sub(1);
 
@@ -968,7 +973,7 @@ pub fn stabilised_nmf_mlx(
     for i in 0..n_runs {
         let opts_i = HalsOpts {
             init: NmfInit::Random {
-                seed: base_seed + i as u64,
+                seed: base_seed.wrapping_add(i as u64),
             },
             ..opts.clone()
         };
@@ -1257,7 +1262,12 @@ pub fn nmf_consensus_mlx(
 /// * `v` - Device-resident `V`
 /// * `k_range` - Ranks to evaluate, non-empty, every entry at least two
 /// * `n_runs` - Restarts per rank, at least two
-/// * `base_seed` - Seed offset; each rank gets a disjoint block of seeds
+/// * `base_seed` - Seed offset. Rank `k` restarts from seed
+///   `base_seed.wrapping_add(k * n_runs)`, so ranks never share a restart and a
+///   row does not depend on where `k` sits in `k_range`. To reproduce the row
+///   for `k`, call [`nmf_consensus_mlx`] with `base_seed` set to
+///   `base_seed.wrapping_add((k * n_runs) as u64)` and the same `n_runs`, `opts`
+///   and `params`.
 /// * `opts` - Solver options; the `init` field is ignored by the restarts
 /// * `params` - Optional [`ConsensusParams`], defaulted if `None`
 /// * `verbose` - `0` silent, `1` normal, `2` detailed
@@ -1309,12 +1319,15 @@ pub fn nmf_k_sweep_mlx(
             );
         }
 
-        let seed = base_seed + (i * n_runs) as u64;
+        let seed = base_seed.wrapping_add((k * n_runs) as u64);
         let restarts = stabilised_nmf_mlx(v, k, n_runs, seed, opts, inner_verbose)?;
 
+        // Every pooled component the filter did not keep counts as dropped.
+        let mut dropped_on_failure = 0;
         let clusters = match consensus_from_restarts(&restarts, k, &params, inner_verbose) {
             Ok(clusters) => Some(clusters),
             Err(MethodsErrors::NmfConsensusTooFewComponents { n_surviving, .. }) => {
+                dropped_on_failure = k * n_runs - n_surviving;
                 if verbosity.normal_verbosity() {
                     println!(
                         "  k = {}: only {} components survived the density filter (need {}); stability not scored",
@@ -1332,7 +1345,10 @@ pub fn nmf_k_sweep_mlx(
             best_error: restarts.losses[restarts.best_idx] / denom,
             median_error: median(&restarts.losses) / denom,
             consensus_failed: clusters.is_none(),
-            n_dropped: clusters.as_ref().map(|c| c.n_dropped).unwrap_or(k * n_runs),
+            n_dropped: clusters
+                .as_ref()
+                .map(|c| c.n_dropped)
+                .unwrap_or(dropped_on_failure),
             n_empty_clusters: clusters.as_ref().map(|c| c.n_empty_clusters).unwrap_or(0),
             n_converged: restarts.converged.iter().filter(|&&c| c).count(),
         });
