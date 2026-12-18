@@ -1,6 +1,6 @@
 # NMF thread scaling: Grams and restart pool
 
-Timings of hals-base (`nmf_hals` as merged in #176) against hals-fast (the same solver with
+Timings of hals-base (`nmf_hals` as merged in #176) against hals-threadfix (the same solver with
 sequential Grams and the restarts in the caller's pool). The raw numbers are in
 `nmf-threads-timings.csv` next to this file.
 
@@ -16,15 +16,15 @@ sequential Grams and the restarts in the caller's pool). The raw numbers are in
   non-zero, dense 2000 x 5000 (D). Iteration counts per fit: 90 (S5), 60 (S10), 70 (D).
 - "fit" is one `nmf_hals` (seed 1000). `n_runs=N` is `stabilised_nmf` with N restarts.
 
-Compares: hals-base (`1192def7`) vs hals-fast. Grams only is the commit that puts `gram_wt_w` and
-`gram_h_ht` on `Par::Seq`; hals-fast also runs the restarts in the caller's pool.
+Compares: hals-base (`1192def7`) vs hals-threadfix. Grams only is the commit that puts `gram_wt_w` and
+`gram_h_ht` on `Par::Seq`; hals-threadfix also runs the restarts in the caller's pool.
 
 Reproduce, on each commit:
 `cargo test --release -p bixverse-methods --features large_scale_diagnostics --test nmf_threads_probe timing -- --nocapture`
 
 ## Results
 
-| case | threads | hals-base | Grams only | hals-fast | Grams only vs hals-base | hals-fast vs hals-base |
+| case | threads | hals-base | Grams only | hals-threadfix | Grams only vs hals-base | hals-threadfix vs hals-base |
 |---|---|---|---|---|---|---|
 | S5 fit | 8 | 1022 | 591 | 541 | 1.73x | 1.89x |
 | S5 n_runs=4 | 8 | 5833 | 5804 | 2187 | 1.00x | 2.67x |
@@ -45,7 +45,7 @@ Reproduce, on each commit:
 | D n_runs=4 | 16 | 566 | 551 | 572 | 1.03x | 0.99x |
 | D n_runs=20 | 16 | 1831 | 1808 | 1713 | 1.01x | 1.07x |
 
-Single-fit time per iteration, hals-base / Grams only / hals-fast (ms): S5 t=8 11.35 / 6.56 / 6.02,
+Single-fit time per iteration, hals-base / Grams only / hals-threadfix (ms): S5 t=8 11.35 / 6.56 / 6.02,
 t=16 11.56 / 5.74 / 5.84; S10 t=8 23.03 / 13.07 / 12.90, t=16 17.34 / 10.78 / 10.66;
 D t=8 2.13 / 2.13 / 2.10, t=16 4.27 / 4.12 / 3.91.
 
