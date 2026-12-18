@@ -952,7 +952,8 @@ pub fn nmf_hals_mlx(
 /// ### Returns
 ///
 /// A [`StabilisedNmfResult`] with column-bound `W`, per-run `H`, per-run losses
-/// and convergence flags, and the index of the lowest-loss run.
+/// and convergence flags, and the index of the lowest-loss run. `InvalidArgument`
+/// for `n_runs == 0`.
 pub fn stabilised_nmf_mlx(
     v: &impl MlxNmfData,
     k: usize,
@@ -961,7 +962,10 @@ pub fn stabilised_nmf_mlx(
     opts: &HalsOpts<f32>,
     verbose: usize,
 ) -> Result<StabilisedNmfResult<f32>, MlxErrors> {
-    assert!(n_runs >= 1, "n_runs must be >= 1");
+    if n_runs == 0 {
+        let err = CoreErrors::InvalidArgument("NMF: n_runs must be at least 1".into());
+        return Err(MethodsErrors::from(err).into());
+    }
     let verbosity = parse_verbosity_level(verbose);
     let inner_verbose = verbose.saturating_sub(1);
 
