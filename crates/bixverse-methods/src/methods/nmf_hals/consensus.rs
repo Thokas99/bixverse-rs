@@ -1681,6 +1681,21 @@ mod tests {
         assert_eq!(wide[1].best_error.to_bits(), best.to_bits());
     }
 
+    /// A k the solver rejects (above min(m, n)) is not a per-k condition the sweep
+    /// records: it aborts the sweep with the solver's error.
+    #[test]
+    fn k_sweep_aborts_on_a_k_above_the_matrix_size() {
+        let v = rank_k_input(25, 18, 2);
+        let input = DenseInput::new(v.as_ref()).unwrap();
+
+        let res = nmf_k_sweep(&input, &[2, 19], 3, 0, &test_opts(), None, 0);
+
+        assert!(matches!(
+            res,
+            Err(MethodsErrors::Core(CoreErrors::InvalidArgument(_)))
+        ));
+    }
+
     /// When the filter keeps some components, but fewer than k, the failed row must
     /// count every pooled component that did not survive as dropped.
     #[test]

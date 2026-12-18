@@ -697,6 +697,37 @@ pub fn compute_objective<F: BixverseFloat + Send + Sync>(
 // Main //
 //////////
 
+/// Reject arguments the solver cannot honour.
+///
+/// ### Params
+///
+/// * `shape` - `(m, n)` of V.
+/// * `k` - Number of components.
+/// * `max_iter` - Maximum number of iterations.
+/// * `check_every` - Cadence of the objective evaluation.
+///
+/// ### Returns
+///
+/// `Ok(())`, or [`CoreErrors::InvalidArgument`] naming the first bad argument.
+fn check_solver_args(
+    shape: (usize, usize),
+    k: usize,
+    max_iter: usize,
+    check_every: usize,
+) -> Result<(), MethodsErrors> {
+    let max_k = shape.0.min(shape.1);
+    let problem = if k == 0 || k > max_k {
+        format!("NMF: k must be between 1 and min(m, n) = {max_k}, got {k}")
+    } else if max_iter == 0 {
+        "NMF: max_iter must be at least 1".to_string()
+    } else if check_every == 0 {
+        "NMF: check_every must be at least 1".to_string()
+    } else {
+        return Ok(());
+    };
+    Err(CoreErrors::InvalidArgument(problem).into())
+}
+
 /// Frobenius HALS NMF.
 ///
 /// Runs HALS on any backend implementing [`NmfInput`]. Initialises W and H via
@@ -715,7 +746,9 @@ pub fn compute_objective<F: BixverseFloat + Send + Sync>(
 /// ### Returns
 ///
 /// An [`NmfResult`] containing W, H, the final reconstruction loss, the iter
-/// count, and whether the relative tolerance was met.
+/// count, and whether the relative tolerance was met. [`CoreErrors::InvalidArgument`]
+/// (wrapped in [`MethodsErrors::Core`]) if `k` is 0 or above `min(m, n)`, or if
+/// `max_iter` or `check_every` is 0.
 pub fn nmf_hals<F, In>(
     v: &In,
     k: usize,
@@ -727,6 +760,7 @@ where
     In: NmfInput<F> + Sync,
 {
     let (m, n) = v.shape();
+    check_solver_args((m, n), k, opts.max_iter, opts.check_every)?;
     let sq_frob = v.sq_frob();
 
     let verbosity = parse_verbosity_level(verbose);
@@ -812,7 +846,8 @@ where
         }
     }
 
-    // `n_iter == 0` (no iterations) leaves nothing evaluated; 0 is a multiple of everything.
+    // Defensive: `check_solver_args` rejects `max_iter = 0`, but 0 is a multiple of
+    // everything, so without this clause a zero-iteration run would report infinity.
     if n_iter == 0 || !n_iter.is_multiple_of(opts.check_every) {
         gram_wt_w(w.as_ref(), &mut wtw);
         v.wt_v(w.as_ref(), &mut wtv);
@@ -876,7 +911,9 @@ pub struct StabilisedNmfResult<F: BixverseFloat> {
 /// ### Returns
 ///
 /// A [`StabilisedNmfResult`] with column-bound `W`, per-run `H`, per-run
-/// losses and convergence flags, and the index of the best run.
+/// losses and convergence flags, and the index of the best run. The same
+/// [`CoreErrors::InvalidArgument`] as [`nmf_hals`] for a bad `k`, `max_iter` or
+/// `check_every`, and for `n_runs == 0`.
 pub fn stabilised_nmf<F, In>(
     v: &In,
     k: usize,
@@ -889,7 +926,10 @@ where
     F: BixverseFloat + Send + Sync,
     In: NmfInput<F> + Sync,
 {
-    assert!(n_runs >= 1, "n_runs must be >= 1");
+    if n_runs == 0 {
+        return Err(CoreErrors::InvalidArgument("NMF: n_runs must be at least 1".into()).into());
+    }
+    check_solver_args(v.shape(), k, opts.max_iter, opts.check_every)?;
 
     let verbosity = parse_verbosity_level(verbose);
     let cores = rayon::current_num_threads();
@@ -1377,16 +1417,39 @@ mod tests {
         assert!(res.final_loss.is_finite());
     }
 
-    /// With no iterations the loss of the initialisation is still reported, not infinity.
+    /// Arguments the solver cannot honour are an `Err`, not a panic, an
+    /// infinite loss or a silently disabled convergence check.
     #[test]
-    fn zero_iterations_report_a_finite_loss() {
+    fn solver_rejects_invalid_arguments() {
         let v_mat: Mat<f64> = Mat::from_fn(10, 8, |i, j| (i + 2 * j + 1) as f64);
         let input = DenseInput::new(v_mat.as_ref()).unwrap();
-        let opts = HalsOpts::<f64>::new(0, 1e-6, 1e-12, 5, NmfInit::Nndsvd);
+        let ok = HalsOpts::<f64>::new(20, 1e-6, 1e-12, 5, NmfInit::Nndsvd);
+        let random = HalsOpts::<f64>::new(20, 1e-6, 1e-12, 5, NmfInit::Random { seed: 1 });
+        let invalid = |r: Result<_, MethodsErrors>| {
+            matches!(r, Err(MethodsErrors::Core(CoreErrors::InvalidArgument(_))))
+        };
 
-        let res = nmf_hals(&input, 2, &opts, 0).unwrap();
+        // k = 0 and k above min(m, n), for both initialisations (random init
+        // used to run on a k above the rank without complaint).
+        assert!(invalid(nmf_hals(&input, 0, &ok, 0).map(|_| ())));
+        assert!(invalid(nmf_hals(&input, 9, &ok, 0).map(|_| ())));
+        assert!(invalid(nmf_hals(&input, 9, &random, 0).map(|_| ())));
+        let mut opts = ok.clone();
+        opts.max_iter = 0;
+        assert!(invalid(nmf_hals(&input, 2, &opts, 0).map(|_| ())));
+        let mut opts = ok.clone();
+        opts.check_every = 0;
+        assert!(invalid(nmf_hals(&input, 2, &opts, 0).map(|_| ())));
+        // k = min(m, n) is still allowed.
+        assert!(nmf_hals(&input, 8, &random, 0).is_ok());
 
-        assert_eq!(res.n_iter, 0);
-        assert!(res.final_loss.is_finite());
+        assert!(invalid(stabilised_nmf(&input, 2, 0, 0, &ok, 0).map(|_| ())));
+        assert!(invalid(stabilised_nmf(&input, 0, 2, 0, &ok, 0).map(|_| ())));
+        assert!(invalid(stabilised_nmf(&input, 9, 2, 0, &ok, 0).map(|_| ())));
+        let mut opts = ok.clone();
+        opts.max_iter = 0;
+        assert!(invalid(
+            stabilised_nmf(&input, 2, 2, 0, &opts, 0).map(|_| ())
+        ));
     }
 }
