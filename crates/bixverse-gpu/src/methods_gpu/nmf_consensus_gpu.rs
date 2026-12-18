@@ -31,8 +31,8 @@ use bixverse_methods::methods::nmf_hals::nmf_preprocessing::{
 };
 use bixverse_methods::methods::nmf_hals::sparse::SparseInput;
 use bixverse_methods::methods::nmf_hals::{
-    HalsOpts, NmfResult, StabilisedNmfResult, nmf_preprocessing::nmf_process_dense,
-    nmf_preprocessing::nmf_process_sparse,
+    HalsOpts, NmfResult, StabilisedNmfResult, check_solver_args,
+    nmf_preprocessing::nmf_process_dense, nmf_preprocessing::nmf_process_sparse,
 };
 
 /////////////
@@ -226,6 +226,10 @@ where
     }
     if let Some(&k) = k_range.iter().find(|&&k| k < 2) {
         return Err(MethodsErrors::NmfConsensusInvalidK { k }.into());
+    }
+    // Reject an impossible rank before any restart runs, not midway through.
+    for &k in k_range {
+        check_solver_args(v.shape(), k, opts.max_iter, opts.check_every)?;
     }
 
     let params = params.unwrap_or_default();

@@ -33,7 +33,8 @@ use bixverse_methods::methods::nmf_hals::nmf_preprocessing::{
 };
 use bixverse_methods::methods::nmf_hals::sparse::SparseInput;
 use bixverse_methods::methods::nmf_hals::{
-    HalsOpts, NmfInit, NmfInput, NmfResult, StabilisedNmfResult, nndsvd_from_svd, random_init,
+    HalsOpts, NmfInit, NmfInput, NmfResult, StabilisedNmfResult, check_solver_args,
+    nndsvd_from_svd, random_init,
 };
 
 ////////////
@@ -818,6 +819,8 @@ impl MlxNmfSolve {
 /// ### Errors
 ///
 /// * `MlxNmfRankTooLarge` if `k` is zero or above [`NMF_MAX_RANK`].
+/// * `InvalidArgument` if `k` is above `min(m, n)`, or if `max_iter` or
+///   `check_every` is 0, as on the CPU.
 /// * `NmfRankTooLarge` if NNDSVD is requested and `V` has fewer than `k`
 ///   singular values.
 /// * `MlxError` from the device path.
@@ -829,6 +832,7 @@ pub fn nmf_hals_mlx_device(
 ) -> Result<MlxNmfSolve, MlxErrors> {
     check_rank(k)?;
     let (m, n) = v.shape();
+    check_solver_args((m, n), k, opts.max_iter, opts.check_every)?;
     let sq_frob = v.sq_frob();
     let verbosity = parse_verbosity_level(verbose);
 
@@ -884,9 +888,7 @@ pub fn nmf_hals_mlx_device(
         }
     }
 
-    // `n_iter == 0` when `max_iter` is zero, and zero is a multiple of
-    // everything, so without the first clause the loss stays at infinity.
-    if n_iter == 0 || !n_iter.is_multiple_of(opts.check_every) {
+    if !n_iter.is_multiple_of(opts.check_every) {
         final_loss = objective(v, &w, &h_t, k)?;
     }
     eval_all(&[&w, &h_t], false)?;
@@ -953,7 +955,7 @@ pub fn nmf_hals_mlx(
 ///
 /// A [`StabilisedNmfResult`] with column-bound `W`, per-run `H`, per-run losses
 /// and convergence flags, and the index of the lowest-loss run. `InvalidArgument`
-/// for `n_runs == 0`.
+/// for `n_runs == 0` and for the arguments [`nmf_hals_mlx_device`] rejects.
 pub fn stabilised_nmf_mlx(
     v: &impl MlxNmfData,
     k: usize,
@@ -1300,6 +1302,11 @@ pub fn nmf_k_sweep_mlx(
     }
     if let Some(&k) = k_range.iter().find(|&&k| k < 2) {
         return Err(MethodsErrors::NmfConsensusInvalidK { k }.into());
+    }
+    // Reject an impossible rank before any restart runs, not midway through.
+    for &k in k_range {
+        check_rank(k)?;
+        check_solver_args(v.shape(), k, opts.max_iter, opts.check_every)?;
     }
 
     let params = params.unwrap_or_default();
@@ -1890,19 +1897,44 @@ mod tests {
         }
     }
 
+    /// Arguments the solver cannot honour are an `Err`, as on the CPU.
     #[test]
-    fn test_zero_iterations_reports_a_finite_loss() {
+    fn test_rejects_invalid_arguments() {
         let (m, n, k) = (30usize, 20usize, 3usize);
         let v = build_v(m, n, k);
         let input = MlxDenseNmfInput::new(v.as_ref()).unwrap();
-        let opts = HalsOpts::<f32> {
-            max_iter: 0,
+        let ok = HalsOpts::<f32> {
+            max_iter: 20,
             init: NmfInit::Random { seed: 1 },
             ..HalsOpts::default()
         };
-        let res = nmf_hals_mlx(&input, k, &opts, 0).unwrap();
-        assert_eq!(res.n_iter, 0);
-        assert!(res.final_loss.is_finite());
+        let zero_iter = HalsOpts {
+            max_iter: 0,
+            ..ok.clone()
+        };
+        let no_check = HalsOpts {
+            check_every: 0,
+            ..ok.clone()
+        };
+        let invalid = |e: MlxErrors| {
+            matches!(
+                e,
+                MlxErrors::Methods(MethodsErrors::Core(CoreErrors::InvalidArgument(_)))
+            )
+        };
+
+        for (k, opts) in [(n + 1, &ok), (k, &zero_iter), (k, &no_check)] {
+            assert!(invalid(nmf_hals_mlx(&input, k, opts, 0).err().unwrap()));
+            assert!(invalid(
+                nmf_k_sweep_mlx(&input, &[2, k], 2, 0, opts, None, 0)
+                    .err()
+                    .unwrap()
+            ));
+        }
+        assert!(invalid(
+            stabilised_nmf_mlx(&input, k, 0, 0, &ok, 0).err().unwrap()
+        ));
+        assert!(nmf_hals_mlx(&input, n, &ok, 0).is_ok());
     }
 
     /// Exact rank-k product with clearly separated components.
