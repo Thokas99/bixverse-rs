@@ -1319,6 +1319,51 @@ mod tests {
         assert!(max_diff > 1e-6, "init field was not overridden to Random");
     }
 
+    /// Random-init fits are bitwise identical for any pool size, dense and
+    /// sparse, for a single fit and for the restart loop.
+    #[test]
+    fn random_init_results_are_bitwise_independent_of_thread_count() {
+        let v = Mat::<f64>::from_fn(300, 200, |i, j| {
+            ((i * 31 + j * 17 + (i * j) % 7) % 13) as f64 / 3.0 + 0.1
+        });
+        let dense = DenseInput::new(v.as_ref()).unwrap();
+        let csr = CompressedSparseData2::<f64, f64>::from_dense_matrix(
+            v.as_ref(),
+            CompressedSparseFormat::Csr,
+        );
+        let sparse: SparseInput<f64, f64> = SparseInput::from_primary(&csr).unwrap();
+        let opts = HalsOpts::<f64>::new(30, 1e-9, 1e-12, 5, NmfInit::Random { seed: 5 });
+
+        fn fingerprint<In: NmfInput<f64> + Sync>(
+            input: &In,
+            opts: &HalsOpts<f64>,
+            threads: usize,
+        ) -> (Vec<u64>, Vec<u64>) {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let one = nmf_hals(input, 4, opts, 0).unwrap();
+                let many = stabilised_nmf(input, 4, 6, 9, opts, 0).unwrap();
+                let bits = |m: &Mat<f64>| {
+                    (0..m.ncols())
+                        .flat_map(|j| (0..m.nrows()).map(move |i| (i, j)))
+                        .map(|(i, j)| m[(i, j)].to_bits())
+                        .collect::<Vec<u64>>()
+                };
+                (bits(&one.w), bits(&many.w_all))
+            })
+        }
+
+        let ref_dense = fingerprint(&dense, &opts, 1);
+        let ref_sparse = fingerprint(&sparse, &opts, 1);
+        for t in [2, 4, 16] {
+            assert!(fingerprint(&dense, &opts, t) == ref_dense, "dense t={t}");
+            assert!(fingerprint(&sparse, &opts, t) == ref_sparse, "sparse t={t}");
+        }
+    }
+
     /// Fixed, deterministic, full-rank 40 x 30 input for the golden snapshot.
     fn golden_input() -> Mat<f64> {
         Mat::from_fn(40, 30, |i, j| {
