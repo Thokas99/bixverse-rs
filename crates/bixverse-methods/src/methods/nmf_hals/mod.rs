@@ -67,8 +67,8 @@ pub fn parse_nmf_init(s: &str, seed: usize) -> Option<NmfInit> {
 ///
 /// ### Params
 ///
-/// * `m` - Number of features
-/// * `n` - Number of samples
+/// * `m` - Number of rows of V, the samples (e.g. cells)
+/// * `n` - Number of columns of V, the features (e.g. genes)
 /// * `k` - Number of components to return
 /// * `sq_frob` - The squared Frobenius norm for scaling
 /// * `seed` - Seed for reproducibility
@@ -109,8 +109,8 @@ pub fn random_init<F: BixverseFloat>(
 /// * `svd` - The Singular Value Decomposition results to use for
 ///   initialisation.
 /// * `k` - Number of components to return
-/// * `m` - Number of features
-/// * `n` - Number of samples
+/// * `m` - Number of rows of V, the samples (e.g. cells)
+/// * `n` - Number of columns of V, the features (e.g. genes)
 ///
 /// ### Returns
 ///
@@ -215,7 +215,10 @@ pub fn nndsvd_from_svd<F: BixverseFloat>(
 pub struct HalsOpts<F: BixverseFloat> {
     /// Maximum number of outer iterations.
     pub max_iter: usize,
-    /// Relative objective decrease below which the solver stops.
+    /// Convergence tolerance. Every `check_every` iterations (from the second
+    /// check on) the solver stops if `|loss_prev - loss| / max(||V||_F^2, 1)` is
+    /// below it: the change in the objective as a fraction of the energy of V,
+    /// not of the objective itself.
     pub tol: F,
     /// Floor applied to W and H entries on every sweep.
     pub eps: F,
@@ -281,7 +284,8 @@ where
 pub struct HalsOptsSpec {
     /// Maximum number of outer iterations
     pub max_iter: usize,
-    /// Relative objective decrease below which the solver stops
+    /// Convergence tolerance on `|loss_prev - loss| / max(||V||_F^2, 1)`, see
+    /// [HalsOpts::tol]
     pub tol: f64,
     /// Floor applied to W and H entries on every sweep
     pub eps: f64,
@@ -390,15 +394,14 @@ pub trait NmfInput<F: BixverseFloat> {
     /// * `out` - Output buffer `k x n`. Overwritten on return.
     fn wt_v(&self, w: MatRef<F>, out: &mut Mat<F>);
 
-    /// Gram matrix W^T W.
+    /// Compute V H^T.
     ///
-    /// Computes the symmetric Gram matrix using a triangular matmul, then
-    /// mirrors the lower triangle into the upper half.
+    /// Writes the product `V H^T` into a caller-owned buffer.
     ///
     /// ### Params
     ///
-    /// * `w` - Left factor, shape `m x k`.
-    /// * `out` - Output buffer `k x k`. Overwritten on return.
+    /// * `h` - Right factor, shape `k x n`.
+    /// * `out` - Output buffer `m x k`. Overwritten on return.
     fn v_ht(&self, h: MatRef<F>, out: &mut Mat<F>);
 
     /// Top-k truncated SVD of V.

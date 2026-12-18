@@ -61,7 +61,10 @@ fn resolve_preprocessing(preprocessing: &str) -> NmfPreprocessing {
     })
 }
 
-/// The relative-error denominator, floored at one.
+/// The relative-error denominator: `||V||_F^2`, or one when that is zero (or
+/// not positive), so an all-zero V does not divide by zero. Not floored at one
+/// for a small positive norm; the convergence test uses `max(sq_frob, 1)`
+/// instead.
 ///
 /// ### Params
 ///
@@ -69,7 +72,7 @@ fn resolve_preprocessing(preprocessing: &str) -> NmfPreprocessing {
 ///
 /// ### Returns
 ///
-/// `max(sq_frob, 1)`.
+/// `sq_frob` if it is above zero, otherwise `1`.
 fn error_denominator(sq_frob: f32) -> f32 {
     if sq_frob > 0.0 { sq_frob } else { 1.0 }
 }
