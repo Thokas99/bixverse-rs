@@ -22,6 +22,9 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
   miloR's neighbourhood groups and the expression tests on them.
 - `bv.de.test_proportions`: edgeR's quasi-binomial test on cell population
   proportions per sample.
+- `bv.de.find_markers`, `find_all_markers` and `find_specific_markers` take
+  `tie_correct` for the Wilcoxon test. The default `True` leaves results
+  unchanged, `False` gives scanpy's default.
 - `bv.pathways.ucell` with `UcellParams`: UCell signature scores.
 - `bv.pathways.aucell` and `ucell` take signed sets, `{"pos": [...], "neg":
   [...]}`, and return UCell v2's delta score; `AucellParams.w_neg` weighs the
