@@ -258,7 +258,7 @@ pub fn dge_mann_whitney<'py>(
     let reader = ParallelSparseReader::new(f_path_cell).map_err(BvErr::from)?;
     let res = py
         .detach(|| {
-            calculate_dge_grps_mann_whitney(&reader, &c1, &c2, min_prop, alternative, verbose)
+            calculate_dge_grps_mann_whitney(&reader, &c1, &c2, min_prop, alternative, true, verbose)
         })
         .map_err(BvErr::from)?;
     mann_whitney_dict(py, res)
@@ -293,7 +293,14 @@ pub fn dge_one_vs_rest<'py>(
     let reader = ParallelSparseReader::new(f_path_gene).map_err(BvErr::from)?;
     let arms = py
         .detach(|| {
-            calculate_dge_one_vs_rest_mann_whitney(&reader, &groups, min_prop, alternative, verbose)
+            calculate_dge_one_vs_rest_mann_whitney(
+                &reader,
+                &groups,
+                min_prop,
+                alternative,
+                true,
+                verbose,
+            )
         })
         .map_err(BvErr::from)?;
     let out = PyList::empty(py);
@@ -341,6 +348,7 @@ pub fn dge_one_vs_many<'py>(
                 &references,
                 min_prop,
                 alternative,
+                true,
                 verbose,
             )
         })
