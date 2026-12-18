@@ -1021,6 +1021,8 @@ where
         let seed = base_seed + (i * n_runs) as u64;
         let restarts = stabilised_nmf(v, k, n_runs, seed, opts, verbose.saturating_sub(1))?;
 
+        // Every pooled component the filter did not keep counts as dropped.
+        let mut dropped_on_failure = 0;
         let clusters = match consensus_from_restarts(
             &restarts,
             k,
@@ -1029,6 +1031,7 @@ where
         ) {
             Ok(clusters) => Some(clusters),
             Err(MethodsErrors::NmfConsensusTooFewComponents { n_surviving, .. }) => {
+                dropped_on_failure = k * n_runs - n_surviving;
                 if verbosity.normal_verbosity() {
                     println!(
                         "  k = {}: only {} components survived the density filter (need {}); stability not scored",
@@ -1049,7 +1052,10 @@ where
             best_error: restarts.losses[restarts.best_idx] / denom,
             median_error: median(&restarts.losses) / denom,
             consensus_failed: clusters.is_none(),
-            n_dropped: clusters.as_ref().map(|c| c.n_dropped).unwrap_or(k * n_runs),
+            n_dropped: clusters
+                .as_ref()
+                .map(|c| c.n_dropped)
+                .unwrap_or(dropped_on_failure),
             n_empty_clusters: clusters.as_ref().map(|c| c.n_empty_clusters).unwrap_or(0),
             n_converged: restarts.converged.iter().filter(|&&c| c).count(),
         });
@@ -1645,6 +1651,38 @@ mod tests {
             assert!(entry.best_error.is_finite());
             assert!(entry.median_error.is_finite());
         }
+    }
+
+    /// When the filter keeps some components, but fewer than k, the failed row must
+    /// count every pooled component that did not survive as dropped.
+    #[test]
+    fn k_sweep_counts_dropped_components_on_a_failed_k() {
+        let (k, n_runs) = (3, 4);
+        let v = rank_k_input(25, 18, k);
+        let input = DenseInput::new(v.as_ref()).unwrap();
+
+        // The first (and here only) k of a sweep restarts from `base_seed` itself.
+        let restarts = stabilised_nmf(&input, k, n_runs, 0, &test_opts(), 0).unwrap();
+        let no_filter = ConsensusParams::<f64>::new(ConsensusTarget::HRows, None, None, 3, 42);
+        let densities = consensus_from_restarts(&restarts, k, &no_filter, 0)
+            .unwrap()
+            .local_density;
+        let mut sorted = densities.clone();
+        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        // A threshold that keeps exactly two survivors: some, but fewer than k.
+        let threshold = sorted[1];
+        let n_surviving = densities.iter().filter(|&&d| d <= threshold).count();
+        assert!(
+            n_surviving > 0 && n_surviving < k,
+            "survivors {n_surviving}"
+        );
+
+        let params =
+            ConsensusParams::<f64>::new(ConsensusTarget::HRows, None, Some(threshold), 3, 42);
+        let sweep = nmf_k_sweep(&input, &[k], n_runs, 0, &test_opts(), Some(params), 0).unwrap();
+
+        assert!(sweep[0].consensus_failed);
+        assert_eq!(sweep[0].n_dropped, k * n_runs - n_surviving);
     }
 
     /// Over-pruning is recorded by the sweep but is still an error for a single
