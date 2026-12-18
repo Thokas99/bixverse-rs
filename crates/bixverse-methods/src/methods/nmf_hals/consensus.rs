@@ -1654,6 +1654,8 @@ mod tests {
             // The error columns come from the restarts, so they stay meaningful.
             assert!(entry.best_error.is_finite());
             assert!(entry.median_error.is_finite());
+            // Nothing survives, so every pooled component counts as dropped.
+            assert_eq!(entry.n_dropped, entry.k * 3);
         }
     }
 
