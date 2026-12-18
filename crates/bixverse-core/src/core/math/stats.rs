@@ -4,8 +4,7 @@ use faer::{Mat, linalg::solvers::DenseSolveCore};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
-use statrs::distribution::FisherSnedecor;
-use statrs::distribution::{Continuous, ContinuousCDF, Normal};
+use statrs::distribution::{ContinuousCDF, FisherSnedecor};
 use statrs::function::gamma::ln_gamma;
 
 use crate::core::base::kernel_smooth::bw_sj;
@@ -193,61 +192,28 @@ pub fn get_test_alternative(s: &str) -> Option<TestAlternative> {
 /// ### Params
 ///
 /// * `z_scores` - The Z scores to transform to p-values
+/// * `test_alternative` - `"twosided"`, `"greater"` or `"less"`. Anything else
+///   falls back to two-sided.
 ///
 /// ### Returns
 ///
-/// The p-value vector based on the Z scores (two sided)
+/// The p-value vector based on the Z scores
 pub fn z_scores_to_pval<T>(z_scores: &[T], test_alternative: &str) -> Vec<T>
 where
     T: BixverseFloat,
 {
     let test_alternative = get_test_alternative(test_alternative).unwrap_or_default();
 
-    let normal = Normal::new(0.0, 1.0).unwrap();
-
-    let one = T::one();
-    let two = T::from_usize(2).unwrap();
-    let six = T::from_usize(6).unwrap();
-
     z_scores
         .iter()
-        .map(|&z| match test_alternative {
-            TestAlternative::TwoSided => {
-                let abs_z = z.abs();
-                if abs_z > six {
-                    let abs_z_f64 = abs_z.to_f64().unwrap();
-                    let pdf = T::from_f64(normal.pdf(abs_z_f64)).unwrap();
-                    let p = pdf / abs_z * (one - one / (abs_z * abs_z));
-                    two * p
-                } else {
-                    let abs_z_f64 = abs_z.to_f64().unwrap();
-                    let cdf = T::from_f64(normal.cdf(abs_z_f64)).unwrap();
-                    two * (one - cdf)
-                }
-            }
-            TestAlternative::Greater => {
-                if z > six {
-                    let z_f64 = z.to_f64().unwrap();
-                    let pdf = T::from_f64(normal.pdf(z_f64)).unwrap();
-                    pdf / z * (one - one / (z * z))
-                } else {
-                    let z_f64 = z.to_f64().unwrap();
-                    let cdf = T::from_f64(normal.cdf(z_f64)).unwrap();
-                    one - cdf
-                }
-            }
-            TestAlternative::Less => {
-                let neg_six = -six;
-                if z < neg_six {
-                    let abs_z = z.abs();
-                    let abs_z_f64 = abs_z.to_f64().unwrap();
-                    let pdf = T::from_f64(normal.pdf(abs_z_f64)).unwrap();
-                    pdf / abs_z * (one - one / (abs_z * abs_z))
-                } else {
-                    let z_f64 = z.to_f64().unwrap();
-                    T::from_f64(normal.cdf(z_f64)).unwrap()
-                }
-            }
+        .map(|z| {
+            let z = z.to_f64().unwrap();
+            let p = match test_alternative {
+                TestAlternative::TwoSided => 2.0 * norm_sf(z.abs()),
+                TestAlternative::Greater => norm_sf(z),
+                TestAlternative::Less => norm_sf(-z),
+            };
+            T::from_f64(p).unwrap()
         })
         .collect()
 }
@@ -1994,6 +1960,35 @@ mod tests {
         assert!((pvals_two_sided[1] - 0.05).abs() < 1e-5);
     }
 
+    /// The tails keep their relative accuracy for every alternative.
+    ///
+    /// Reference: mpmath, `erfc(z / sqrt(2)) / 2` at 40 digits.
+    #[test]
+    fn test_z_scores_to_pval_tails() {
+        let reference: [(f64, f64); 8] = [
+            (1.0, 0.15865525393145705),
+            (5.5, 1.8989562465887719e-8),
+            (6.0, 9.86587645037698e-10),
+            (6.25, 2.0522634252189389e-10),
+            (7.0, 1.279812543885835e-12),
+            (10.0, 7.619853024160525e-24),
+            (20.0, 2.7536241186062337e-89),
+            (37.0, 5.725571222524577e-300),
+        ];
+        for (z, p) in reference {
+            let greater = z_scores_to_pval(&[z], "greater")[0];
+            let less = z_scores_to_pval(&[-z], "less")[0];
+            let two_sided = z_scores_to_pval(&[z, -z], "twosided");
+            approx::assert_relative_eq!(greater, p, max_relative = 1e-12);
+            assert_eq!(less, greater);
+            assert_eq!(two_sided, vec![2.0 * greater; 2]);
+        }
+        assert_eq!(
+            z_scores_to_pval(&[f64::INFINITY, f64::NEG_INFINITY], "twosided"),
+            vec![0.0, 0.0]
+        );
+    }
+
     /// Heavy ties must not let the sort order leak into the result.
     ///
     /// `calc_fdr` sorts unstably and in parallel, so tied p-values land in an
@@ -2036,8 +2031,7 @@ mod tests {
         }
     }
 
-    /// The upper-tail p-value must be non-increasing in Z, including across the
-    /// switch at `z = 6` from the CDF to the asymptotic tail.
+    /// The upper-tail p-value must be non-increasing in Z.
     ///
     /// Hotspot's module threshold search skips whole histogram bins on the
     /// strength of this, so a future tweak to the tail approximation that broke
@@ -2049,7 +2043,7 @@ mod tests {
             -8.0, -6.0, -1.0, 0.0, 1.0, 3.0, 5.0, 5.9, 5.9999, 6.0, 6.0001, 6.1, 7.0, 10.0, 20.0,
             37.0, 39.0,
         ];
-        // and a dense sweep either side of the branch
+        // and a dense sweep
         for i in 0..200 {
             zs.push(5.5 + i as f64 * 0.005);
         }
