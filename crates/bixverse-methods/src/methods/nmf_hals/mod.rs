@@ -357,7 +357,10 @@ pub struct NmfResult<F: BixverseFloat> {
     pub final_loss: F,
     /// Number of outer iterations actually performed.
     pub n_iter: usize,
-    /// True if the relative tolerance was met before `max_iter`.
+    /// True if `|loss_prev - loss| / max(||V||_F^2, 1) < tol` at an objective
+    /// check before `max_iter`. The objective is evaluated every `check_every`
+    /// iterations and compared with the previous check, so it needs at least two
+    /// checks; `false` if `max_iter` ran out first.
     pub converged: bool,
 }
 
@@ -749,7 +752,9 @@ pub fn check_solver_args(
 /// ### Returns
 ///
 /// An [`NmfResult`] containing W, H, the final reconstruction loss, the iter
-/// count, and whether the relative tolerance was met. [`CoreErrors::InvalidArgument`]
+/// count, and whether the loss change between two consecutive checks (every
+/// `check_every` iterations), divided by `max(||V||_F^2, 1)`, fell below `tol`.
+/// [`CoreErrors::InvalidArgument`]
 /// (wrapped in [`MethodsErrors::Core`]) if `k` is 0 or above `min(m, n)`, or if
 /// `max_iter` or `check_every` is 0.
 pub fn nmf_hals<F, In>(

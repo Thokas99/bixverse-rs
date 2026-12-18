@@ -164,7 +164,8 @@ impl<F: BixverseFloat> Default for ConsensusParams<F> {
 ///
 /// [ConsensusParamsSpec::into_params] applies the readings of the R binding: a
 /// `density_threshold` of 2 or more switches the filter off, since cosine
-/// distance cannot exceed 2, and `n_neighbours = 0` picks for you. Missing keys
+/// distance cannot exceed 2 (the Python `NmfConsensusParams` validates the
+/// range `[0, 2]`, so from Python only 2 reaches here), and `n_neighbours = 0` picks for you. Missing keys
 /// take the [ConsensusParams] defaults.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -173,7 +174,8 @@ pub struct ConsensusParamsSpec {
     pub consensus_target: String,
     /// Neighbours for the density filter; 0 for the heuristic
     pub n_neighbours: usize,
-    /// Mean cosine distance cutoff; 2 or more disables the filter
+    /// Mean cosine distance cutoff; 2 or more disables the filter here, though
+    /// the Python params only accept values up to 2
     pub density_threshold: f64,
     /// Number of k-means restarts
     pub kmeans_n_init: usize,
