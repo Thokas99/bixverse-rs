@@ -4,7 +4,6 @@ use faer::{Mat, linalg::solvers::DenseSolveCore};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use rayon::prelude::*;
-use statrs::distribution::{ContinuousCDF, FisherSnedecor};
 use statrs::function::gamma::ln_gamma;
 
 use crate::core::base::kernel_smooth::bw_sj;
@@ -489,12 +488,8 @@ where
             return (f_stat, T::one());
         }
 
-        let f_dist = match FisherSnedecor::new(df1_f64, df2_f64) {
-            Ok(d) => d,
-            Err(_) => return (f_stat, T::one()),
-        };
-        let p_value = T::from_f64(1.0 - f_dist.cdf(f_f64)).unwrap();
-        (f_stat, p_value)
+        let p_value = f_sf(f_f64, df1_f64, df2_f64).unwrap_or(1.0);
+        (f_stat, T::from_f64(p_value).unwrap())
     }
 
     /// F-statistic and p-value derived from Wilks' Lambda.
@@ -618,11 +613,7 @@ where
     let df_between_t = T::from_usize(res.df_between).unwrap();
     let df_within_t = T::from_usize(res.df_within).unwrap();
 
-    let f_dist = FisherSnedecor::new(
-        df_between_t.to_f64().unwrap(),
-        df_within_t.to_f64().unwrap(),
-    )
-    .ok();
+    let (df1, df2) = (res.df_between as f64, res.df_within as f64);
 
     for var_idx in 0..res.n_vars {
         let ss_between = res.sscp_between[(var_idx, var_idx)];
@@ -635,11 +626,12 @@ where
         } else {
             let f = ms_between / ms_within;
             let f_f64 = f.to_f64().unwrap();
-            let pv = match (&f_dist, f_f64.is_finite() && f_f64 >= 0.0) {
-                (Some(d), true) => T::from_f64(1.0 - d.cdf(f_f64)).unwrap(),
-                _ => T::one(),
+            let pv = if f_f64.is_finite() {
+                f_sf(f_f64, df1, df2).unwrap_or(1.0)
+            } else {
+                1.0
             };
-            (f, pv)
+            (f, T::from_f64(pv).unwrap())
         };
 
         aov_res.push(AnovaSummary {
@@ -2132,7 +2124,7 @@ mod tests {
     #[test]
     fn test_manova_no_overflow_large_p() {
         // Regression test: previously panicked via det() overflow → NaN →
-        // FisherSnedecor::cdf XOutOfRange. Mimics Mitch ranked-data magnitudes
+        // an out-of-range F statistic. Mimics Mitch ranked-data magnitudes
         // (n ~ 3000, sscp diagonals ~ n^3/12 ~ 2e9).
         let p = 80;
         let n_total = 2949usize;
@@ -2178,10 +2170,32 @@ mod tests {
         assert!((p_w - p_p).abs() < 1e-9);
     }
 
+    /// The F-test p-values survive below the resolution of `1 - cdf`.
+    ///
+    /// R: `pf(200, 1, 50, lower.tail = FALSE)`
+    #[test]
+    fn test_f_test_pvals_far_tail() {
+        let res = ManovaResult::<f64> {
+            sscp_between: Mat::from_fn(1, 1, |_, _| 200.0),
+            sscp_within: Mat::from_fn(1, 1, |_, _| 50.0),
+            sscp_total: Mat::from_fn(1, 1, |_, _| 250.0),
+            df_between: 1,
+            df_within: 50,
+            df_total: 51,
+            n_vars: 1,
+            group_means: vec![vec![0.0], vec![0.0]],
+            overall_mean: vec![0.0],
+        };
+        let expected = 4.192027733793485e-19;
+        assert_relative_eq!(summary_aov(&res)[0].p_val, expected, max_relative = 1e-10);
+        assert_relative_eq!(res.wilks_f_test().1, expected, max_relative = 1e-10);
+        assert_relative_eq!(res.pillai_f_test().1, expected, max_relative = 1e-10);
+    }
+
     /// Regression: a constant column has no within-group variance and used to panic.
     #[test]
     fn test_summary_aov_constant_column() {
-        // ss_within == 0 used to feed NaN into FisherSnedecor and panic.
+        // ss_within == 0 used to feed NaN into the F distribution and panic.
         let p = 2;
         let sscp_within = Mat::from_fn(p, p, |i, j| {
             if i == 0 && j == 0 {
