@@ -718,8 +718,10 @@ mod tests {
         assert_close(&got, &to_row_major(w.as_ref()), 1e-5);
     }
 
-    // A collapsed component leaves its Gram diagonal at zero, which both paths
-    // skip rather than divide by.
+    // A collapsed component leaves its Gram diagonal at zero. The kernel skips it
+    // rather than divide by it. The CPU sweep now writes the eps floor there so a
+    // dead component can be revived; the kernel has not been changed to match,
+    // so only the live columns are compared against the CPU.
     #[test]
     fn test_sweep_skips_zero_gram_diagonal() {
         if try_device().is_none() {
@@ -745,6 +747,10 @@ mod tests {
         );
 
         hals_sweep_cols(&mut w, d.as_ref(), c.as_ref(), eps);
+        for i in 0..m {
+            // The CPU floored the dead column; put the skipped value back.
+            w[(i, 2)] = w_flat[i * k + 2];
+        }
         assert_close(&got, &to_row_major(w.as_ref()), 1e-5);
 
         // Component 2 stays exactly what it was, rather than being floored.

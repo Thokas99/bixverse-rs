@@ -506,6 +506,9 @@ where
             for r in 0..k {
                 let brr = b_rows[r * k + r];
                 if brr <= F::zero() {
+                    // A dead component (zero W column) would stay at 0 for every
+                    // sweep if skipped; the floor lets the next W sweep see it.
+                    col[r] = eps;
                     continue;
                 }
                 let inv_brr = F::one() / brr;
@@ -570,6 +573,10 @@ where
                 for c in 0..k {
                     let dcc = d_cols[c * k + c];
                     if dcc <= F::zero() {
+                        // Same as in the row sweep: revive instead of skipping.
+                        for ii in 0..rows {
+                            scratch[ii * k + c] = eps;
+                        }
                         continue;
                     }
                     let inv_dcc = F::one() / dcc;
@@ -1308,5 +1315,64 @@ mod tests {
         );
         assert_eq!(cons.clusters.stability.to_bits(), 4605187366728236789);
         assert_eq!(cons.error.to_bits(), 4594769138845319200);
+    }
+
+    /// A dense backend whose SVD reports exactly zero singular values past
+    /// `rank`, the way NNDSVD meets a k above the numerical rank. The dense SVD
+    /// itself returns tiny non-zero values there, which would not exercise the
+    /// dead-component path.
+    struct ZeroTailInput<'a> {
+        inner: DenseInput<'a, f64>,
+        rank: usize,
+    }
+
+    impl NmfInput<f64> for ZeroTailInput<'_> {
+        fn shape(&self) -> (usize, usize) {
+            self.inner.shape()
+        }
+        fn sq_frob(&self) -> f64 {
+            self.inner.sq_frob()
+        }
+        fn wt_v(&self, w: MatRef<f64>, out: &mut Mat<f64>) {
+            self.inner.wt_v(w, out)
+        }
+        fn v_ht(&self, h: MatRef<f64>, out: &mut Mat<f64>) {
+            self.inner.v_ht(h, out)
+        }
+        fn top_k_svd(&self, k: usize) -> Result<SvdResults<f64>, MethodsErrors> {
+            let mut svd = self.inner.top_k_svd(k)?;
+            for s in svd.s.iter_mut().skip(self.rank) {
+                *s = 0.0;
+            }
+            Ok(svd)
+        }
+    }
+
+    /// A component NNDSVD leaves at exactly zero (k above the rank) must be
+    /// revived by the sweeps rather than stay dead for the whole fit.
+    #[test]
+    fn nndsvd_dead_components_are_revived() {
+        let (m, n, k, rank) = (12, 10, 4, 2);
+        let w_true: Mat<f64> = Mat::from_fn(m, rank, |i, j| ((i * 3 + j) % 4 + 1) as f64);
+        let h_true: Mat<f64> = Mat::from_fn(rank, n, |i, j| ((i * 2 + j) % 3 + 1) as f64);
+        let v_mat: Mat<f64> = Mat::from_fn(m, n, |i, j| {
+            (0..rank).map(|r| w_true[(i, r)] * h_true[(r, j)]).sum()
+        });
+        let input = ZeroTailInput {
+            inner: DenseInput::new(v_mat.as_ref()).unwrap(),
+            rank,
+        };
+        let opts = HalsOpts::<f64>::new(50, 1e-9, 1e-10, 5, NmfInit::Nndsvd);
+
+        let res = nmf_hals(&input, k, &opts, 0).unwrap();
+
+        for c in 0..k {
+            assert!(
+                (0..m).any(|i| res.w[(i, c)] > 0.0),
+                "W column {c} is all zero"
+            );
+            assert!((0..n).any(|j| res.h[(c, j)] > 0.0), "H row {c} is all zero");
+        }
+        assert!(res.final_loss.is_finite());
     }
 }
