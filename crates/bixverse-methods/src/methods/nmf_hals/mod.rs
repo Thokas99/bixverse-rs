@@ -945,13 +945,10 @@ where
             .into_par_iter()
             .map(|i| {
                 let opts_i = HalsOpts {
-                    max_iter: opts.max_iter,
-                    tol: opts.tol,
-                    eps: opts.eps,
-                    check_every: opts.check_every,
                     init: NmfInit::Random {
                         seed: base_seed + i as u64,
                     },
+                    ..opts.clone()
                 };
                 let inner_verbose = verbose.saturating_sub(1);
 

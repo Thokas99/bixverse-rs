@@ -877,13 +877,10 @@ where
     let mut runs: Vec<NmfResult<f32>> = Vec::with_capacity(n_runs);
     for i in 0..n_runs {
         let opts_i = HalsOpts {
-            max_iter: opts.max_iter,
-            tol: opts.tol,
-            eps: opts.eps,
-            check_every: opts.check_every,
             init: NmfInit::Random {
                 seed: base_seed + i as u64,
             },
+            ..opts.clone()
         };
 
         runs.push(nmf_hals_gpu(v, k, &opts_i, scratch, client, inner_verbose)?);
