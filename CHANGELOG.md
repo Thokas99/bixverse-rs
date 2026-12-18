@@ -95,6 +95,21 @@ centroids, Leiden and the sparse PCA, and by ulps for other kNN searches.
   with the requested codec instead of always lz4. Reads are unchanged.
 - The sparse PCA column statistics no longer depend on how rayon splits the
   rows, so the PCA repeats bit for bit at the same seed.
+- `nmf_k_sweep` seeds the restarts of each rank from the rank itself
+  (`base_seed + k * n_runs`, on CPU, GPU and MLX), so a rank gives the same
+  restarts whatever the range around it. Sweep results differ at the same
+  seed. A rank above `min(m, n)` is rejected before the sweep starts.
+- On a failed rank the sweep reports every unkept component in `n_dropped`,
+  not `k * n_runs`.
+- The CPU HALS sweeps write `eps` into a component whose Gram diagonal is
+  exactly zero, so components that NNDSVD leaves at zero can revive. Only
+  fits from such a start change; GPU and MLX keep the skip.
+- `nmf_hals` and `stabilised_nmf` return `InvalidArgument` for a rank,
+  `max_iter`, `check_every` or `n_runs` they cannot honour instead of
+  panicking or returning an infinite loss. One dense path that raised
+  `NmfRankTooLarge` now raises `InvalidArgument`.
+- NMF restarts inherit every `HalsOpts` field. Docs of the matrix
+  orientation, `v_ht`, `tol`, `SqrtSd` and `error_denominator` are fixed.
 
 ## 0.14.0
 
