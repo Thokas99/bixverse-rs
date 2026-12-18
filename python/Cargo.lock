@@ -782,7 +782,6 @@ dependencies = [
  "rayon",
  "rustc-hash 2.1.4",
  "serde",
- "statrs 0.19.1",
  "thiserror 2.0.21",
  "thousands",
  "wide 1.8.0",
