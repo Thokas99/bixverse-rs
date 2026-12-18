@@ -245,6 +245,8 @@ where
     if q + 1 > upper {
         return T::zero();
     }
+    // at least k - n white balls are drawn, anything below has no mass
+    let lower = (q + 1).max(k.saturating_sub(n));
 
     // ln_gamma likely only supports f64, so convert. The terms that do not
     // depend on `i` are computed once.
@@ -267,16 +269,16 @@ where
         T::from_f64(log_pmf_f64).unwrap()
     };
 
-    let max_log_prob = ((q + 1)..=upper)
+    let max_log_prob = (lower..=upper)
         .map(log_pmf)
         .fold(T::neg_infinity(), |a, b| a.max(b));
 
     let mut sum = T::zero();
-    for i in (q + 1)..=upper {
+    for i in lower..=upper {
         sum += (log_pmf(i) - max_log_prob).exp();
     }
 
-    sum * max_log_prob.exp()
+    (sum * max_log_prob.exp()).min(T::one())
 }
 
 /// Holm-Bonferroni step-down adjustment.
@@ -2168,6 +2170,16 @@ mod tests {
         // Wilks and Pillai F-tests are identical for two groups.
         assert!((f_w - f_p).abs() < 1e-9);
         assert!((p_w - p_p).abs() < 1e-9);
+    }
+
+    /// A draw larger than the black balls forces white ones, so thresholds below
+    /// that are certain rather than NaN.
+    ///
+    /// R: `phyper(q, m, n, k, lower.tail = FALSE)`
+    #[test]
+    fn test_hypergeom_pval_draw_exceeds_black_balls() {
+        assert_relative_eq!(hypergeom_pval::<f64>(1, 15, 5, 10), 1.0, epsilon = 1e-12);
+        assert_relative_eq!(hypergeom_pval::<f64>(0, 5, 0, 3), 1.0, epsilon = 1e-12);
     }
 
     /// The F-test p-values survive below the resolution of `1 - cdf`.
