@@ -53,7 +53,7 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
 - The cxds scores of `bv.doublets.scdblfinder` use the correct normal tail, so
   they and the doublet calls can differ at the same seed.
 - `bv.integrate.calculate_kbet` with two batches no longer rejects because of
-  a rare batch. Scores and p-values differ.
+  a very rare batch. Scores and p-values differ.
 - The Wilcoxon markers (`find_markers`, `find_all_markers`) use less memory
   on large stores. This does not change results.
 - The GPU wheel's sparse PCA runs past the per-array device limit instead of

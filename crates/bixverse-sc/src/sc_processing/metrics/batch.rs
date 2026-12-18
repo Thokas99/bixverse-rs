@@ -67,7 +67,8 @@ pub struct KbetResult {
 ///
 /// Uses Pearson's chi-square with Yates' continuity correction for the
 /// two-batch case (DoF = 1), capped at the deviation itself as in R's
-/// `chisq.test`.
+/// `chisq.test`. The kBET R package does not correct, so it rejects more often
+/// with two batches. With three or more the two agree.
 ///
 /// ### Params
 ///
