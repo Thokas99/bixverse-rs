@@ -3,7 +3,7 @@
 
 use bixverse_core::utils::gemm::gram;
 use faer::linalg::matmul::triangular::BlockStructure;
-use faer::{Accum, Mat, MatRef};
+use faer::{Accum, Mat, MatRef, Par};
 use num_traits::Float;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
@@ -13,7 +13,6 @@ use serde::Deserialize;
 
 use crate::prelude::*;
 use bixverse_core::core::math::pca_svd::SvdResults;
-use bixverse_core::utils::faer_parallelism;
 
 pub mod consensus;
 pub mod dense;
@@ -429,6 +428,8 @@ pub trait NmfInput<F: BixverseFloat> {
 /// Gram matrix W^T W.
 ///
 /// Computes the lower triangle via `gram`, then mirrors it into the upper half.
+/// Runs sequentially: the output is only `k x k`, and fanning that out over
+/// the thread pool costs far more than the product.
 ///
 /// ### Params
 ///
@@ -443,7 +444,7 @@ pub fn gram_wt_w<F: BixverseFloat>(w: MatRef<F>, out: &mut Mat<F>) {
         w.transpose(),
         w,
         F::one(),
-        faer_parallelism(),
+        Par::Seq,
     );
     for j in 0..k {
         for i in 0..j {
@@ -455,6 +456,7 @@ pub fn gram_wt_w<F: BixverseFloat>(w: MatRef<F>, out: &mut Mat<F>) {
 /// Gram matrix H H^T.
 ///
 /// Computes the lower triangle via `gram`, then mirrors it into the upper half.
+/// Runs sequentially, like [gram_wt_w].
 ///
 /// ### Params
 ///
@@ -469,7 +471,7 @@ pub fn gram_h_ht<F: BixverseFloat>(h: MatRef<F>, out: &mut Mat<F>) {
         h,
         h.transpose(),
         F::one(),
-        faer_parallelism(),
+        Par::Seq,
     );
     for j in 0..k {
         for i in 0..j {
