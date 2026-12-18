@@ -1844,8 +1844,8 @@ const Z_HIST_BINS: usize = 1 << 16;
 
 /// Upper edge of the histogram.
 ///
-/// Above roughly `|z| = 38.6` the normal pdf underflows in `f64`, so the
-/// upper-tail p-value is exactly zero and every entry there clears
+/// Above roughly `z = 38.6` the normal upper tail underflows in `f64`, so the
+/// p-value is exactly zero and every entry there clears
 /// Benjamini-Hochberg unconditionally. One open bucket is therefore exact
 /// rather than approximate.
 const Z_HIST_MAX: f64 = 40.0;
