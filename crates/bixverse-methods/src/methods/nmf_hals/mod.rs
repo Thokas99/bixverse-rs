@@ -1265,4 +1265,48 @@ mod tests {
         }
         assert!(max_diff > 1e-6, "init field was not overridden to Random");
     }
+
+    /// Fixed, deterministic, full-rank 40 x 30 input for the golden snapshot.
+    fn golden_input() -> Mat<f64> {
+        Mat::from_fn(40, 30, |i, j| {
+            ((i * 31 + j * 17 + (i * j) % 7) % 13) as f64 / 3.0 + 0.1
+        })
+    }
+
+    /// Snapshot of the solver's exact output on [golden_input]. It pins `nmf_hals`
+    /// (NNDSVD), `stabilised_nmf` and `nmf_consensus` bit for bit, so any change
+    /// to results shows up as a diff here rather than going unnoticed.
+    #[test]
+    fn golden_snapshot() {
+        use crate::methods::nmf_hals::consensus::nmf_consensus;
+
+        let v = golden_input();
+        let input = DenseInput::new(v.as_ref()).unwrap();
+        let opts = HalsOpts::<f64>::new(60, 1e-6, 1e-12, 5, NmfInit::Nndsvd);
+
+        let single = nmf_hals(&input, 4, &opts, 0).unwrap();
+        assert_eq!(single.final_loss.to_bits(), 4651834230142658904);
+        assert_eq!(single.n_iter, 60);
+
+        let restarts = stabilised_nmf(&input, 4, 4, 7, &opts, 0).unwrap();
+        let bits: Vec<u64> = restarts.losses.iter().map(|l| l.to_bits()).collect();
+        assert_eq!(
+            bits,
+            [
+                4652037636924052272,
+                4651841454221381416,
+                4651991992039065600,
+                4651940332472103712
+            ]
+        );
+
+        let cons = nmf_consensus(&input, 3, 6, 11, &opts, None, 0).unwrap();
+        let labels: Vec<usize> = cons.clusters.labels.iter().map(|l| l.unwrap()).collect();
+        assert_eq!(
+            labels,
+            [2, 0, 1, 2, 1, 0, 0, 1, 2, 0, 2, 1, 1, 0, 2, 2, 0, 1]
+        );
+        assert_eq!(cons.clusters.stability.to_bits(), 4605187366728236789);
+        assert_eq!(cons.error.to_bits(), 4594769138845319200);
+    }
 }
