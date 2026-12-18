@@ -107,9 +107,13 @@ centroids, Leiden and the sparse PCA, and by ulps for other kNN searches.
 - `nmf_hals` and `stabilised_nmf` return `InvalidArgument` for a rank,
   `max_iter`, `check_every` or `n_runs` they cannot honour instead of
   panicking or returning an infinite loss. One dense path that raised
-  `NmfRankTooLarge` now raises `InvalidArgument`.
+  `NmfRankTooLarge` now raises `InvalidArgument`. `nmf_hals_gpu` and
+  `stabilised_nmf_gpu` raise the same errors (a GPU run with `max_iter = 0` is
+  now an error, not a zero-iteration result), and `stabilised_nmf_mlx` returns
+  `InvalidArgument` for `n_runs = 0` instead of asserting.
 - NMF restarts inherit every `HalsOpts` field. Docs of the matrix
-  orientation, `v_ht`, `tol`, `SqrtSd` and `error_denominator` are fixed.
+  orientation, `v_ht`, `tol`, `converged`, `SqrtSd`, `density_threshold` and
+  `error_denominator` are fixed.
 
 ## 0.14.0
 
