@@ -639,7 +639,7 @@ pub(crate) fn simes_combine(p_vals: &mut [f64]) -> f64 {
 ///
 /// * `auroc` - AUROC per comparison, each over the kept genes.
 /// * `lfc` - LFC per comparison.
-/// * `z_scores` - Tie-corrected Z-scores per comparison.
+/// * `z_scores` - Z-scores per comparison.
 /// * `prop_ref` - Proportion of reference cells expressing each kept gene.
 /// * `prop_other` - Proportion per comparison group.
 /// * `alternative` - The test alternative.

@@ -47,8 +47,11 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
 - The internal `_bixverse.mc_*` functions take the raw and normalised layers
   (`raw, norm, indices, indptr, shape`); `mc_hvg`, `mc_pca` and
   `mc_scenic_grn` take cell or gene indices instead of a subset matrix.
+- The p-values and FDRs of the Wilcoxon markers (`find_markers`,
+  `find_all_markers`, `find_specific_markers`) and Hotspot are accurate in the
+  far tail, so they differ slightly. Z-scores are unchanged.
 - The Wilcoxon markers (`find_markers`, `find_all_markers`) use less memory
-  on large stores. Results are unchanged.
+  on large stores. This does not change results.
 - The GPU wheel's sparse PCA runs past the per-array device limit instead of
   refusing. Results are unchanged.
 - `bv.io.upgrade_sc_store` writes a gene file it rebuilds from a v5 cell file
