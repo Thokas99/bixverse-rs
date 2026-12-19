@@ -20,7 +20,7 @@ Compares: hals-base (`1192def7`) vs hals-threadfix. Grams only is the commit tha
 `gram_h_ht` on `Par::Seq`; hals-threadfix also runs the restarts in the caller's pool.
 
 Reproduce, on each commit:
-`cargo test --release -p bixverse-methods --features large_scale_diagnostics --test nmf_threads_probe timing -- --nocapture`
+`cargo test --release -p bixverse-methods --features large_scale_diagnostics --test nmf_threads_probe timing -- --ignored --nocapture`
 
 ## Results
 

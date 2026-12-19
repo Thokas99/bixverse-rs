@@ -102,9 +102,10 @@ fn make_dense(m: usize, n: usize, seed: u64) -> Mat<f32> {
 }
 
 /// The machine load, printed with each cell so a busy run can be spotted.
+/// Empty off Linux, where `/proc/loadavg` does not exist.
 fn loadavg() -> String {
     std::fs::read_to_string("/proc/loadavg")
-        .unwrap()
+        .unwrap_or_default()
         .trim()
         .to_string()
 }
@@ -177,6 +178,7 @@ fn run<In: NmfInput<f32> + Sync>(label: &str, v: &In) {
 
 /// Runs the datasets named in `PT_WHICH` (all three by default).
 #[test]
+#[ignore = "minutes-long timing probe: run with --ignored"]
 fn timing() {
     let which = std::env::var("PT_WHICH").unwrap_or_else(|_| "S5,S10,D".into());
     for w in which.split(',') {
