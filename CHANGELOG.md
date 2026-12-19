@@ -92,9 +92,15 @@ the scDblFinder cxds scores and kBET with two batches.
   `CompressedSparseData2::minor_band` split a compressed matrix into blocks
   of bounded non-zeros. `store::plan_nnz_ranges` does the same for rows of a
   store.
+- `SingleCellReading::prefetch_cells` announces the next block of an in-order
+  cell-by-cell scan. A no-op by default.
 
 ### Fixes
 
+- `write_gene_file`, small dense cell and gene reads and the Scrublet and
+  scDblFinder cell scans are faster on stores that do not stay in the page
+  cache (containers, little memory). Not on Windows. Results and files are
+  unchanged.
 - `z_scores_to_pval` is accurate in the far tail. P-values of the Wilcoxon
   DGE, Hotspot and differential correlation differ, Z-scores do not.
 - The MANOVA and ANOVA p-values (`ManovaResult`, `summary_aov`, mitch) no

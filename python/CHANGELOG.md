@@ -74,6 +74,9 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
   `_bixverse.gene_set_perc` takes `f_path_gene` after `f_path_cell`.
 - Loading a CSR h5ad reads the counts one time fewer, and h5 chunks inflate
   through libdeflate. Stores are unchanged.
+- Loading data, Scrublet and scDblFinder are faster on stores that do not stay
+  in the page cache (Docker, little memory). Not on Windows. Stores and results
+  are unchanged.
 - `bv.nmf.nmf_k_sweep` (CPU, GPU, MLX) seeds each rank from the rank, not its
   position in `k_range`. Sweep results differ at the same seed.
 
