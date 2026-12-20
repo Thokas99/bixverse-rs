@@ -849,6 +849,7 @@ version = "0.15.0"
 dependencies = [
  "bixverse-sc-data",
  "document-features",
+ "futures",
  "scx-core",
  "sprs",
  "tempfile",
