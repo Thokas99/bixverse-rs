@@ -50,7 +50,9 @@ save_store(
 )?;
 ```
 
-`write_csr` does the same for a CSR matrix you already hold in memory.
+`save_store_with` takes a `SaveParams` and also writes `layers/<name>`, raw or
+normalised. Each layer is one more pass over the store. `write_csr` does the same
+as `save_store` for a CSR matrix you already hold in memory.
 
-From Python this is `bv.io.save_h5ad` and `bv.io.save_zarr`, both with
-`genes=`.
+From Python this is `bv.io.save_h5ad` and `bv.io.save_zarr`, both with `genes=`
+and `layers=`. They default to normalised `X` and raw `layers["counts"]`.

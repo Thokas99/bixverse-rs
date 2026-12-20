@@ -25,6 +25,9 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
 - `bv.de.find_markers`, `find_all_markers` and `find_specific_markers` take
   `tie_correct` for the Wilcoxon test. The default `True` leaves results
   unchanged, `False` gives scanpy's default.
+- `bv.io.to_anndata` builds an `anndata.AnnData` in memory (new `anndata`
+  extra), and `bv.io.convert` writes a saved experiment directory to h5ad or
+  Zarr. `save_h5ad` and `save_zarr` take `layers=`.
 - `bv.pathways.ucell` with `UcellParams`: UCell signature scores.
 - `bv.pathways.aucell` and `ucell` take signed sets, `{"pos": [...], "neg":
   [...]}`, and return UCell v2's delta score; `AucellParams.w_neg` weighs the
@@ -80,9 +83,13 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
 - `bv.nmf.nmf_k_sweep` (CPU, GPU, MLX) seeds each rank from the rank, not its
   position in `k_range`. Sweep results differ at the same seed.
 - `bv.nmf.stabilised_nmf` and the CPU consensus and sweep run their restarts
-  on every thread of the pool, not half of them: up to 3.2x faster with few
-  restarts, with up to `min(n_runs, threads)` fits in memory at once. Results
-  are unchanged.
+  on every thread of the pool, not half of them, so more fits can be in memory
+  at once. Results are unchanged.
+- Breaking: `bv.io.save_h5ad` and `save_zarr` default to `assay="norm"`, with
+  the raw counts in `layers["counts"]`. `assay="raw"` gives the previous
+  output.
+- `bv.io.save_h5ad` and `save_zarr` keep the previous output when an export
+  fails, and refuse to replace a directory that is not a Zarr store.
 
 ## 0.5.1
 
