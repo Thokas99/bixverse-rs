@@ -1700,7 +1700,8 @@ pub fn generate_single_doublet(
     let combined_lib = (lib_a + lib_b) as f64;
     let mut counts_f64 = vec![0.0f64; n_genes];
 
-    if treatment.adjust_size {
+    // two parents without counts have no size ratio: the plain sum is empty
+    if treatment.adjust_size && combined_lib > 0.0 {
         // Cluster-based size adjustment (R's adjustSize logic)
         //
         // factor = average of:
@@ -2041,9 +2042,39 @@ pub fn mark_sims_from_flagged_origins(
 ///////////
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use approx::assert_relative_eq;
+    use std::{sync::mpsc, thread, time::Duration};
+
+    /// Time a bounded run gets before it counts as hung. Generous, the bodies
+    /// finish far below it in a debug build.
+    const HANG_TIMEOUT: Duration = Duration::from_secs(60);
+
+    /// Run `f` off the test thread and fail when it does not come back.
+    ///
+    /// The run gets its own small rayon pool, so a hang cannot starve the
+    /// other tests of the global one.
+    ///
+    /// ### Params
+    ///
+    /// * `f` - The work to bound
+    ///
+    /// ### Returns
+    ///
+    /// What `f` returned; panics if `f` hung or panicked.
+    pub(crate) fn run_bounded<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .expect("pool builds");
+            let _ = tx.send(pool.install(f));
+        });
+        rx.recv_timeout(HANG_TIMEOUT)
+            .expect("the run hung or panicked")
+    }
 
     /////////////////////
     // Doublet scaling //
@@ -2395,6 +2426,34 @@ mod tests {
 
         assert_eq!(counts, vec![2, 5, 17, 1, 3]);
         assert_eq!(lib, 28);
+    }
+
+    /// Two parents without a count in the selected genes have no library size
+    /// ratio to weigh by. The doublet is empty under every treatment.
+    #[test]
+    fn test_empty_parents_give_an_empty_doublet() {
+        let empty = vec![0u32; 5];
+        for (adjust_size, half_size, resamp) in [
+            (true, false, true),
+            (true, true, true),
+            (true, false, false),
+            (false, false, true),
+        ] {
+            let parent = empty.clone();
+            let (counts, lib) = run_bounded(move || {
+                let cluster_medians: FxHashMap<usize, f64> =
+                    [(0, 1.0), (1, 200.0)].into_iter().collect();
+                let treatment = DoubletTreatment {
+                    adjust_size,
+                    half_size,
+                    resamp,
+                    rng_seed: 42,
+                };
+                generate_single_doublet(&parent, &parent, 0, 0, 0, 1, &cluster_medians, &treatment)
+            });
+            assert_eq!(counts, empty);
+            assert_eq!(lib, 0);
+        }
     }
 
     /// Library size halving should produce ~0.5x the sum.

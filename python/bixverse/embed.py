@@ -26,7 +26,7 @@ umap_xy = sc.cache.embeddings["umap"]
 UMAP and densMAP take `optimiser="sgd_parallel"`, umap-learn's SGD run
 lock-free over all threads (Hogwild!). It is fast and not reproducible: the
 same seed gives a different embedding each run. `n_epochs` defaults to `None`,
-which is 500, or 200 for the SGD optimisers above 10,000 cells.
+which is 500, or 200 above 10,000 cells.
 
 **Gotchas.** With `use_knn=True` (the default for UMAP, densMAP and
 ForceAtlas2) the cached kNN is reused and the neighbour search settings in

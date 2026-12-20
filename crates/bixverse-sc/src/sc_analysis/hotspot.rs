@@ -47,6 +47,10 @@ const PANEL_BYTES_PER_GENE_PER_CELL: f64 = 20.0;
 /// budget still makes progress in reasonably sized steps. Not tuned.
 const MIN_PANEL_GENES: usize = 512;
 
+/// Depth bins the Bernoulli model asks for, before duplicate edges are dropped.
+/// hotspotsc's value, so the detection fit sees the same bins.
+const N_BIN_TARGET: usize = 30;
+
 ///////////
 // Types //
 ///////////
@@ -737,53 +741,58 @@ fn binarise(vals: &mut [f32]) {
 
 /// Quantile-based binning with duplicate edge handling
 ///
-/// Generates quantile-based bins from data, dropping duplicate bin edges when
-/// they would result in empty bins.
+/// The bins of `pandas.qcut(duplicates="drop")`, as hotspotsc 1.1.3 uses it:
+/// linearly interpolated quantile edges, duplicates dropped, bins closed on the
+/// right and the lowest value in the first one. Interpolated edges can leave a
+/// bin empty. Data with a single distinct value gives one bin of zero width.
+///
+/// The edges repeat the floating point steps of pandas 3 and numpy. An edge
+/// that should fall on a data point can land an ulp beside it, which decides the
+/// bin of every cell tied there.
 ///
 /// ### Params
 ///
-/// * `data` - Input data to bin
+/// * `data` - Input data to bin, finite and not empty
 /// * `n_bins` - Target number of bins
 ///
 /// ### Returns
 ///
 /// Tuple of (bin_assignments, bin_edges) where:
 /// - bin_assignments: Vector of bin indices for each data point
-/// - bin_edges: Vector of bin edge values (length = n_bins + 1)
-fn quantile_cut(data: &[f32], n_bins: usize) -> (Vec<usize>, Vec<f32>) {
-    let mut data_sorted = data.to_vec();
-    data_sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+/// - bin_edges: Vector of bin edge values (length = actual number of bins + 1)
+fn quantile_cut(data: &[f64], n_bins: usize) -> (Vec<usize>, Vec<f64>) {
+    let mut sorted = data.to_vec();
+    sorted.sort_unstable_by(f64::total_cmp);
 
-    let n = data_sorted.len();
-    let mut edges = vec![data_sorted[0]];
-
-    for i in 1..n_bins {
-        let idx = (i * n) / n_bins;
-        let value = data_sorted[idx.min(n - 1)];
-
-        if value > *edges.last().unwrap() {
-            edges.push(value);
-        }
-    }
-
-    let max_val = data_sorted[n - 1];
-    if max_val > *edges.last().unwrap() {
-        edges.push(max_val + 1e-6);
-    } else {
-        *edges.last_mut().unwrap() += 1e-6;
-    }
-
-    let n_actual_bins = edges.len() - 1;
-
-    // binary search is faster here...
-    let bin_assignments: Vec<usize> = data
-        .iter()
-        .map(|&x| {
-            edges
-                .partition_point(|&edge| edge <= x)
-                .saturating_sub(1)
-                .min(n_actual_bins - 1)
+    let last = sorted.len() - 1;
+    let step = 1.0 / n_bins as f64;
+    let mut edges: Vec<f64> = (0..=n_bins)
+        .map(|i| {
+            // `qcut` rounds up the quantiles that are not exact in base 2
+            let mut q = i as f64 * step;
+            if q * n_bins as f64 != i as f64 {
+                q = q.next_up();
+            }
+            let pos = q * last as f64;
+            let lo = (pos as usize).min(last);
+            let t = pos - lo as f64;
+            let (a, b) = (sorted[lo], sorted[(lo + 1).min(last)]);
+            // `np.quantile` interpolates from the nearer end
+            if t < 0.5 {
+                a + (b - a) * t
+            } else {
+                b - (b - a) * (1.0 - t)
+            }
         })
+        .collect();
+    edges.dedup();
+    if edges.len() == 1 {
+        edges.push(edges[0]);
+    }
+
+    let bin_assignments = data
+        .iter()
+        .map(|&x| edges.partition_point(|&edge| edge < x).saturating_sub(1))
         .collect();
 
     (bin_assignments, edges)
@@ -820,16 +829,16 @@ pub struct Hotspot<'a, S: SingleCellReading> {
     /// the same reason as `umi_total`, only more so.
     umi_sq_sum: f64,
     /// log10(umi) per cell (hoisted out of the Bernoulli fit).
-    log10_umi: Vec<f32>,
+    log10_umi: Vec<f64>,
     /// Whether the library sizes carry no variance, in which case the Normal
     /// model's regression is degenerate.
     umi_variance_zero: bool,
     /// Per-cell quantile bin on log10(umi); depends only on depth.
     umi_bins: Vec<usize>,
     /// Bin centres for the Bernoulli logistic fit.
-    bin_centers: Vec<f32>,
+    bin_centers: Vec<f64>,
     /// Cells per bin (Laplace-smoothing denominator).
-    bin_totals: Vec<f32>,
+    bin_totals: Vec<f64>,
     /// Number of Bernoulli bins.
     n_bins: usize,
 }
@@ -881,22 +890,21 @@ impl<'a, S: SingleCellReading> Hotspot<'a, S> {
         // Depth-derived quantities are constant across genes; compute once.
         let umi_total = sum_widen_simd_f32(&umi_counts);
         let umi_sq_sum = sum_squared_dev_widen_simd_f32(&umi_counts, 0.0);
-        let log10_umi: Vec<f32> = umi_counts
+        let log10_umi: Vec<f64> = umi_counts
             .iter()
-            .map(|&x| if x > 0.0 { x.log10() } else { 0.0 })
+            .map(|&x| if x > 0.0 { (x as f64).log10() } else { 0.0 })
             .collect();
         let umi_variance_zero =
             sum_squared_dev_widen_simd_f32(&umi_counts, umi_total / n_cells as f64) == 0.0;
 
         // Bernoulli binning depends only on depth, so the (sorting) quantile
         // cut moves out of the per-gene fit.
-        const N_BIN_TARGET: usize = 30;
         let (umi_bins, bin_edges) = quantile_cut(&log10_umi, N_BIN_TARGET);
         let n_bins = bin_edges.len() - 1;
-        let bin_centers: Vec<f32> = (0..n_bins)
+        let bin_centers: Vec<f64> = (0..n_bins)
             .map(|i| (bin_edges[i] + bin_edges[i + 1]) / 2.0)
             .collect();
-        let mut bin_totals = vec![0.0_f32; n_bins];
+        let mut bin_totals = vec![0.0_f64; n_bins];
         for &b in &umi_bins {
             bin_totals[b] += 1.0;
         }
@@ -1265,7 +1273,9 @@ impl<'a, S: SingleCellReading> Hotspot<'a, S> {
     /// Fit the Bernoulli model into scratch.
     ///
     /// Binning, bin centres and bin totals are precomputed in `new`; only the
-    /// per-gene detection counts and the logistic fit happen here.
+    /// per-gene detection counts and the logistic fit happen here. The fit runs
+    /// in `f64`: with library sizes close together the bin centres differ by less
+    /// than `f32` normal equations resolve.
     ///
     /// ### Params
     ///
@@ -1276,20 +1286,25 @@ impl<'a, S: SingleCellReading> Hotspot<'a, S> {
     ///
     /// Nothing; writes `mu`, `var`, `x2` (`x2 == mu`).
     fn fit_bernoulli(&self, gene: &CscGeneChunk, sc: &mut GeneScratch) {
-        let mut bin_detects = vec![0.0_f32; self.n_bins];
+        let mut bin_detects = vec![0.0_f64; self.n_bins];
         for &idx in &gene.indices {
             bin_detects[self.umi_bins[idx as usize]] += 1.0;
         }
 
-        let lbin: Vec<f32> = bin_detects
+        let lbin: Vec<f64> = bin_detects
             .iter()
             .zip(&self.bin_totals)
             .map(|(&d, &t)| logit((d + 1.0) / (t + 2.0)))
             .collect();
-        let coef = linear_regression(&self.bin_centers, &lbin);
+        // one bin carries no trend over depth, so every cell gets its detection rate
+        let coef = if self.n_bins == 1 {
+            (lbin[0], 0.0)
+        } else {
+            linear_regression(&self.bin_centers, &lbin)
+        };
 
         for i in 0..self.n_cells {
-            let p = inv_logit(coef.0 + coef.1 * self.log10_umi[i]);
+            let p = inv_logit(coef.0 + coef.1 * self.log10_umi[i]) as f32;
             sc.mu[i] = p;
             sc.var[i] = p * (1.0 - p);
             sc.x2[i] = p;
@@ -2636,7 +2651,7 @@ mod tests {
     /// Bin edges come out strictly increasing and every point lands in a valid bin index.
     #[test]
     fn quantile_cut_assigns_and_orders() {
-        let data: Vec<f32> = (0..100).map(|i| i as f32).collect();
+        let data: Vec<f64> = (0..100).map(|i| i as f64).collect();
         let (bins, edges) = quantile_cut(&data, 10);
 
         assert_eq!(bins.len(), data.len());
@@ -2647,6 +2662,14 @@ mod tests {
         // every assignment is a valid bin index
         let n_bins = edges.len() - 1;
         assert!(bins.iter().all(|&b| b < n_bins));
+    }
+
+    /// One distinct value still gives one bin, centred on it.
+    #[test]
+    fn quantile_cut_gives_one_bin_for_a_single_value() {
+        let (bins, edges) = quantile_cut(&[3.5; 50], 30);
+        assert_eq!(edges, vec![3.5, 3.5]);
+        assert!(bins.iter().all(|&b| b == 0));
     }
 
     ////////////////////////////
@@ -3089,6 +3112,7 @@ mod tests {
 #[cfg(test)]
 mod driver_tests {
     use super::*;
+    use crate::sc_analysis::hotspot_fixtures::{self as fx, HotspotCase};
     use approx::assert_relative_eq;
     use faer::Mat;
     use tempfile::{NamedTempFile, TempPath};
@@ -3127,7 +3151,7 @@ mod driver_tests {
 
     /// Total counts per cell.
     fn library_sizes(dense: &[Vec<u32>]) -> Vec<f32> {
-        (0..N_CELLS)
+        (0..dense[0].len())
             .map(|cell| dense.iter().map(|gene| gene[cell] as f32).sum())
             .collect()
     }
@@ -3147,7 +3171,13 @@ mod driver_tests {
             }
             indptr.push(data.len() as u64);
         }
-        CompressedSparseData2::new_csc(&data, &indices, &indptr, Some(&data_2), (N_CELLS, N_GENES))
+        CompressedSparseData2::new_csc(
+            &data,
+            &indices,
+            &indptr,
+            Some(&data_2),
+            (lib_sizes.len(), dense.len()),
+        )
     }
 
     /// Write the gene-major and cell-major stores of the disk reference.
@@ -3329,11 +3359,139 @@ mod driver_tests {
         let base = autocor(&to_csc(&dense), &graph, "bernoulli", gp);
         let scaled = autocor(&to_csc(&scaled), &graph, "bernoulli", gp);
         assert_eq!(base.gene_idx, scaled.gene_idx);
-        // the logistic fit runs in f32 and `quantile_cut` nudges its last edge
-        // by an absolute 1e-6, so the binning is only shift-invariant up to
-        // rounding
         for (a, b) in base.z.iter().zip(&scaled.z) {
-            assert_relative_eq!(a, b, max_relative = 1e-3);
+            assert_relative_eq!(a, b, max_relative = 1e-5);
+        }
+    }
+
+    /// Counts whose last gene tops every cell up to the depth asked for.
+    ///
+    /// ### Params
+    ///
+    /// * `depth` - Library size per cell
+    ///
+    /// ### Returns
+    ///
+    /// The `dense[gene][cell]` counts
+    fn counts_with_depth(depth: impl Fn(usize) -> u32) -> Vec<Vec<u32>> {
+        let mut dense = synthetic_counts();
+        for cell in 0..N_CELLS {
+            let rest: u32 = dense[..N_GENES - 1].iter().map(|gene| gene[cell]).sum();
+            dense[N_GENES - 1][cell] = depth(cell) - rest;
+        }
+        dense
+    }
+
+    /// A single library size, depths a count apart, and depths tied so heavily
+    /// that most bin edges collapse: every model keeps every gene with a finite
+    /// statistic.
+    #[test]
+    fn test_tied_library_sizes_give_finite_statistics() {
+        let depths: [fn(usize) -> u32; 4] = [
+            |cell| 5_000 + (cell % 4) as u32,
+            |_| 10_000,
+            |cell| if cell == 0 { 12_000 } else { 10_000 },
+            |cell| if cell < N_CELLS / 2 { 10_000 } else { 12_000 },
+        ];
+        let graph = ring_graph();
+        for depth in depths {
+            let matrix = to_csc(&counts_with_depth(depth));
+            let counts = InMemoryCounts::from_sparse(&matrix, Some(SIZE_FACTOR)).unwrap();
+            let (g, c) = (counts.genes(), counts.cells());
+            let cells: Vec<usize> = (0..N_CELLS).collect();
+            let genes: Vec<usize> = (0..N_GENES).collect();
+            for model in ["danb", "bernoulli", "normal"] {
+                let res = autocor(&matrix, &graph, model, HotSpotGraphParams::default());
+                assert_eq!(res.gene_idx.len(), N_GENES, "{model} dropped a gene");
+                assert!(res.c.iter().chain(&res.z).all(|v| v.is_finite()), "{model}");
+
+                let pairs = Hotspot::new(&g, &c, &cells, &graph.0, &graph.1, None)
+                    .unwrap()
+                    .compute_gene_cor(&genes, model, 0)
+                    .unwrap();
+                for j in 0..N_GENES {
+                    for i in 0..N_GENES {
+                        assert!(pairs.z_scores[(i, j)].is_finite(), "{model}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The counts of one fixture case, rebuilt from the LCG of
+    /// `dev/gen_hotspot_fixtures.py`.
+    ///
+    /// ### Params
+    ///
+    /// * `case` - The fixture case
+    ///
+    /// ### Returns
+    ///
+    /// The `dense[gene][cell]` counts
+    fn fixture_counts(case: &HotspotCase) -> Vec<Vec<u32>> {
+        let mut state = fx::LCG_SEED;
+        let mut dense = vec![vec![0u32; fx::N_CELLS]; fx::N_GENES];
+        for (gene, row) in dense.iter_mut().enumerate() {
+            for (cell, value) in row.iter_mut().enumerate() {
+                state = (1_664_525 * state + 1_013_904_223) % (1 << 32);
+                let draw = (state >> 16) as u32;
+                *value = if gene == fx::N_GENES - 1 {
+                    draw % case.last_gene_range + 1
+                } else {
+                    draw % (2 + cell as u32 / 50)
+                };
+            }
+        }
+        dense
+    }
+
+    /// Bins and edges of `pd.qcut` on the log10 depths hotspotsc saw.
+    #[test]
+    fn quantile_cut_matches_pandas_qcut() {
+        for case in &fx::CASES {
+            let log10_depth: Vec<f64> = library_sizes(&fixture_counts(case))
+                .iter()
+                .map(|&depth| (depth as f64).log10())
+                .collect();
+            let (bins, edges) = quantile_cut(&log10_depth, N_BIN_TARGET);
+            assert_eq!(bins, case.bins);
+            assert_eq!(edges.len(), case.edges.len());
+            for (a, b) in edges.iter().zip(case.edges) {
+                assert_relative_eq!(a, b, epsilon = 1e-12);
+            }
+        }
+    }
+
+    /// Every model gives the Z scores of hotspotsc on the same graph.
+    #[test]
+    fn test_z_scores_match_hotspotsc() {
+        let neighbours: Vec<Vec<usize>> = (0..fx::N_CELLS)
+            .map(|i| fx::RING_OFFSETS.map(|o| (i + o) % fx::N_CELLS).to_vec())
+            .collect();
+        let distances = vec![vec![1.0_f32; fx::RING_OFFSETS.len()]; fx::N_CELLS];
+        let cells: Vec<usize> = (0..fx::N_CELLS).collect();
+        let genes: Vec<usize> = (0..fx::N_GENES).collect();
+
+        for case in &fx::CASES {
+            let matrix = to_csc(&fixture_counts(case));
+            let counts = InMemoryCounts::from_sparse(&matrix, Some(SIZE_FACTOR)).unwrap();
+            let (g, c) = (counts.genes(), counts.cells());
+            for (model, expected, epsilon) in [
+                ("bernoulli", case.z_bernoulli, 1e-5),
+                ("danb", case.z_danb, 1e-5),
+                // the last gene of the deep case is most of the depth, so its
+                // f32 residuals cancel
+                ("normal", case.z_normal, 2e-4),
+            ] {
+                let res = Hotspot::new(&g, &c, &cells, &neighbours, &distances, None)
+                    .unwrap()
+                    .compute_all_genes(&genes, model, true, 0)
+                    .unwrap();
+                assert_eq!(res.gene_idx, genes);
+                for (a, b) in res.z.iter().zip(&expected) {
+                    assert_relative_eq!(a, b, epsilon = epsilon);
+                }
+            }
         }
     }
 

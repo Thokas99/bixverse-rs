@@ -28,9 +28,10 @@ method, and a missing one raises an `ImportError` that names the extra:
 
 | Extra | Pulls in | Needed for |
 |---|---|---|
-| `embed` | `manifolds-rs>=0.8.0` | `import bixverse.embed`: UMAP, densMAP, t-SNE, den-SNE, PHATE, ForceAtlas2. The import itself raises without it |
+| `embed` | `manifolds-rs>=0.10.0` | `import bixverse.embed`: UMAP, densMAP, t-SNE, den-SNE, PHATE, ForceAtlas2. The import itself raises without it |
 | `plots` | `matplotlib>=3.8` | the `bv.pl` plots. Imported on first use of a plot; the `bv.pl.extract_*` frames need nothing |
 | `sparse` | `scipy>=1.9` | `.scipy_csr()` on `Counts`, `CsrMatrix` and loader `Batch`es. Nothing else |
+| `anndata` | `anndata>=0.12`, `scipy>=1.9` | `bv.io.to_anndata`. `save_h5ad`, `save_zarr` and `convert` need nothing |
 | `gpu` | `bixverse-gpu` | `import bixverse_gpu`, the GPU twins |
 | `torch` | `torch>=2.4` | `bixverse.nn` with `backend="torch"` (the default) |
 | `mlx` | `mlx>=0.25`, Apple Silicon only | `bixverse.nn` with `backend="mlx"` |

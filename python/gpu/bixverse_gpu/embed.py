@@ -45,7 +45,7 @@ def _nn_defaults() -> mf.NeighbourParamsGpu:
 def umap_defaults() -> mf.UMAPGpu:
     """GPU UMAP set to the defaults of `umap`.
 
-    `n_epochs=None` is 500 under the default `"adam_gpu"`.
+    `n_epochs=None` is 500, or 200 above 10,000 cells.
     """
     return mf.UMAPGpu(
         n_components=2,
