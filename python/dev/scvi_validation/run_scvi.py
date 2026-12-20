@@ -26,6 +26,7 @@ import argparse
 import sys
 import time
 from pathlib import Path
+from typing import Any
 
 import anndata as ad
 import numpy as np
@@ -49,7 +50,8 @@ def build_adata(out_dir: Path, cells: pd.DataFrame, genes: pd.DataFrame) -> ad.A
         var_pos = {name: i for i, name in enumerate(a.var_names)}
         cols = np.array([var_pos[v] for v in genes["h5ad_var"]])
         pos = np.flatnonzero((cells["h5ad_file"] == file).to_numpy())
-        x = sp.csr_matrix(a.X[cells["h5ad_row"].to_numpy()[pos]][:, cols])
+        raw: Any = a.X  # anndata's union for `X` includes unindexable types
+        x = sp.csr_matrix(raw[cells["h5ad_row"].to_numpy()[pos]][:, cols])
         for i, p in enumerate(pos):
             blocks[p] = x[i]
     x = sp.vstack(list(blocks)).tocsr().astype(np.float32)
