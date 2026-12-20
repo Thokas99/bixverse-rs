@@ -54,8 +54,7 @@ def _nn_defaults() -> mf.NeighbourParams:
 def umap_defaults() -> mf.UMAP:
     """UMAP set to the package defaults.
 
-    `n_epochs=None` follows the optimiser: 500, or 200 for `"sgd"` and
-    `"sgd_parallel"` above 10,000 cells, as umap-learn does.
+    `n_epochs=None` is 500, or 200 above 10,000 cells, as in umap-learn.
     """
     return mf.UMAP(
         n_components=2,

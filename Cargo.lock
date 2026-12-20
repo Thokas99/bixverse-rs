@@ -4062,9 +4062,9 @@ dependencies = [
 
 [[package]]
 name = "manifolds-rs"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "caf81a5d167534f48fb2320ec3fde7c510a19c4ca5e0bf7d8f3176a6cb72f7f5"
+checksum = "56bf19a3e60a1f08ad1ef952fe4640d506b170af4734f650e21ad83d83f91241"
 dependencies = [
  "ann-search-rs",
  "approx 0.5.1",

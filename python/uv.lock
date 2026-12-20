@@ -443,7 +443,7 @@ requires-dist = [
     { name = "bixverse-gpu", marker = "extra == 'gpu'", editable = "gpu" },
     { name = "duckdb", specifier = ">=2.0" },
     { name = "jax", marker = "extra == 'jax'", specifier = ">=0.5" },
-    { name = "manifolds-rs", marker = "extra == 'embed'", specifier = ">=0.9.0" },
+    { name = "manifolds-rs", marker = "extra == 'embed'", specifier = ">=0.10.0" },
     { name = "matplotlib", marker = "extra == 'plots'", specifier = ">=3.8" },
     { name = "mlx", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'mlx'", specifier = ">=0.25" },
     { name = "numpy", specifier = ">=1.23" },
@@ -458,7 +458,7 @@ provides-extras = ["anndata", "embed", "gpu", "jax", "mlx", "plots", "sparse", "
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "manifolds-rs", specifier = ">=0.9.0" },
+    { name = "manifolds-rs", specifier = ">=0.10.0" },
     { name = "matplotlib", specifier = ">=3.8" },
     { name = "maturin", specifier = ">=1.15,<2.0" },
     { name = "pytest", specifier = ">=8" },
@@ -500,7 +500,7 @@ dependencies = [
 requires-dist = [
     { name = "beartype", specifier = ">=0.19" },
     { name = "bixverse", editable = "." },
-    { name = "manifolds-rs", specifier = ">=0.9.0" },
+    { name = "manifolds-rs", specifier = ">=0.10.0" },
     { name = "numpy", specifier = ">=1.23" },
     { name = "polars", specifier = ">=2.0.0" },
 ]
@@ -2118,7 +2118,7 @@ wheels = [
 
 [[package]]
 name = "manifolds-rs"
-version = "0.9.0"
+version = "0.10.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "beartype" },
@@ -2126,10 +2126,10 @@ dependencies = [
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/c4/1c/ade1b7340d762da007523158a3036f6b83a27f8a3ae3d62cab6fec7db978/manifolds_rs-0.9.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:98b55359d4e1d33006a0744bec658d3a65d7ea28643c50e3a1e24b61d205b1d0", size = 16926721, upload-time = "2026-12-14T15:04:08.034Z" },
-    { url = "https://files.pythonhosted.org/packages/54/5f/41fa3a5e091a6729fd8ded5dac63adb02d9bb90ba4a03eabccb5fe1861c5/manifolds_rs-0.9.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:a781aca78834c162368050217156bf4efa9e078668c1e8ba474db3eeeb39cd4a", size = 15503826, upload-time = "2026-12-14T15:04:10.375Z" },
-    { url = "https://files.pythonhosted.org/packages/07/a9/b8ea31369cdb66c378c9385cf476fe14e59a4582d40b36cea2737e232214/manifolds_rs-0.9.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:fdddb6e318436d2057651e86bad6a53cade5e1984e1e5b29542afd3801cb3c72", size = 16349698, upload-time = "2026-12-14T15:04:12.47Z" },
-    { url = "https://files.pythonhosted.org/packages/b6/7c/d8daca0ba7a7721051315219228d99b002027f5992891b07f72e79e5eeb1/manifolds_rs-0.9.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:c5bd1e761f975da9fce13a501b1527a676d4f5ac567cca29a16d6a919c2cc9df", size = 17955009, upload-time = "2026-12-14T15:04:14.857Z" },
+    { url = "https://files.pythonhosted.org/packages/5f/26/4434d50749b725f173530f6e4d0020fe02a3ed16c72b5beb46b5395a0e9c/manifolds_rs-0.10.0-cp310-abi3-macosx_10_12_x86_64.whl", hash = "sha256:a6a948ae3266aa95af60f174434d04247f058cd79a3960f52df0fd1ad18f6803", size = 16979708, upload-time = "2026-12-19T08:24:21.421Z" },
+    { url = "https://files.pythonhosted.org/packages/bd/89/b2c23bb31f9ac5304d61c83ae0af29d918d2c2d992323ab775fe5ff44a68/manifolds_rs-0.10.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:720d5987f3336ae128eaa3b1c9ff4274f69e60947fa0bb3b4f96207a08f6efd1", size = 15562539, upload-time = "2026-12-19T08:24:24.947Z" },
+    { url = "https://files.pythonhosted.org/packages/1e/52/80cc9806ec6265d211166973544ad97c833cd5522aeed5c72c19bc535a58/manifolds_rs-0.10.0-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:79c74f0c468d2dfa7b60652b95085c553cbc3bda7f0da598221da695d29ca788", size = 16417304, upload-time = "2026-12-19T08:24:29.085Z" },
+    { url = "https://files.pythonhosted.org/packages/9b/c8/a5d80a8b1670e011564a20c125fb609bd8cf63d4bb72a2012e87c3fd1d5c/manifolds_rs-0.10.0-cp310-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:c2bf2fc5b4cc0f4985a5297d80be9cab6244aa036d291064352b4870be76d913", size = 18011097, upload-time = "2026-12-19T08:24:32.717Z" },
 ]
 
 [[package]]

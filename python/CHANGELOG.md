@@ -7,7 +7,7 @@ reports the crate it vendored as `bixverse.__core_version__`.
 
 Builds against the `bixverse-rs` workspace at 0.15.0 (ann-search-rs 0.15.0,
 bonsai-rs 0.5.1, cnv-sc-rs 0.3.0, edge-rs 0.6.0) and needs the `manifolds-rs`
-wheel 0.9.0 (crate 0.12.0). Results can differ at the same
+wheel 0.10.0 (crate 0.13.0). Results can differ at the same
 seed for k-means and IVF with up to 200 centroids, Leiden, the sparse PCA,
 for kNN searches by ulps, and for every embedding with the spectral init (`bv.embed.umap`, `densmap`,
 `forceatlas2` by default), whose init now converges on large data.
@@ -66,6 +66,10 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
   refusing. Results are unchanged.
 - `bv.io.upgrade_sc_store` writes a gene file it rebuilds from a v5 cell file
   with the requested codec instead of always lz4. Reads are unchanged.
+- The `embed` extra and `bixverse-gpu` need `manifolds-rs` 0.10.0. UMAP,
+  densMAP and ForceAtlas2 embeddings differ at the same seed. UMAP and densMAP
+  run 200 epochs instead of 500 above 10,000 cells; `n_epochs=500` restores
+  that.
 - Leiden (`bv.graph.find_clusters`, and fast clusters with
   `algorithm="leiden"`) defaults to `local_moving="coloured"`. Partitions
   differ at the same seed; `local_moving="queue"` gives the previous ones.

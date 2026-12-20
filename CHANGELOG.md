@@ -4,7 +4,7 @@
 
 Native MiloDE per-neighbourhood differential expression, neighbourhood grouping
 and the sc_analysis::milo module layout, edgeR's quasi-binomial test, UCell,
-and ann-search-rs 0.15.0, manifolds-rs 0.12.0, bonsai-rs 0.5.1 and cnv-sc-rs
+and ann-search-rs 0.15.0, manifolds-rs 0.13.0, bonsai-rs 0.5.1 and cnv-sc-rs
 0.3.0. Results can differ at the same seed for k-means and IVF with up to 200
 centroids, Leiden and the sparse PCA, and by ulps for other kNN searches.
 P-values from Z-scores and F-tests differ, mostly in the far tail, and so do
@@ -12,7 +12,7 @@ the scDblFinder cxds scores and kBET with two batches.
 
 ### Changed
 
-- ann-search-rs 0.15.0, manifolds-rs 0.12.0, bonsai-rs 0.5.1, cnv-sc-rs 0.3.0,
+- ann-search-rs 0.15.0, manifolds-rs 0.13.0, bonsai-rs 0.5.1, cnv-sc-rs 0.3.0,
   edge-rs 0.6.0 and cubecl-utils-rs 0.3.0. They cannot mix with the previous
   releases in one build. k-means and IVF with up to 200 centroids can differ
   at the same seed, other kNN searches by ulps. Bonsai trees are unchanged.
