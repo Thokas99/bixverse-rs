@@ -428,8 +428,8 @@ pub trait NmfInput<F: BixverseFloat> {
 /// Gram matrix W^T W.
 ///
 /// Computes the lower triangle via `gram`, then mirrors it into the upper half.
-/// Runs sequentially: the output is only `k x k`, and fanning that out over
-/// the thread pool costs far more than the product.
+/// Runs sequentially: on short factors fanning out costs more than the product,
+/// and on long ones the product is a small share of an iteration.
 ///
 /// ### Params
 ///
