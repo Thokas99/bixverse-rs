@@ -4,7 +4,6 @@
 //!
 //! `PT_WHICH` picks the datasets, comma separated: `S5` and `S10` (sparse
 //! 2000 x 25000 at 5 % and 10 % non-zero) and `D` (dense 2000 x 5000).
-//! Results are in `dev/benchmarks/nmf-threads.md`.
 #![cfg(feature = "large_scale_diagnostics")]
 
 use std::hash::Hasher;
@@ -178,7 +177,6 @@ fn run<In: NmfInput<f32> + Sync>(label: &str, v: &In) {
 
 /// Runs the datasets named in `PT_WHICH` (all three by default).
 #[test]
-#[ignore = "minutes-long timing probe: run with --ignored"]
 fn timing() {
     let which = std::env::var("PT_WHICH").unwrap_or_else(|_| "S5,S10,D".into());
     for w in which.split(',') {

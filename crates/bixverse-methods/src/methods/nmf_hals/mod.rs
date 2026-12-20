@@ -906,7 +906,10 @@ pub struct StabilisedNmfResult<F: BixverseFloat> {
 /// consensus clustering. The restarts run in the caller's rayon pool, with no
 /// pool of their own: the restart level and the inner HALS products share the
 /// same threads and work stealing divides them, so a caller that limits its
-/// pool limits this function too. `W` and `H` do not depend on the pool size.
+/// pool limits this function too. A thread waiting on an inner product can
+/// start another restart, so up to `n_runs` fits can be in memory at once.
+/// The sweeps do not depend on the pool size, but the loss is a parallel float
+/// sum, so a fit right at `tol` can stop at another check.
 /// The `init` field of `opts` is ignored; random init is always used.
 ///
 /// ### Params
