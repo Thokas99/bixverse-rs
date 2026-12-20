@@ -18,6 +18,7 @@ use crate::sc_analysis::fast_ranking::{
 };
 use crate::sc_analysis::ucell::{check_gene_indices, signed_delta};
 use crate::sc_analysis::vision::SignatureGenes;
+use bixverse_core::core::math::sparse::ScatterPtr;
 use bixverse_core::core::math::stats::{p_adjust_fdr, z_scores_to_pval};
 
 /////////
@@ -185,177 +186,240 @@ fn mann_whitney_stats(
 /// Cells decoded per batch by the two-group test.
 ///
 /// Each pass holds one batch as a norm-only CSR (8 bytes per non-zero) on top
-/// of the packed entries. A power of two, as every cell batch: cells go by
+/// of the packed entries. If both groups fit into one batch it is decoded once
+/// and serves both passes. A power of two, as every cell batch: cells go by
 /// count, since non-zeros per cell vary far less than per gene.
 const TWO_GROUP_CELL_BATCH: usize = 1 << 16;
 
-/// Gene pieces per rayon thread when filling the packed entries.
-///
-/// Each piece owns a contiguous run of kept genes and scans every row of the
-/// batch for them. More pieces balance the dense genes better; each piece
-/// pays two binary searches per row.
-const FILL_PIECES_PER_THREAD: usize = 4;
+/// Sum of the normalised values and non-zero cells, per gene
+type GeneTotals = (Vec<f64>, Vec<u64>);
 
-/// Per-gene sums of the normalised values and non-zero counts over a set of
-/// cells.
-///
-/// Reads the cells in batches of `batch` as norm-only CSR, so the peak is one
-/// batch.
-///
-/// ### Params
-///
-/// * `reader` - Reader over the cell-based store
-/// * `cells` - The cells
-/// * `n_genes` - Genes in the store
-/// * `batch` - Cells per read
-///
-/// ### Returns
-///
-/// `(sum, nnz)` per gene, the sums in `f64` as in the gene-wise scans.
-fn group_sum_nnz<S: SingleCellReading>(
-    reader: &S,
-    cells: &[usize],
+/// The cells of a two-group test, group 1 first, read in batches
+struct TwoGroupCells<'a, S> {
+    /// Reader over the cell-based store
+    reader: &'a S,
+    /// Cell indices of group 1 followed by group 2
+    cells: Vec<usize>,
+    /// Cells in group 1
+    n_grp1: usize,
+    /// Genes in the store
     n_genes: usize,
+    /// Cells per read
     batch: usize,
-) -> Result<(Vec<f64>, Vec<u64>), ScErrors> {
-    let mut sum = vec![0.0_f64; n_genes];
-    let mut nnz = vec![0_u64; n_genes];
-    let zeros = || (vec![0.0_f64; n_genes], vec![0_u64; n_genes]);
-
-    for block in cells.chunks(batch) {
-        let csr = reader.read_cells_sparse::<u32>(block, &DataLayerReturn::Norm)?;
-        let norm = csr.data_2.as_deref().expect("norm layer requested");
-        let rows_per_split = block.len().div_ceil(rayon::current_num_threads() * 4);
-
-        let (s, c) = (0..block.len())
-            .into_par_iter()
-            .with_min_len(rows_per_split.max(1))
-            .fold(zeros, |(mut s, mut c), row| {
-                let range = csr.indptr[row] as usize..csr.indptr[row + 1] as usize;
-                for (&gene, &value) in csr.indices[range.clone()].iter().zip(&norm[range]) {
-                    s[gene as usize] += value as f64;
-                    c[gene as usize] += 1;
-                }
-                (s, c)
-            })
-            .reduce(zeros, |(mut sa, mut ca), (sb, cb)| {
-                sa.iter_mut().zip(&sb).for_each(|(a, b)| *a += b);
-                ca.iter_mut().zip(&cb).for_each(|(a, b)| *a += b);
-                (sa, ca)
-            });
-
-        sum.iter_mut().zip(&s).for_each(|(a, b)| *a += b);
-        nnz.iter_mut().zip(&c).for_each(|(a, b)| *a += b);
-    }
-
-    Ok((sum, nnz))
+    /// The cells as norm-only CSR, if they fit into one batch
+    cached: Option<CompressedSparseData2<u32, f32>>,
 }
 
-/// Rank-sum statistics of two groups straight from the cell store.
-///
-/// The kept genes' non-zeros of both groups go into one flat buffer of packed
-/// `u32` entries (value bits plus a group bit, see [pack_two_group]),
-/// bucketed by gene: 4 bytes per kept non-zero, the only copy of the data.
-/// The cells are read a second time in batches to fill it, the batch CSR
-/// being the only other sizeable allocation. Each gene's bucket is then
-/// ranked on its own, so neither the batch size nor the fill order changes a
-/// result.
-///
-/// ### Params
-///
-/// * `reader` - Reader over the cell-based store
-/// * `groups` - `(group 1, group 2)` cell indices
-/// * `genes_kept` - Kept genes, ascending original indices
-/// * `kept_nnz` - Non-zeros of both groups per kept gene
-/// * `n_genes` - Genes in the store
-/// * `batch` - Cells per read
-///
-/// ### Returns
-///
-/// One `(rank_sum_grp1, tie_term)` per kept gene.
-fn two_group_rank_stats<S: SingleCellReading>(
-    reader: &S,
-    groups: (&[usize], &[usize]),
-    genes_kept: &[usize],
-    kept_nnz: &[usize],
-    n_genes: usize,
-    batch: usize,
-) -> Result<Vec<(f64, f64)>, ScErrors> {
-    let n_kept = genes_kept.len();
-    if n_kept == 0 {
-        return Ok(Vec::new());
-    }
-    let (n1, n2) = (groups.0.len(), groups.1.len());
-
-    let mut offsets = Vec::with_capacity(n_kept + 1);
-    offsets.push(0_usize);
-    for &k in kept_nnz {
-        offsets.push(offsets[offsets.len() - 1] + k);
-    }
-    let total = offsets[n_kept];
-
-    let mut kept_idx = vec![u32::MAX; n_genes];
-    for (k, &g) in genes_kept.iter().enumerate() {
-        kept_idx[g] = k as u32;
+impl<'a, S: SingleCellReading> TwoGroupCells<'a, S> {
+    /// Line up the two groups, and decode them if they fit into one batch.
+    ///
+    /// ### Params
+    ///
+    /// * `reader` - Reader over the cell-based store
+    /// * `groups` - `(group 1, group 2)` cell indices
+    /// * `batch` - Cells per read
+    ///
+    /// ### Returns
+    ///
+    /// The cells.
+    fn new(reader: &'a S, groups: (&[usize], &[usize]), batch: usize) -> Result<Self, ScErrors> {
+        let cells = [groups.0, groups.1].concat();
+        let cached = if cells.len() <= batch {
+            Some(reader.read_cells_sparse::<u32>(&cells, &DataLayerReturn::Norm)?)
+        } else {
+            None
+        };
+        Ok(Self {
+            reader,
+            cells,
+            n_grp1: groups.0.len(),
+            n_genes: reader.dims().total_genes,
+            batch,
+            cached,
+        })
     }
 
-    let n_pieces = rayon::current_num_threads() * FILL_PIECES_PER_THREAD;
-    let pieces = plan_nnz_ranges(kept_nnz, Some(total.div_ceil(n_pieces).max(1)));
-    let piece_flat: Vec<usize> = std::iter::once(0)
-        .chain(pieces.iter().map(|&(_, k1)| offsets[k1]))
-        .collect();
-    let piece_genes: Vec<usize> = std::iter::once(0)
-        .chain(pieces.iter().map(|&(_, k1)| k1))
-        .collect();
+    /// Run `f` on every batch.
+    ///
+    /// ### Params
+    ///
+    /// * `f` - Takes the batch as norm-only CSR and its number of leading rows
+    ///   in group 1.
+    fn for_each_batch(
+        &self,
+        mut f: impl FnMut(&CompressedSparseData2<u32, f32>, usize) -> Result<(), ScErrors>,
+    ) -> Result<(), ScErrors> {
+        if let Some(csr) = &self.cached {
+            return f(csr, self.n_grp1);
+        }
+        for (i, block) in self.cells.chunks(self.batch).enumerate() {
+            let csr = self
+                .reader
+                .read_cells_sparse::<u32>(block, &DataLayerReturn::Norm)?;
+            let in_grp1 = self.n_grp1.saturating_sub(i * self.batch).min(block.len());
+            f(&csr, in_grp1)?;
+        }
+        Ok(())
+    }
 
-    let mut flat = vec![0_u32; total];
-    let mut cursor: Vec<usize> = offsets[..n_kept].to_vec();
+    /// Sums and non-zero counts per gene of both groups.
+    ///
+    /// ### Returns
+    ///
+    /// `[group 1, group 2]`, or an error on a negative value, which the packed
+    /// entries of [Self::rank_stats] have no room for.
+    fn totals(&self) -> Result<[GeneTotals; 2], ScErrors> {
+        let zeros = || (vec![0.0_f64; self.n_genes], vec![0_u64; self.n_genes]);
+        let mut totals = [zeros(), zeros()];
 
-    for (cells, grp1) in [(groups.0, true), (groups.1, false)] {
-        for block in cells.chunks(batch) {
-            let csr = reader.read_cells_sparse::<u32>(block, &DataLayerReturn::Norm)?;
+        self.for_each_batch(|csr, in_grp1| {
             let norm = csr.data_2.as_deref().expect("norm layer requested");
-            // the packed entry has no room for a sign
-            if !norm.par_iter().all(|&v| v >= 0.0) {
-                return Err(CoreErrors::InvalidArgument(
-                    "the two-group Wilcoxon needs non-negative normalised values".into(),
-                )
-                .into());
-            }
+            let n_rows = csr.indptr.len() - 1;
+            let min_len = n_rows.div_ceil(rayon::current_num_threads() * 4).max(1);
 
-            split_by_offsets(&mut flat, &piece_flat)
-                .into_par_iter()
-                .zip(split_by_offsets(&mut cursor, &piece_genes))
-                .zip(pieces.par_iter())
-                .for_each(|((flat_p, cur_p), &(k0, k1))| {
-                    let base = offsets[k0];
-                    let lo = genes_kept[k0] as u32;
-                    let hi = genes_kept[k1 - 1] as u32 + 1;
-                    for row in 0..block.len() {
-                        let start = csr.indptr[row] as usize;
-                        let idx = &csr.indices[start..csr.indptr[row + 1] as usize];
-                        // gene indices ascend within a cell
-                        let a = idx.partition_point(|&g| g < lo);
-                        let z = a + idx[a..].partition_point(|&g| g < hi);
-                        for i in start + a..start + z {
-                            let k = kept_idx[csr.indices[i] as usize];
-                            if k == u32::MAX {
+            for (total, rows) in totals.iter_mut().zip([0..in_grp1, in_grp1..n_rows]) {
+                let (s, c, valid) = rows
+                    .into_par_iter()
+                    .with_min_len(min_len)
+                    .fold(
+                        || (zeros().0, zeros().1, true),
+                        |(mut s, mut c, mut valid), row| {
+                            let range = csr.indptr[row] as usize..csr.indptr[row + 1] as usize;
+                            for (&gene, &value) in
+                                csr.indices[range.clone()].iter().zip(&norm[range])
+                            {
+                                s[gene as usize] += value as f64;
+                                c[gene as usize] += 1;
+                                valid &= value >= 0.0;
+                            }
+                            (s, c, valid)
+                        },
+                    )
+                    .reduce(
+                        || (zeros().0, zeros().1, true),
+                        |(mut sa, mut ca, va), (sb, cb, vb)| {
+                            sa.iter_mut().zip(&sb).for_each(|(a, b)| *a += b);
+                            ca.iter_mut().zip(&cb).for_each(|(a, b)| *a += b);
+                            (sa, ca, va && vb)
+                        },
+                    );
+                if !valid {
+                    return Err(CoreErrors::InvalidArgument(
+                        "the two-group Wilcoxon needs non-negative normalised values".into(),
+                    )
+                    .into());
+                }
+                total.0.iter_mut().zip(&s).for_each(|(a, b)| *a += b);
+                total.1.iter_mut().zip(&c).for_each(|(a, b)| *a += b);
+            }
+            Ok(())
+        })?;
+
+        Ok(totals)
+    }
+
+    /// Rank-sum statistics of the kept genes.
+    ///
+    /// The kept non-zeros go into one flat buffer of packed `u32` entries (value
+    /// bits plus a group bit, see [pack_two_group]), bucketed by gene: 4 bytes
+    /// per non-zero. Rows are scattered in parallel, every task into its own
+    /// run of each bucket. A bucket is then ranked on its own, so neither the
+    /// batch size nor the fill order changes a result.
+    ///
+    /// ### Params
+    ///
+    /// * `genes_kept` - Kept genes, ascending original indices
+    /// * `kept_nnz` - Non-zeros of both groups per kept gene
+    ///
+    /// ### Returns
+    ///
+    /// One `(rank_sum_grp1, tie_term)` per kept gene.
+    fn rank_stats(
+        &self,
+        genes_kept: &[usize],
+        kept_nnz: &[usize],
+    ) -> Result<Vec<(f64, f64)>, ScErrors> {
+        let n_kept = genes_kept.len();
+        if n_kept == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut offsets = Vec::with_capacity(n_kept + 1);
+        offsets.push(0_usize);
+        for &k in kept_nnz {
+            offsets.push(offsets[offsets.len() - 1] + k);
+        }
+        // dropped genes count into the extra last column
+        let mut column = vec![n_kept as u32; self.n_genes];
+        for (k, &g) in genes_kept.iter().enumerate() {
+            column[g] = k as u32;
+        }
+
+        let mut flat = vec![0_u32; offsets[n_kept]];
+        let mut filled = offsets[..n_kept].to_vec();
+
+        self.for_each_batch(|csr, in_grp1| {
+            let norm = csr.data_2.as_deref().expect("norm layer requested");
+            let n_rows = csr.indptr.len() - 1;
+            let rows_per_task = n_rows.div_ceil(rayon::current_num_threads()).max(1);
+            let n_tasks = n_rows.div_ceil(rows_per_task);
+            let task_rows = |t: usize| t * rows_per_task..((t + 1) * rows_per_task).min(n_rows);
+
+            let mut cursors = vec![0_usize; n_tasks * (n_kept + 1)];
+            cursors
+                .par_chunks_mut(n_kept + 1)
+                .enumerate()
+                .for_each(|(t, counts)| {
+                    let rows = task_rows(t);
+                    let range = csr.indptr[rows.start] as usize..csr.indptr[rows.end] as usize;
+                    for &gene in &csr.indices[range] {
+                        counts[column[gene as usize] as usize] += 1;
+                    }
+                });
+            // counts to the start of every task's run
+            for task in cursors.chunks_mut(n_kept + 1) {
+                for (cursor, next) in task.iter_mut().zip(&mut filled) {
+                    *next += std::mem::replace(cursor, *next);
+                }
+            }
+            // the writes below rely on this
+            assert!(
+                filled.iter().zip(&offsets[1..]).all(|(f, o)| f <= o),
+                "more non-zeros than counted"
+            );
+
+            let flat_ptr = ScatterPtr(flat.as_mut_ptr());
+            cursors
+                .par_chunks_mut(n_kept + 1)
+                .enumerate()
+                .for_each(|(t, cursor)| {
+                    for row in task_rows(t) {
+                        let range = csr.indptr[row] as usize..csr.indptr[row + 1] as usize;
+                        for (&gene, &value) in csr.indices[range.clone()].iter().zip(&norm[range]) {
+                            let k = column[gene as usize] as usize;
+                            if k == n_kept {
                                 continue;
                             }
-                            let c = &mut cur_p[k as usize - k0];
-                            flat_p[*c - base] = pack_two_group(norm[i], grp1);
-                            *c += 1;
+                            // SAFETY: the counting pass gave this task its own
+                            // run of bucket `k`, checked to end inside it
+                            unsafe {
+                                flat_ptr.write(cursor[k], pack_two_group(value, row < in_grp1));
+                            }
+                            cursor[k] += 1;
                         }
                     }
                 });
-        }
-    }
-    drop(cursor);
+            Ok(())
+        })?;
 
-    Ok(split_by_offsets(&mut flat, &offsets)
-        .into_par_iter()
-        .map(|entries| rank_sum_two_groups(entries, n1, n1 + n2))
-        .collect())
+        let (n_grp1, n_cells) = (self.n_grp1, self.cells.len());
+        Ok(split_by_offsets(&mut flat, &offsets)
+            .into_par_iter()
+            .map_init(Vec::new, |buf, entries| {
+                rank_sum_two_groups(entries, buf, n_grp1, n_cells)
+            })
+            .collect())
+    }
 }
 
 //////////
@@ -395,12 +459,9 @@ pub fn calculate_dge_grps_mann_whitney<S: SingleCellReading>(
     verbose: usize,
 ) -> Result<DgeMannWhitneyRes, ScErrors> {
     let verbosity = parse_verbosity_level(verbose);
-    let no_genes = reader.dims().total_genes;
-    let batch = TWO_GROUP_CELL_BATCH;
-
     let start_count = Instant::now();
-    let (sum_1, nnz_1) = group_sum_nnz(reader, grp_1_indices, no_genes, batch)?;
-    let (sum_2, nnz_2) = group_sum_nnz(reader, grp_2_indices, no_genes, batch)?;
+    let cells = TwoGroupCells::new(reader, (grp_1_indices, grp_2_indices), TWO_GROUP_CELL_BATCH)?;
+    let [(sum_1, nnz_1), (sum_2, nnz_2)] = cells.totals()?;
     if verbosity.normal_verbosity() {
         println!("Counted expression per gene: {:.2?}", start_count.elapsed());
     }
@@ -431,14 +492,7 @@ pub fn calculate_dge_grps_mann_whitney<S: SingleCellReading>(
 
     let start_ranking = Instant::now();
 
-    let rank_stats = two_group_rank_stats(
-        reader,
-        (grp_1_indices, grp_2_indices),
-        &genes_kept,
-        &kept_nnz,
-        no_genes,
-        batch,
-    )?;
+    let rank_stats = cells.rank_stats(&genes_kept, &kept_nnz)?;
 
     let end_ranking = start_ranking.elapsed();
 
@@ -895,8 +949,8 @@ pub(crate) fn build_group_layout(
 /// gathered, filtered via `keep`, swept (against `references`, or against the
 /// rest if there are none) and reduced via `per_gene` in
 /// parallel, each thread reusing one [GeneGroupStats] as scratch. The reduced
-/// results are then handed to `consume` sequentially in gene order, so the
-/// caller can push straight into its output columns.
+/// results are then handed to `consume` batch by batch, in gene order, so the
+/// caller can append to its output columns in parallel.
 ///
 /// ### Params
 ///
@@ -905,7 +959,7 @@ pub(crate) fn build_group_layout(
 /// * `references` - Groups to test every group against, empty for one-vs-rest.
 /// * `keep` - Gene filter on the gathered counts, before the sort.
 /// * `per_gene` - Reduction of a kept gene's swept statistics.
-/// * `consume` - Sink for `(gene index, reduction)`, in gene order.
+/// * `consume` - Sink for a batch of `(gene index, reduction)`, in gene order.
 /// * `batch_nnz` - Non-zeros per batch before the per-thread floor,
 ///   [SCAN_GENE_BATCH_NNZ] outside tests.
 /// * `verbosity` - Prints decile progress over the scanned genes at normal
@@ -914,6 +968,7 @@ pub(crate) fn build_group_layout(
 /// ### Returns
 ///
 /// The gene mask over the full gene universe.
+#[allow(clippy::too_many_arguments)]
 fn scan_genes_by_group<S, T, K, F, C>(
     reader: &S,
     layout: &GroupLayout,
@@ -929,7 +984,7 @@ where
     T: Send,
     K: Fn(&GeneGroupStats) -> bool + Sync,
     F: Fn(&GeneGroupStats) -> T + Sync,
-    C: FnMut(usize, T),
+    C: FnMut(Vec<(usize, T)>),
 {
     let n_genes = reader.dims().total_genes;
     let gene_nnz = reader.get_all_gene_nnz()?;
@@ -972,12 +1027,14 @@ where
             )
             .collect();
 
-        for (&gene, res) in block.iter().zip(reduced) {
-            genes_to_keep.push(res.is_some());
-            if let Some(res) = res {
-                consume(gene, res);
-            }
-        }
+        genes_to_keep.extend(reduced.iter().map(Option::is_some));
+        consume(
+            block
+                .iter()
+                .zip(reduced)
+                .filter_map(|(&gene, res)| Some((gene, res?)))
+                .collect(),
+        );
 
         let prev = done;
         done += block.len();
@@ -1095,17 +1152,19 @@ pub fn calculate_dge_one_vs_rest_mann_whitney<S: SingleCellReading>(
         &[],
         keep,
         per_gene,
-        |gene, rows| {
-            for (arm, row) in arms.iter_mut().zip(rows) {
-                if let Some((lfc, auroc, prop1, prop2, z)) = row {
-                    arm.lfc.push(lfc);
-                    arm.auroc.push(auroc);
-                    arm.prop1.push(prop1);
-                    arm.prop2.push(prop2);
-                    arm.z_scores.push(z);
-                    arm.genes_to_keep[gene] = true;
+        |genes| {
+            arms.par_iter_mut().enumerate().for_each(|(g, arm)| {
+                for (gene, rows) in &genes {
+                    if let Some((lfc, auroc, prop1, prop2, z)) = rows[g] {
+                        arm.lfc.push(lfc);
+                        arm.auroc.push(auroc);
+                        arm.prop1.push(prop1);
+                        arm.prop2.push(prop2);
+                        arm.z_scores.push(z);
+                        arm.genes_to_keep[*gene] = true;
+                    }
                 }
-            }
+            });
         },
         SCAN_GENE_BATCH_NNZ,
         verbosity,
@@ -1242,16 +1301,30 @@ pub fn calculate_dge_one_vs_many_auroc<S: SingleCellReading>(
         references,
         keep,
         per_gene,
-        |_, (p, rows)| {
-            for (col, value) in props.iter_mut().zip(p) {
-                col.push(value);
-            }
-            for (i, (a, l, z)) in rows.into_iter().enumerate() {
-                let (arm, comparison) = (i / n_rivals, i % n_rivals);
-                auroc[arm][comparison].push(a);
-                lfc[arm][comparison].push(l);
-                z_scores[arm][comparison].push(z);
-            }
+        |genes| {
+            props.par_iter_mut().enumerate().for_each(|(g, col)| {
+                col.extend(genes.iter().map(|(_, (p, _))| p[g]));
+            });
+            auroc
+                .par_iter_mut()
+                .zip(&mut lfc)
+                .zip(&mut z_scores)
+                .enumerate()
+                .for_each(|(arm, ((auroc, lfc), z_scores))| {
+                    auroc
+                        .par_iter_mut()
+                        .zip(lfc)
+                        .zip(z_scores)
+                        .enumerate()
+                        .for_each(|(comparison, ((auroc, lfc), z_scores))| {
+                            for (_, (_, rows)) in &genes {
+                                let (a, l, z) = rows[arm * n_rivals + comparison];
+                                auroc.push(a);
+                                lfc.push(l);
+                                z_scores.push(z);
+                            }
+                        });
+                });
         },
         SCAN_GENE_BATCH_NNZ,
         verbosity,
@@ -2670,7 +2743,7 @@ mod tests {
                 &[],
                 |s| s.nnz[0] > 0,
                 |s| (s.nnz.clone(), s.sum.clone(), s.u_rest(0)),
-                |gene, row| out.push((gene, row)),
+                |genes| out.extend(genes),
                 batch_nnz,
                 Verbosity::Quiet,
             )
@@ -2739,7 +2812,9 @@ mod tests {
         }
 
         for batch in [1, 3, 7, 1 << 16] {
-            let got = two_group_rank_stats(&reader, (&g1, &g2), &genes_kept, &kept_nnz, 12, batch)
+            let got = TwoGroupCells::new(&reader, (&g1, &g2), batch)
+                .unwrap()
+                .rank_stats(&genes_kept, &kept_nnz)
                 .unwrap();
             assert_eq!(got, expected, "batch {batch}");
         }
