@@ -94,6 +94,8 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
   output.
 - `bv.io.save_h5ad` and `save_zarr` keep the previous output when an export
   fails, and refuse to replace a directory that is not a Zarr store.
+- `bv.doublets.scdblfinder` no longer hangs on cells without counts in the
+  selected genes. Other results are unchanged at the same seed.
 
 ## 0.5.1
 

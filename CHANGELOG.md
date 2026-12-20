@@ -137,6 +137,8 @@ the scDblFinder cxds scores and kBET with two batches.
   `min(m, n)` and for a zero `max_iter`, `check_every` or `n_runs`, instead of
   panicking or running. Sweeps check every rank before they start. Valid
   input gives the same results.
+- scDblFinder no longer hangs when it pairs two cells without counts in the
+  selected genes. Other input gives the same results at the same seed.
 
 ## 0.14.0
 

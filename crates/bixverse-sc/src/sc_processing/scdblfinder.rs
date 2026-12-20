@@ -1854,6 +1854,8 @@ pub fn run_scdblfinder_on_store(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sc_processing::utils_doublets::tests::run_bounded;
+    use bixverse_sc_data::store::in_memory::InMemoryCounts;
 
     /// A doublet of two cells from one cluster carries no origin to report.
     #[test]
@@ -1956,5 +1958,100 @@ mod tests {
         assert_eq!(counts[&(0, 1)], 3);
         assert_eq!(counts[&(1, 2)], 1);
         assert_eq!(counts.len(), 2);
+    }
+
+    //////////////////////////
+    // Cells with no counts //
+    //////////////////////////
+
+    const N_CELLS: usize = 128;
+    const N_GENES: usize = 64;
+    const SIZE_FACTOR: f32 = 1e4;
+
+    /// Run scDblFinder on two groups of cells, the second one without counts
+    /// in the first `N_GENES` genes.
+    ///
+    /// Every simulated doublet is size-adjusted and resampled, so pairs of two
+    /// empty parents are certain to take that path.
+    ///
+    /// ### Params
+    ///
+    /// * `second_group_count` - Count of the one extra gene, expressed in the
+    ///   second group only and left out of the selection; `0` empties the group
+    /// * `ann_dist` - Distance metric of the kNN searches
+    ///
+    /// ### Returns
+    ///
+    /// The result of the run
+    fn run_with_empty_group(second_group_count: u32, ann_dist: &'static str) -> ScDblFinderResult {
+        run_bounded(move || {
+            let count = |cell: usize, gene: usize| -> u32 {
+                match (cell < N_CELLS / 2, gene < N_GENES) {
+                    (true, true) => ((cell * 31 + gene * 17 + cell * gene) % 7 + 1) as u32,
+                    (false, false) => second_group_count,
+                    _ => 0,
+                }
+            };
+            let lib_sizes: Vec<u32> = (0..N_CELLS)
+                .map(|cell| (0..=N_GENES).map(|gene| count(cell, gene)).sum())
+                .collect();
+            let (mut raw, mut norm, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+            let mut indptr = vec![0u64];
+            for gene in 0..=N_GENES {
+                for (cell, &lib) in lib_sizes.iter().enumerate() {
+                    let value = count(cell, gene);
+                    if value > 0 {
+                        raw.push(value);
+                        norm.push((value as f32 / lib as f32 * SIZE_FACTOR).ln_1p());
+                        indices.push(cell as u32);
+                    }
+                }
+                indptr.push(raw.len() as u64);
+            }
+            let matrix = CompressedSparseData2::<u32, f32>::new_csc(
+                &raw,
+                &indices,
+                &indptr,
+                Some(&norm),
+                (N_CELLS, N_GENES + 1),
+            );
+            let counts = InMemoryCounts::from_sparse(&matrix, Some(SIZE_FACTOR)).unwrap();
+            let (genes, cells) = (counts.genes(), counts.cells());
+            let params = ScDblFinderParams {
+                n_genes: N_GENES,
+                sim_params: ScDblSimParams {
+                    resamp_frac: 1.0,
+                    half_size_frac: 0.25,
+                    adjust_size_frac: 1.0,
+                },
+                knn_params: KnnParams {
+                    ann_dist: ann_dist.to_string(),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let selection: Vec<usize> = (0..N_CELLS).collect();
+            let res = ScDblFinder::new(&genes, &cells, params, &selection)
+                .run(42, false, 0)
+                .unwrap();
+            assert!(!res.selected_genes.contains(&N_GENES));
+            res
+        })
+    }
+
+    /// One group without any counts, and one whose counts all sit outside the
+    /// selected genes: the run ends with finite scores for both.
+    #[test]
+    fn test_group_without_selected_counts_gives_finite_scores() {
+        for second_group_count in [0, 1] {
+            for ann_dist in ["euclidean", "cosine"] {
+                let res = run_with_empty_group(second_group_count, ann_dist);
+                for scores in [&res.doublet_scores, &res.weighted, &res.cxds] {
+                    assert_eq!(scores.len(), N_CELLS);
+                    assert!(scores.iter().all(|s| s.is_finite()));
+                }
+                assert!(res.threshold.is_finite());
+            }
+        }
     }
 }
