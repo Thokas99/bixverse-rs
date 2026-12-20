@@ -377,7 +377,9 @@ def _save_ad(
         raise ValueError("chunk_size must be positive")
     if path.exists() and not overwrite:
         raise FileExistsError(f"{path} already exists and overwrite = False.")
-    if path.is_dir() and not path.is_symlink() and not (path / "zarr.json").is_file():
+    # `zarr.json` marks a v3 store, `.zgroup` a v2 one
+    is_zarr = any((path / f).is_file() for f in ("zarr.json", ".zgroup"))
+    if path.is_dir() and not path.is_symlink() and not is_zarr:
         raise ValueError(
             f"{path} is a directory but not a Zarr store; not replacing it."
         )
