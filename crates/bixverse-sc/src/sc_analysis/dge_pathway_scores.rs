@@ -46,6 +46,10 @@ pub struct DgeMannWhitneyRes {
     pub prop1: Vec<f32>,
     /// Proportions of cells in group 2 expressing the gene.
     pub prop2: Vec<f32>,
+    /// Mean normalised value in group 1, implicit zeros included.
+    pub mean1: Vec<f64>,
+    /// Mean normalised value in group 2, implicit zeros included.
+    pub mean2: Vec<f64>,
     /// The Z-scores based on the Mann-Whitney U test.
     pub z_scores: Vec<f64>,
     /// The p-values from the Mann-Whitney U test.
@@ -79,6 +83,11 @@ pub struct DgeAurocMultiRes {
     pub fdr: Vec<Vec<f64>>,
     /// Proportion of reference cells expressing the gene.
     pub prop_ref: Vec<f32>,
+    /// Mean normalised value in each comparison group, implicit zeros
+    /// included.
+    pub mean_other: Vec<Vec<f64>>,
+    /// Mean normalised value in the reference, implicit zeros included.
+    pub mean_ref: Vec<f64>,
     /// Median AUROC across comparisons. The statistic to sort markers on: it
     /// survives a single closely related rival, which `min_auroc` does not.
     pub median_auroc: Vec<f32>,
@@ -534,6 +543,8 @@ pub fn calculate_dge_grps_mann_whitney<S: SingleCellReading>(
 
     let p_vals = z_scores_to_pval(&z_scores, alternative);
     let fdr = p_adjust_fdr(&p_vals);
+    let mean1 = genes_kept.iter().map(|&g| avg_exp_1[g]).collect();
+    let mean2 = genes_kept.iter().map(|&g| avg_exp_2[g]).collect();
 
     let end_calculations = start_calculations.elapsed();
 
@@ -546,6 +557,8 @@ pub fn calculate_dge_grps_mann_whitney<S: SingleCellReading>(
         auroc,
         prop1,
         prop2,
+        mean1,
+        mean2,
         z_scores,
         p_vals,
         fdr,
@@ -694,8 +707,9 @@ pub(crate) fn simes_combine(p_vals: &mut [f64]) -> f64 {
 /// * `auroc` - AUROC per comparison, each over the kept genes.
 /// * `lfc` - LFC per comparison.
 /// * `z_scores` - Z-scores per comparison.
-/// * `prop_ref` - Proportion of reference cells expressing each kept gene.
-/// * `prop_other` - Proportion per comparison group.
+/// * `props` - Proportion of cells expressing each kept gene: the reference,
+///   then one vector per comparison group.
+/// * `means` - Mean normalised value per kept gene, laid out as `props`.
 /// * `alternative` - The test alternative.
 /// * `genes_to_keep` - The gene mask over the full gene universe.
 ///
@@ -706,8 +720,8 @@ fn build_auroc_multi_res(
     auroc: Vec<Vec<f32>>,
     lfc: Vec<Vec<f32>>,
     z_scores: Vec<Vec<f64>>,
-    prop_ref: Vec<f32>,
-    prop_other: Vec<Vec<f32>>,
+    (prop_ref, prop_other): (Vec<f32>, Vec<Vec<f32>>),
+    (mean_ref, mean_other): (Vec<f64>, Vec<Vec<f64>>),
     alternative: &str,
     genes_to_keep: Vec<bool>,
 ) -> DgeAurocMultiRes {
@@ -803,6 +817,8 @@ fn build_auroc_multi_res(
         p_vals,
         fdr,
         prop_ref,
+        mean_other,
+        mean_ref,
         median_auroc,
         min_auroc,
         mean_auroc,
@@ -836,6 +852,8 @@ fn empty_auroc_multi_res(n_comparisons: usize, genes_to_keep: Vec<bool>) -> DgeA
         p_vals: vec![Vec::new(); n_comparisons],
         fdr: vec![Vec::new(); n_comparisons],
         prop_ref: Vec::new(),
+        mean_other: vec![Vec::new(); n_comparisons],
+        mean_ref: Vec::new(),
         median_auroc: Vec::new(),
         min_auroc: Vec::new(),
         mean_auroc: Vec::new(),
@@ -1047,8 +1065,8 @@ where
 }
 
 /// One gene's one-vs-rest result for one arm: `(lfc, auroc, prop group,
-/// prop rest, z)`.
-type RestRow = (f32, f32, f32, f32, f64);
+/// prop rest, z, mean group, mean rest)`.
+type RestRow = (f32, f32, f32, f32, f64, f64, f64);
 
 //////////
 // Main //
@@ -1128,7 +1146,15 @@ pub fn calculate_dge_one_vs_rest_mann_whitney<S: SingleCellReading>(
                 let mean_rest = (sum_total - stats.sum[g]) / n_rest as f64;
                 let (auroc, z) =
                     mann_whitney_stats(stats.u_rest(g), tie, sizes[g], n_rest, tie_correct);
-                Some(((mean_grp - mean_rest) as f32, auroc, props.0, props.1, z))
+                Some((
+                    (mean_grp - mean_rest) as f32,
+                    auroc,
+                    props.0,
+                    props.1,
+                    z,
+                    mean_grp,
+                    mean_rest,
+                ))
             })
             .collect()
     };
@@ -1139,6 +1165,8 @@ pub fn calculate_dge_one_vs_rest_mann_whitney<S: SingleCellReading>(
             auroc: Vec::new(),
             prop1: Vec::new(),
             prop2: Vec::new(),
+            mean1: Vec::new(),
+            mean2: Vec::new(),
             z_scores: Vec::new(),
             p_vals: Vec::new(),
             fdr: Vec::new(),
@@ -1155,11 +1183,13 @@ pub fn calculate_dge_one_vs_rest_mann_whitney<S: SingleCellReading>(
         |genes| {
             arms.par_iter_mut().enumerate().for_each(|(g, arm)| {
                 for (gene, rows) in &genes {
-                    if let Some((lfc, auroc, prop1, prop2, z)) = rows[g] {
+                    if let Some((lfc, auroc, prop1, prop2, z, mean1, mean2)) = rows[g] {
                         arm.lfc.push(lfc);
                         arm.auroc.push(auroc);
                         arm.prop1.push(prop1);
                         arm.prop2.push(prop2);
+                        arm.mean1.push(mean1);
+                        arm.mean2.push(mean2);
                         arm.z_scores.push(z);
                         arm.genes_to_keep[*gene] = true;
                     }
@@ -1262,9 +1292,10 @@ pub fn calculate_dge_one_vs_many_auroc<S: SingleCellReading>(
         (0..n_groups).any(|g| stats.nnz[g] as f32 / sizes[g] as f32 >= min_proportion)
     };
 
-    // per-group proportions, then (auroc, lfc, z) reference-major, rivals in
-    // group order
-    let per_gene = |stats: &GeneGroupStats| -> (Vec<f32>, Vec<(f32, f32, f64)>) {
+    // per-group proportions and means, then (auroc, lfc, z) reference-major,
+    // rivals in group order
+    type ManyRow = (Vec<f32>, Vec<f64>, Vec<(f32, f32, f64)>);
+    let per_gene = |stats: &GeneGroupStats| -> ManyRow {
         let props: Vec<f32> = (0..n_groups)
             .map(|g| stats.nnz[g] as f32 / sizes[g] as f32)
             .collect();
@@ -1286,11 +1317,12 @@ pub fn calculate_dge_one_vs_many_auroc<S: SingleCellReading>(
             }
         }
 
-        (props, rows)
+        (props, means, rows)
     };
 
     let n_rivals = n_groups - 1;
     let mut props: Vec<Vec<f32>> = vec![Vec::new(); n_groups];
+    let mut means: Vec<Vec<f64>> = vec![Vec::new(); n_groups];
     let mut auroc: Vec<Vec<Vec<f32>>> = vec![vec![Vec::new(); n_rivals]; references.len()];
     let mut lfc: Vec<Vec<Vec<f32>>> = vec![vec![Vec::new(); n_rivals]; references.len()];
     let mut z_scores: Vec<Vec<Vec<f64>>> = vec![vec![Vec::new(); n_rivals]; references.len()];
@@ -1302,9 +1334,14 @@ pub fn calculate_dge_one_vs_many_auroc<S: SingleCellReading>(
         keep,
         per_gene,
         |genes| {
-            props.par_iter_mut().enumerate().for_each(|(g, col)| {
-                col.extend(genes.iter().map(|(_, (p, _))| p[g]));
-            });
+            props
+                .par_iter_mut()
+                .zip(&mut means)
+                .enumerate()
+                .for_each(|(g, (p_col, m_col))| {
+                    p_col.extend(genes.iter().map(|(_, (p, _, _))| p[g]));
+                    m_col.extend(genes.iter().map(|(_, (_, m, _))| m[g]));
+                });
             auroc
                 .par_iter_mut()
                 .zip(&mut lfc)
@@ -1317,7 +1354,7 @@ pub fn calculate_dge_one_vs_many_auroc<S: SingleCellReading>(
                         .zip(z_scores)
                         .enumerate()
                         .for_each(|(comparison, ((auroc, lfc), z_scores))| {
-                            for (_, (_, rows)) in &genes {
+                            for (_, (_, _, rows)) in &genes {
                                 let (a, l, z) = rows[arm * n_rivals + comparison];
                                 auroc.push(a);
                                 lfc.push(l);
@@ -1343,16 +1380,19 @@ pub fn calculate_dge_one_vs_many_auroc<S: SingleCellReading>(
         .iter()
         .zip(auroc.into_iter().zip(lfc).zip(z_scores))
         .map(|(&r, ((auroc_r, lfc_r), z_r))| {
-            let prop_other = (0..n_groups)
-                .filter(|&k| k != r)
-                .map(|k| props[k].clone())
-                .collect();
+            let rivals = || (0..n_groups).filter(|&k| k != r);
             build_auroc_multi_res(
                 auroc_r,
                 lfc_r,
                 z_r,
-                props[r].clone(),
-                prop_other,
+                (
+                    props[r].clone(),
+                    rivals().map(|k| props[k].clone()).collect(),
+                ),
+                (
+                    means[r].clone(),
+                    rivals().map(|k| means[k].clone()).collect(),
+                ),
                 alternative,
                 genes_to_keep.clone(),
             )
@@ -2500,6 +2540,16 @@ mod tests {
         // Detection proportions are reported over the kept genes
         assert_eq!(res.prop_ref, vec![1.0, 1.0, 0.0, 1.0, 1.0]);
         assert_eq!(res.prop_other[0], vec![0.0, 1.0, 1.0, 1.0, 1.0]);
+
+        // Means carry the implicit zeros, and the LFC is their difference
+        assert_eq!(res.mean_ref[2], 0.0);
+        assert_eq!(res.mean_other[1][0], 0.0);
+        assert_eq!(res.mean_ref[3], res.mean_other[1][3]);
+        for (c, lfc) in res.lfc.iter().enumerate() {
+            for (g, &l) in lfc.iter().enumerate() {
+                assert_eq!(l, (res.mean_ref[g] - res.mean_other[c][g]) as f32);
+            }
+        }
     }
 
     /// The three groups of [one_vs_many_counts]: reference, rival A, rival B.
@@ -2575,6 +2625,8 @@ mod tests {
         assert_eq!(multi.lfc[0], pairwise.lfc);
         assert_eq!(multi.prop_ref, pairwise.prop1);
         assert_eq!(multi.prop_other[0], pairwise.prop2);
+        assert_eq!(multi.mean_ref, pairwise.mean1);
+        assert_eq!(multi.mean_other[0], pairwise.mean2);
     }
 
     /// Every reference arm out of one scan: each comparison matches the
@@ -2617,6 +2669,8 @@ mod tests {
                 assert_eq!(arm.auroc[c], pairwise.auroc, "ref {r} vs {k}");
                 assert_eq!(arm.z_scores[c], pairwise.z_scores, "ref {r} vs {k}");
                 assert_eq!(arm.lfc[c], pairwise.lfc, "ref {r} vs {k}");
+                assert_eq!(arm.mean_ref, pairwise.mean1, "ref {r} vs {k}");
+                assert_eq!(arm.mean_other[c], pairwise.mean2, "ref {r} vs {k}");
 
                 let mirror = &res[k];
                 let c_back = (0..3).filter(|&j| j != k).position(|j| j == r).unwrap();
@@ -2719,9 +2773,13 @@ mod tests {
             assert_eq!(arm.prop1, pairwise.prop1, "group {g}");
             assert_eq!(arm.prop2, pairwise.prop2, "group {g}");
             assert_eq!(arm.fdr, pairwise.fdr, "group {g}");
+            assert_eq!(arm.mean1, pairwise.mean1, "group {g}");
             // the rest mean comes from a subtraction rather than a direct sum
             for (a, b) in arm.lfc.iter().zip(&pairwise.lfc) {
                 assert_relative_eq!(*a, *b, epsilon = 1e-6);
+            }
+            for (a, b) in arm.mean2.iter().zip(&pairwise.mean2) {
+                assert_relative_eq!(*a, *b, epsilon = 1e-12);
             }
         }
     }
