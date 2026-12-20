@@ -912,10 +912,10 @@ plt.show()
 # Error falls monotonically with `k`, so it would happily push you to the
 # largest rank you can afford. Stability is the counterweight: take the last
 # `k` before it falls away, while the error curve is still coming down. Here
-# stability levels off from 5 to 9 (with a bump at 7) and drops at 10, so that
-# is 9, not the 10 we picked by eye for the runs above. Worth knowing before
-# writing up ten programmes when the data supports nine. (Identifying two
-# components is always trivial and unlikely to be the true signal.)
+# stability bounces around between 5 and 10 and drops at 11, so that is 10, the
+# same `k` we picked by eye for the runs above. With ten restarts the single
+# bumps are noise, so don't read much into them. (Identifying two components is
+# always trivial and unlikely to be the true signal.)
 #
 # `density_threshold=2` turns the outlier filter off, since cosine distance
 # cannot exceed 2. Left on, components whose neighbours sit too far away get
@@ -927,7 +927,7 @@ plt.show()
 # %%
 t_cell_nmf_consensus = bv.nmf.consensus_nmf(
     sc,
-    9,
+    10,
     cell_ids=t_cell_ids,
     gene_ids=t_cell_hvg,
     n_runs=10,
