@@ -217,8 +217,9 @@ sc_multi_h5
 # ### Export
 #
 # `save_h5ad()` goes in the other direction: it writes a loaded object to
-# `.h5ad` for reading with ScanPy. Only kept cells are written; `assay` picks raw
-# or normalised counts for `X`, and any cached PCA, embeddings or sNN graph go to
+# `.h5ad` for reading with ScanPy. Only kept cells are written. By default `X`
+# holds the normalised counts and `layers["counts"]` the raw ones; `assay="raw"`
+# puts the raw counts in `X`. Any cached PCA, embeddings or sNN graph go to
 # `obsm`/`varm`/`obsp`. The counts are streamed in cell batches, so the full
 # matrix never sits in memory.
 

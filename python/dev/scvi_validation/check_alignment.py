@@ -10,6 +10,7 @@ them. The raw h5ads are read from <out_dir>/h5ad (copied by prepare_pbmc.R).
 
 import sys
 from pathlib import Path
+from typing import Any
 
 import anndata as ad
 import numpy as np
@@ -56,7 +57,7 @@ def h5ad_block(h5ad_dir: Path, cells: pd.DataFrame, genes: pd.DataFrame):
         ).all() or (
             adata.obs["Barcode"].to_numpy()[rows] == cells["barcode"].to_numpy()[pos]
         ).all(), f"barcode mismatch in {file}"
-        x = adata.X
+        x: Any = adata.X  # anndata's union for `X` includes unindexable types
         x = x[rows][:, cols]
         out[pos] = x.toarray() if sp.issparse(x) else np.asarray(x)
     return out

@@ -10,6 +10,7 @@ does. Run from `python/`:
 """
 
 from pathlib import Path
+from typing import Any
 
 import anndata as ad
 import numpy as np
@@ -58,7 +59,8 @@ for missing in ("impute", "skip"):
         n_jobs=1,
         suffix="",
     )
-    scores[missing] = adata.obs[list(sigs)].to_numpy(dtype=np.float64)
+    scored: Any = adata.obs  # anndata types it as a union with its lazy frame
+    scores[missing] = scored[list(sigs)].to_numpy(dtype=np.float64)
 
 # exact Euclidean kNN on a random embedding, self excluded, nearest first
 embd = rng.normal(size=(n_cells, 4))
@@ -79,7 +81,8 @@ for up_only in (False, True):
     )
     adata.obsp["conn"] = conn
     smooth_knn_scores(adata, list(sigs), decay=0.25, up_only=up_only, graph_key="conn")
-    smoothed[up_only] = adata.obs[[f"{s}_kNN" for s in sigs]].to_numpy(dtype=np.float64)
+    scored: Any = adata.obs
+    smoothed[up_only] = scored[[f"{s}_kNN" for s in sigs]].to_numpy(dtype=np.float64)
 
 OUT.mkdir(exist_ok=True)
 np.savez(

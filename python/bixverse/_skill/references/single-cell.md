@@ -178,16 +178,20 @@ obs and var edits are already in the DuckDB. `write_h5ad_sc()`,
 interchange formats. `archive_sc_exp(sc)` writes a zstd `counts.bxa` and
 deletes both stores; `load_existing()` rebuilds them from it.
 
-`bv.io.save_h5ad(sc, path, assay="raw")` writes the kept cells in ascending
-store order, every gene of the store (no gene selection), obs / var without
-the bookkeeping columns, and `X` as `float32` streamed in `chunk_size=10_000`
-cell batches.
-`assay="norm"` puts the normalised layer in `X`. From the cache it writes
+`bv.io.save_h5ad(sc, path)` writes the kept cells in ascending store order,
+obs / var without the bookkeeping columns, and the counts as `float32`
+streamed in `chunk_size=10_000` cell batches. The defaults follow scanpy: `X`
+is the normalised layer and `layers["counts"]` the raw counts. `assay="raw"`
+puts the raw counts in `X` and writes no layer; `layers={name: "raw" | "norm"}`
+picks the layers, `{}` none. `genes=` takes indices or ids, in the column order
+wanted. From the cache it writes
 `obsm/X_pca`, `obsm/X_<name>` per embedding, `varm/PCs` (padded to all genes
 from the genes the PCA ran on, only alongside `X_pca`) and
 `obsp/connectivities`. Stale artefacts are skipped with a warning.
 `bv.io.save_zarr(sc, path)` writes the same to an AnnData Zarr store, with the
-same arguments.
+same arguments. `bv.io.to_anndata(sc)` builds the same as an `AnnData` in
+memory (`anndata` extra), and `bv.io.convert(directory, out)` writes a saved
+experiment directory to `.h5ad` or `.zarr`.
 
 `write_h5ad_sc()` holds the whole matrix in memory and writes `X` as `float32`
 CSR, the first obs / var column as index. It converts its input to contiguous
@@ -197,9 +201,8 @@ gzip-compressed `X/data` and `X/indices` and an `int32` `X/indptr`.
 
 ### Writing a gene subset without materialising the matrix
 
-`save_h5ad()` streams but writes every store gene and the store's obs / var;
-`write_h5ad_sc()` takes a gene subset and new obs / var but needs the whole
-matrix in memory. For a store too large for RAM (e.g. counts restricted to
+`save_h5ad(genes=...)` streams a gene subset but writes the store's obs / var;
+`write_h5ad_sc()` takes new obs / var but needs the whole matrix in memory. For a store too large for RAM (e.g. counts restricted to
 genes mapped to a reference release, with harmonised obs), combine the two:
 
 ```python
