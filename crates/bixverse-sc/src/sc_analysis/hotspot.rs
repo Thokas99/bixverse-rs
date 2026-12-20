@@ -738,7 +738,8 @@ fn binarise(vals: &mut [f32]) {
 /// Quantile-based binning with duplicate edge handling
 ///
 /// Generates quantile-based bins from data, dropping duplicate bin edges when
-/// they would result in empty bins.
+/// they would result in empty bins. Data with a single distinct value gives one
+/// bin.
 ///
 /// ### Params
 ///
@@ -767,7 +768,7 @@ fn quantile_cut(data: &[f32], n_bins: usize) -> (Vec<usize>, Vec<f32>) {
     }
 
     let max_val = data_sorted[n - 1];
-    if max_val > *edges.last().unwrap() {
+    if max_val > *edges.last().unwrap() || edges.len() == 1 {
         edges.push(max_val + 1e-6);
     } else {
         *edges.last_mut().unwrap() += 1e-6;
@@ -1286,7 +1287,12 @@ impl<'a, S: SingleCellReading> Hotspot<'a, S> {
             .zip(&self.bin_totals)
             .map(|(&d, &t)| logit((d + 1.0) / (t + 2.0)))
             .collect();
-        let coef = linear_regression(&self.bin_centers, &lbin);
+        // one bin carries no trend over depth, so every cell gets its detection rate
+        let coef = if self.n_bins == 1 {
+            (lbin[0], 0.0)
+        } else {
+            linear_regression(&self.bin_centers, &lbin)
+        };
 
         for i in 0..self.n_cells {
             let p = inv_logit(coef.0 + coef.1 * self.log10_umi[i]);
@@ -2649,6 +2655,22 @@ mod tests {
         assert!(bins.iter().all(|&b| b < n_bins));
     }
 
+    /// One distinct value still gives one bin, and collapsed duplicate edges
+    /// leave every bin with a positive width.
+    #[test]
+    fn quantile_cut_handles_ties() {
+        let (bins, edges) = quantile_cut(&[3.5; 50], 30);
+        assert_eq!(edges.len(), 2);
+        assert!(edges[1] > edges[0]);
+        assert!(bins.iter().all(|&b| b == 0));
+
+        let mut data = vec![3.0_f32; 90];
+        data.extend([3.5; 10]);
+        let (bins, edges) = quantile_cut(&data, 30);
+        assert!(edges.windows(2).all(|w| w[1] > w[0]));
+        assert!(bins.iter().all(|&b| b < edges.len() - 1));
+    }
+
     ////////////////////////////
     // Clustering: references //
     ////////////////////////////
@@ -3334,6 +3356,58 @@ mod driver_tests {
         // rounding
         for (a, b) in base.z.iter().zip(&scaled.z) {
             assert_relative_eq!(a, b, max_relative = 1e-3);
+        }
+    }
+
+    /// Counts whose last gene tops every cell up to the depth asked for.
+    ///
+    /// ### Params
+    ///
+    /// * `depth` - Library size per cell
+    ///
+    /// ### Returns
+    ///
+    /// The `dense[gene][cell]` counts
+    fn counts_with_depth(depth: impl Fn(usize) -> u32) -> Vec<Vec<u32>> {
+        let mut dense = synthetic_counts();
+        for cell in 0..N_CELLS {
+            let rest: u32 = dense[..N_GENES - 1].iter().map(|gene| gene[cell]).sum();
+            dense[N_GENES - 1][cell] = depth(cell) - rest;
+        }
+        dense
+    }
+
+    /// A single library size, and depths tied so heavily that most bin edges
+    /// collapse: every model keeps every gene with a finite statistic.
+    #[test]
+    fn test_tied_library_sizes_give_finite_statistics() {
+        let depths: [fn(usize) -> u32; 3] = [
+            |_| 10_000,
+            |cell| if cell == 0 { 12_000 } else { 10_000 },
+            |cell| if cell < N_CELLS / 2 { 10_000 } else { 12_000 },
+        ];
+        let graph = ring_graph();
+        for depth in depths {
+            let matrix = to_csc(&counts_with_depth(depth));
+            let counts = InMemoryCounts::from_sparse(&matrix, Some(SIZE_FACTOR)).unwrap();
+            let (g, c) = (counts.genes(), counts.cells());
+            let cells: Vec<usize> = (0..N_CELLS).collect();
+            let genes: Vec<usize> = (0..N_GENES).collect();
+            for model in ["danb", "bernoulli", "normal"] {
+                let res = autocor(&matrix, &graph, model, HotSpotGraphParams::default());
+                assert_eq!(res.gene_idx.len(), N_GENES, "{model} dropped a gene");
+                assert!(res.c.iter().chain(&res.z).all(|v| v.is_finite()), "{model}");
+
+                let pairs = Hotspot::new(&g, &c, &cells, &graph.0, &graph.1, None)
+                    .unwrap()
+                    .compute_gene_cor(&genes, model, 0)
+                    .unwrap();
+                for j in 0..N_GENES {
+                    for i in 0..N_GENES {
+                        assert!(pairs.z_scores[(i, j)].is_finite(), "{model}");
+                    }
+                }
+            }
         }
     }
 

@@ -139,6 +139,8 @@ the scDblFinder cxds scores and kBET with two batches.
   input gives the same results.
 - scDblFinder no longer hangs when it pairs two cells without counts in the
   selected genes. Other input gives the same results at the same seed.
+- `Hotspot::new` no longer panics when every cell has the same library size.
+  Other input gives the same results.
 
 ## 0.14.0
 

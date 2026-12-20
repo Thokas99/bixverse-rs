@@ -96,6 +96,8 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
   fails, and refuse to replace a directory that is not a Zarr store.
 - `bv.doublets.scdblfinder` no longer hangs on cells without counts in the
   selected genes. Other results are unchanged at the same seed.
+- Hotspot no longer fails when every cell has the same library size. Other
+  results are unchanged.
 
 ## 0.5.1
 
