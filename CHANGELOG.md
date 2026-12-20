@@ -141,6 +141,8 @@ the scDblFinder cxds scores and kBET with two batches.
   selected genes. Other input gives the same results at the same seed.
 - `Hotspot::new` no longer panics when every cell has the same library size.
   Other input gives the same results.
+- Hotspot's Bernoulli model bins the library sizes as hotspotsc does, so its
+  statistics, p-values and gene calls differ. DANB and Normal do not change.
 
 ## 0.14.0
 

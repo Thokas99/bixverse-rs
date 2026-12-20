@@ -98,6 +98,8 @@ for kNN searches by ulps, and for every embedding with the spectral init (`bv.em
   selected genes. Other results are unchanged at the same seed.
 - Hotspot no longer fails when every cell has the same library size. Other
   results are unchanged.
+- Hotspot with `model="bernoulli"` bins the library sizes as hotspotsc does, so
+  its results differ. `"danb"` (the default) and `"normal"` do not change.
 
 ## 0.5.1
 

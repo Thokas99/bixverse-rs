@@ -14,6 +14,8 @@ pub mod dialogue;
 pub mod fast_clusters;
 pub mod fast_ranking;
 pub mod hotspot;
+#[cfg(test)]
+mod hotspot_fixtures;
 pub mod lm_activity;
 pub mod meld;
 pub mod milo;
