@@ -156,14 +156,11 @@ fn tie_contribution(t: usize) -> f64 {
     t * t * t - t
 }
 
-/// Flag bit of a packed two-group entry, set for group 1.
-///
-/// The entry is the `f32` bits of a normalised value with this bit on top.
-/// Normalised values are non-negative, so the sign bit is free and one `u32`
-/// carries both the sort key and the group, half the `(bits, row)` pair.
-pub(crate) const GRP1_BIT: u32 = 1 << 31;
-
 /// Pack a non-negative normalised value and its group into one `u32`.
+///
+/// The sign bit of a non-negative value is free, so the bits move up by one and
+/// the group takes the lowest. The packed words sort like the values, without a
+/// key function.
 ///
 /// ### Params
 ///
@@ -172,12 +169,12 @@ pub(crate) const GRP1_BIT: u32 = 1 << 31;
 ///
 /// ### Returns
 ///
-/// The packed entry, see [GRP1_BIT].
+/// The packed entry: `f32` bits shifted up by one, lowest bit set for group 1.
 #[inline(always)]
 pub(crate) fn pack_two_group(value: f32, grp1: bool) -> u32 {
     let bits = (value + 0.0).to_bits();
-    debug_assert!(bits & GRP1_BIT == 0, "negative normalised value");
-    bits | if grp1 { GRP1_BIT } else { 0 }
+    debug_assert!(bits >> 31 == 0, "negative normalised value");
+    bits << 1 | u32::from(grp1)
 }
 
 /// Rank sum of group 1 and the tie term of one gene from its packed entries.
@@ -204,16 +201,15 @@ pub(crate) fn rank_sum_two_groups(entries: &mut [u32], n_grp1: usize, nrow: usiz
     let mut tie_term = tie_contribution(num_zeros);
     let mut nonzeros_grp1 = 0_usize;
 
-    // f32 bits are monotonic in value for non-negative finite values
-    entries.sort_unstable_by_key(|&e| e & !GRP1_BIT);
+    entries.sort_unstable();
 
     let mut i = 0;
     while i < num_nonzeros {
         let start_idx = i;
-        let current_value = entries[i] & !GRP1_BIT;
+        let current_value = entries[i] >> 1;
         let mut in_grp1 = 0_usize;
-        while i < num_nonzeros && entries[i] & !GRP1_BIT == current_value {
-            in_grp1 += (entries[i] >> 31) as usize;
+        while i < num_nonzeros && entries[i] >> 1 == current_value {
+            in_grp1 += (entries[i] & 1) as usize;
             i += 1;
         }
         let midrank = (start_idx + i + 1 + 2 * num_zeros) as f64 / 2.0;
@@ -296,36 +292,64 @@ fn tie_contribution_exact(t: u64) -> u128 {
 // GeneGroupStats //
 ////////////////////
 
-/// Per-gene Mann-Whitney statistics for every pair of cell groups, from one
-/// sort of the gene's non-zeros.
+/// Marks a group that is not a reference.
+const NO_SLOT: usize = usize::MAX;
+
+/// Pack a non-negative normalised value and its group into one sortable `u64`.
 ///
-/// U is additive over disjoint groups, so the one-vs-rest statistic of group
-/// `g` is the row sum of `U(g, .)` against the tie structure of all grouped
-/// cells pooled, which the sweep tracks as well.
+/// ### Params
 ///
-/// The struct doubles as per-thread scratch: [Self::gather] and [Self::sweep]
+/// * `value` - The normalised value, non-negative (`-0.0` is taken as `0.0`)
+/// * `group` - The group label
+///
+/// ### Returns
+///
+/// The `f32` bits in the upper half, the group in the lower.
+#[inline(always)]
+fn pack_group(value: f32, group: u16) -> u64 {
+    u64::from((value + 0.0).to_bits()) << 32 | u64::from(group)
+}
+
+/// Per-gene Mann-Whitney statistics of many cell groups, from one sort of the
+/// gene's non-zeros.
+///
+/// [Self::sweep_rest] tests every group against all other grouped cells and
+/// costs a constant per non-zero. [Self::sweep_pairs] tests every group against
+/// each of the references and costs one step per non-zero and reference. All
+/// counts are exact integers.
+///
+/// The struct doubles as per-thread scratch: [Self::gather] and the sweeps
 /// reset what they write, so one instance serves every gene a thread sees.
 pub struct GeneGroupStats {
-    /// Number of groups
-    n_groups: usize,
+    /// Cells per group
+    sizes: Vec<usize>,
     /// Non-zero cells per group
     pub nnz: Vec<u64>,
     /// Sum of the normalised values per group
     pub sum: Vec<f64>,
-    /// `2 U(g, h)`, row-major `G x G`, i.e. twice the number of `(g, h)` cell
-    /// pairs where the `g` cell is larger, ties counting a half. The diagonal
-    /// is meaningless.
-    u2: Vec<u64>,
-    /// `sum (e_g^3 - e_g)` over the gene's tie blocks, per group
-    tie_own: Vec<u128>,
-    /// `sum e_g^2 e_h` over the gene's tie blocks, row-major `G x G`
-    tie_cross: Vec<u128>,
+    /// The gene's grouped non-zeros, see [pack_group]
+    values: Vec<u64>,
+    /// `2 U(g, rest)` per group
+    u2_rest: Vec<u64>,
     /// `sum (t^3 - t)` over tie blocks of all grouped cells pooled
     tie_pooled: u128,
-    /// The gene's grouped non-zeros as `(f32 bits, group)`
-    values: Vec<(u32, u16)>,
-    /// Cells per group strictly below the current block
+    /// The distinct reference groups, ascending
+    references: Vec<usize>,
+    /// Position in `references` per group, [NO_SLOT] for the others
+    slot: Vec<usize>,
+    /// `2 U(h, r)`, row-major group `h` x reference `r`. Meaningless where both
+    /// are the same group.
+    u2: Vec<u64>,
+    /// `2 n_h n_r`, laid out as `u2`
+    pairs2: Vec<u64>,
+    /// `sum (e_g^3 - e_g)` over the gene's tie blocks, per group
+    tie_own: Vec<u128>,
+    /// `sum e_h e_r (e_h + e_r)` over the gene's tie blocks, laid out as `u2`
+    tie_cross: Vec<u128>,
+    /// Cells per reference strictly below the current block
     less_than: Vec<u64>,
+    /// Cells per reference inside the current block
+    equal_ref: Vec<u64>,
     /// Cells per group inside the current block
     equal: Vec<u64>,
     /// Groups present in the current block
@@ -333,26 +357,48 @@ pub struct GeneGroupStats {
 }
 
 impl GeneGroupStats {
-    /// Allocate the statistics and scratch for `n_groups` groups.
+    /// Allocate the statistics and scratch.
     ///
     /// ### Params
     ///
-    /// * `n_groups` - Number of cell groups.
+    /// * `sizes` - Number of cells per group.
+    /// * `references` - The groups [Self::sweep_pairs] compares against.
+    ///   Duplicates are fine, empty if only [Self::sweep_rest] is used.
     ///
     /// ### Returns
     ///
     /// The zeroed structure.
-    pub fn new(n_groups: usize) -> Self {
+    pub fn new(sizes: &[usize], references: &[usize]) -> Self {
+        let n_groups = sizes.len();
+        let mut references = references.to_vec();
+        references.sort_unstable();
+        references.dedup();
+        let mut slot = vec![NO_SLOT; n_groups];
+        for (s, &r) in references.iter().enumerate() {
+            slot[r] = s;
+        }
+        let n_ref = references.len();
+        let pairs2 = sizes
+            .iter()
+            .flat_map(|&h| references.iter().map(move |&r| (h, r)))
+            .map(|(h, r)| 2 * h as u64 * sizes[r] as u64)
+            .collect();
+
         Self {
-            n_groups,
+            sizes: sizes.to_vec(),
             nnz: vec![0; n_groups],
             sum: vec![0.0; n_groups],
-            u2: vec![0; n_groups * n_groups],
-            tie_own: vec![0; n_groups],
-            tie_cross: vec![0; n_groups * n_groups],
-            tie_pooled: 0,
             values: Vec::new(),
-            less_than: vec![0; n_groups],
+            u2_rest: vec![0; n_groups],
+            tie_pooled: 0,
+            references,
+            slot,
+            u2: vec![0; n_groups * n_ref],
+            pairs2,
+            tie_own: vec![0; n_groups],
+            tie_cross: vec![0; n_groups * n_ref],
+            less_than: vec![0; n_ref],
+            equal_ref: vec![0; n_ref],
             equal: vec![0; n_groups],
             active: Vec::with_capacity(n_groups),
         }
@@ -360,7 +406,7 @@ impl GeneGroupStats {
 
     /// Collect a gene's grouped non-zeros, their counts and sums per group.
     ///
-    /// Cheap relative to [Self::sweep], so the caller can apply the proportion
+    /// Cheap relative to the sweeps, so the caller can apply the proportion
     /// filter in between and skip the sort for genes it drops.
     ///
     /// ### Params
@@ -381,46 +427,80 @@ impl GeneGroupStats {
             }
             self.nnz[group as usize] += 1;
             self.sum[group as usize] += value as f64;
-            self.values.push((value.to_bits(), group));
+            self.values.push(pack_group(value, group));
         }
     }
 
-    /// Rank the gathered values and accumulate U and the tie terms.
+    /// Rank the gathered values of every group against all other groups pooled.
     ///
-    /// ### Params
-    ///
-    /// * `group_sizes` - Number of cells per group.
-    pub fn sweep(&mut self, group_sizes: &[usize]) {
-        let g_n = self.n_groups;
+    /// Sums the ranks per group, so the work does not depend on the number of
+    /// groups beyond one pass over them.
+    pub fn sweep_rest(&mut self) {
+        self.values.sort_unstable();
+
+        // the implicit zeros form the lowest block
+        let n_total: usize = self.sizes.iter().sum();
+        let zeros = (n_total - self.values.len()) as u64;
+        for ((rank2, &size), &nnz) in self.u2_rest.iter_mut().zip(&self.sizes).zip(&self.nnz) {
+            *rank2 = (size as u64 - nnz) * (zeros + 1);
+        }
+        self.tie_pooled = tie_contribution_exact(zeros);
+
+        let mut below = zeros;
+        for block in self.values.chunk_by(|a, b| a >> 32 == b >> 32) {
+            let t = block.len() as u64;
+            let midrank2 = 2 * below + t + 1;
+            for &entry in block {
+                self.u2_rest[entry as u32 as usize] += midrank2;
+            }
+            if t > 1 {
+                self.tie_pooled += tie_contribution_exact(t);
+            }
+            below += t;
+        }
+
+        // rank sum to U
+        for (u2, &size) in self.u2_rest.iter_mut().zip(&self.sizes) {
+            let n = size as u64;
+            *u2 -= n * (n + 1);
+        }
+    }
+
+    /// Rank the gathered values of every group against each reference.
+    pub fn sweep_pairs(&mut self) {
+        let n_ref = self.references.len();
         self.u2.fill(0);
         self.tie_own.fill(0);
         self.tie_cross.fill(0);
-        self.tie_pooled = 0;
         self.less_than.fill(0);
 
         // the implicit zeros form the lowest block
-        for g in 0..g_n {
-            self.equal[g] = group_sizes[g] as u64 - self.nnz[g];
-            if self.equal[g] > 0 {
-                self.active.push(g);
+        for g in 0..self.sizes.len() {
+            let zeros = self.sizes[g] as u64 - self.nnz[g];
+            if zeros > 0 {
+                self.add_to_block(g, zeros);
             }
         }
         self.close_block();
 
-        // f32 bits are monotonic in value for non-negative finite values
         let mut values = std::mem::take(&mut self.values);
-        values.sort_unstable_by_key(|&(bits, _)| bits);
+        values.sort_unstable();
 
-        let mut i = 0;
-        while i < values.len() {
-            let bits = values[i].0;
-            while i < values.len() && values[i].0 == bits {
-                let g = values[i].1 as usize;
-                if self.equal[g] == 0 {
-                    self.active.push(g);
+        for block in values.chunk_by(|a, b| a >> 32 == b >> 32) {
+            // an untied value has no tie terms
+            if let &[entry] = block {
+                let h = entry as u32 as usize;
+                let row = &mut self.u2[h * n_ref..(h + 1) * n_ref];
+                for (u, &lt) in row.iter_mut().zip(&self.less_than) {
+                    *u += 2 * lt;
                 }
-                self.equal[g] += 1;
-                i += 1;
+                if self.slot[h] != NO_SLOT {
+                    self.less_than[self.slot[h]] += 1;
+                }
+                continue;
+            }
+            for &entry in block {
+                self.add_to_block(entry as u32 as usize, 1);
             }
             self.close_block();
         }
@@ -428,71 +508,107 @@ impl GeneGroupStats {
         self.values = values;
     }
 
+    /// Add cells of a group to the current tie block.
+    ///
+    /// ### Params
+    ///
+    /// * `g` - The group.
+    /// * `cells` - Number of cells, non-zero.
+    #[inline]
+    fn add_to_block(&mut self, g: usize, cells: u64) {
+        if self.equal[g] == 0 {
+            self.active.push(g);
+        }
+        self.equal[g] += cells;
+        if self.slot[g] != NO_SLOT {
+            self.equal_ref[self.slot[g]] += cells;
+        }
+    }
+
     /// Fold the current tie block into the accumulators and advance
     /// `less_than` past it.
     fn close_block(&mut self) {
-        let g_n = self.n_groups;
-        let mut t = 0_u64;
+        let n_ref = self.references.len();
 
-        for &g in &self.active {
-            let e = self.equal[g];
-            t += e;
+        for &h in &self.active {
+            let e = self.equal[h];
+            let span = h * n_ref..(h + 1) * n_ref;
 
-            let row = &mut self.u2[g * g_n..(g + 1) * g_n];
-            for ((u, &lt), &eq) in row.iter_mut().zip(&self.less_than).zip(&self.equal) {
+            let row = &mut self.u2[span.clone()];
+            for ((u, &lt), &eq) in row.iter_mut().zip(&self.less_than).zip(&self.equal_ref) {
                 *u += e * (2 * lt + eq);
             }
 
-            self.tie_own[g] += tie_contribution_exact(e);
-            let e2 = (e * e) as u128;
-            for &h in &self.active {
-                if h != g {
-                    self.tie_cross[g * g_n + h] += e2 * self.equal[h] as u128;
+            self.tie_own[h] += tie_contribution_exact(e);
+            for (cross, &eq) in self.tie_cross[span].iter_mut().zip(&self.equal_ref) {
+                if eq > 0 {
+                    *cross += (e * eq) as u128 * (e + eq) as u128;
                 }
             }
         }
-        self.tie_pooled += tie_contribution_exact(t);
 
+        for (lt, eq) in self.less_than.iter_mut().zip(&mut self.equal_ref) {
+            *lt += *eq;
+            *eq = 0;
+        }
         for &g in &self.active {
-            self.less_than[g] += self.equal[g];
             self.equal[g] = 0;
         }
         self.active.clear();
     }
 
-    /// U statistic of group `g` against group `h`.
+    /// Index of a pair in the group x reference arrays.
     ///
     /// ### Params
     ///
-    /// * `g` - The first group.
-    /// * `h` - The second group, `!= g`.
+    /// * `r` - The reference group. Panics if it was not passed to [Self::new].
+    /// * `h` - The other group.
     ///
     /// ### Returns
     ///
-    /// `U(g, h)`, ties counting a half.
+    /// The flat index.
     #[inline]
-    pub fn u_pair(&self, g: usize, h: usize) -> f64 {
-        self.u2[g * self.n_groups + h] as f64 / 2.0
+    fn pair_index(&self, r: usize, h: usize) -> usize {
+        let slot = self.slot[r];
+        assert!(slot != NO_SLOT, "group {r} is not a reference");
+        h * self.references.len() + slot
     }
 
-    /// `sum (t^3 - t)` over the tie blocks of groups `g` and `h` pooled.
+    /// U statistic of a reference against group `h`, after [Self::sweep_pairs].
     ///
     /// ### Params
     ///
-    /// * `g` - The first group.
-    /// * `h` - The second group, `!= g`.
+    /// * `r` - The reference group.
+    /// * `h` - The other group, `!= r`.
+    ///
+    /// ### Returns
+    ///
+    /// `U(r, h)`, ties counting a half.
+    #[inline]
+    pub fn u_pair(&self, r: usize, h: usize) -> f64 {
+        let i = self.pair_index(r, h);
+        (self.pairs2[i] - self.u2[i]) as f64 / 2.0
+    }
+
+    /// `sum (t^3 - t)` over the tie blocks of a reference and group `h` pooled,
+    /// after [Self::sweep_pairs].
+    ///
+    /// ### Params
+    ///
+    /// * `r` - The reference group.
+    /// * `h` - The other group, `!= r`.
     ///
     /// ### Returns
     ///
     /// The pair's tie term.
     #[inline]
-    pub fn tie_pair(&self, g: usize, h: usize) -> f64 {
-        let g_n = self.n_groups;
-        let cross = self.tie_cross[g * g_n + h] + self.tie_cross[h * g_n + g];
-        (self.tie_own[g] + self.tie_own[h] + 3 * cross) as f64
+    pub fn tie_pair(&self, r: usize, h: usize) -> f64 {
+        let cross = self.tie_cross[self.pair_index(r, h)];
+        (self.tie_own[r] + self.tie_own[h] + 3 * cross) as f64
     }
 
-    /// U statistic of group `g` against every other group pooled.
+    /// U statistic of group `g` against every other group pooled, after
+    /// [Self::sweep_rest].
     ///
     /// ### Params
     ///
@@ -503,13 +619,11 @@ impl GeneGroupStats {
     /// `U(g, rest)`, ties counting a half.
     #[inline]
     pub fn u_rest(&self, g: usize) -> f64 {
-        let g_n = self.n_groups;
-        let row = &self.u2[g * g_n..(g + 1) * g_n];
-        let total: u64 = row.iter().sum::<u64>() - row[g];
-        total as f64 / 2.0
+        self.u2_rest[g] as f64 / 2.0
     }
 
-    /// `sum (t^3 - t)` over the tie blocks of all grouped cells.
+    /// `sum (t^3 - t)` over the tie blocks of all grouped cells, after
+    /// [Self::sweep_rest].
     ///
     /// ### Returns
     ///
@@ -653,9 +767,11 @@ mod tests {
             }
         }
 
-        let mut stats = GeneGroupStats::new(sizes.len());
+        let references: Vec<usize> = (0..sizes.len()).collect();
+        let mut stats = GeneGroupStats::new(sizes, &references);
         stats.gather(&data, &indices, lookup);
-        stats.sweep(sizes);
+        stats.sweep_rest();
+        stats.sweep_pairs();
         stats
     }
 
@@ -718,7 +834,7 @@ mod tests {
 
         let fresh = group_stats(&b, &lookup, &sizes);
 
-        let mut reused = GeneGroupStats::new(2);
+        let mut reused = GeneGroupStats::new(&sizes, &[0, 1]);
         for column in [&a, &b] {
             let mut indices: Vec<u32> = Vec::new();
             let mut data: Vec<f32> = Vec::new();
@@ -729,7 +845,8 @@ mod tests {
                 }
             }
             reused.gather(&data, &indices, &lookup);
-            reused.sweep(&sizes);
+            reused.sweep_rest();
+            reused.sweep_pairs();
         }
 
         assert_eq!(reused.u_pair(0, 1), fresh.u_pair(0, 1));
