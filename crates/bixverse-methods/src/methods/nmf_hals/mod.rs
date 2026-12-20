@@ -13,6 +13,7 @@ use serde::Deserialize;
 
 use crate::prelude::*;
 use bixverse_core::core::math::pca_svd::SvdResults;
+use bixverse_core::utils::faer_parallelism;
 
 pub mod consensus;
 pub mod dense;
@@ -25,6 +26,12 @@ const HALS_COL_CHUNK: usize = 64;
 
 /// Rows of W per task in the column sweep.
 const HALS_ROW_TILE: usize = 256;
+
+/// Multiply-adds (long side times `k^2`) from which a `k x k` Gram runs in
+/// parallel. Below it, waking the pool can cost more than the product; above
+/// it, a sequential product holds up the parallel sweeps. A cautious guess, not
+/// tuned.
+const GRAM_PAR_MIN_OPS: usize = 50_000_000;
 
 ////////////////////
 // Initialisation //
@@ -425,11 +432,28 @@ pub trait NmfInput<F: BixverseFloat> {
 // Helpers //
 /////////////
 
+/// Parallelism of a `k x k` Gram, see [GRAM_PAR_MIN_OPS].
+///
+/// ### Params
+///
+/// * `long` - Length of the summed dimension.
+/// * `k` - Number of components.
+///
+/// ### Returns
+///
+/// [`Par::Seq`] below the threshold, the hardware threads from it on.
+fn gram_parallelism(long: usize, k: usize) -> Par {
+    if long.saturating_mul(k * k) < GRAM_PAR_MIN_OPS {
+        Par::Seq
+    } else {
+        faer_parallelism()
+    }
+}
+
 /// Gram matrix W^T W.
 ///
 /// Computes the lower triangle via `gram`, then mirrors it into the upper half.
-/// Runs sequentially: on short factors fanning out costs more than the product,
-/// and on long ones the product is a small share of an iteration.
+/// Sequential on short factors, parallel on long ones.
 ///
 /// ### Params
 ///
@@ -444,7 +468,7 @@ pub fn gram_wt_w<F: BixverseFloat>(w: MatRef<F>, out: &mut Mat<F>) {
         w.transpose(),
         w,
         F::one(),
-        Par::Seq,
+        gram_parallelism(w.nrows(), k),
     );
     for j in 0..k {
         for i in 0..j {
@@ -456,7 +480,7 @@ pub fn gram_wt_w<F: BixverseFloat>(w: MatRef<F>, out: &mut Mat<F>) {
 /// Gram matrix H H^T.
 ///
 /// Computes the lower triangle via `gram`, then mirrors it into the upper half.
-/// Runs sequentially, like [gram_wt_w].
+/// Sequential on short factors, parallel on long ones.
 ///
 /// ### Params
 ///
@@ -471,7 +495,7 @@ pub fn gram_h_ht<F: BixverseFloat>(h: MatRef<F>, out: &mut Mat<F>) {
         h,
         h.transpose(),
         F::one(),
-        Par::Seq,
+        gram_parallelism(h.ncols(), k),
     );
     for j in 0..k {
         for i in 0..j {
@@ -1358,6 +1382,42 @@ mod tests {
         for t in [2, 4, 16] {
             assert!(fingerprint(&dense, &opts, t) == ref_dense, "dense t={t}");
             assert!(fingerprint(&sparse, &opts, t) == ref_sparse, "sparse t={t}");
+        }
+    }
+
+    /// Grams on both sides of the parallel threshold are bitwise identical for
+    /// any pool size. `k = 12` and `k = 20` take different faer kernels.
+    #[test]
+    fn grams_are_bitwise_independent_of_thread_count() {
+        for k in [12usize, 20] {
+            let cut = GRAM_PAR_MIN_OPS.div_ceil(k * k);
+            assert!(matches!(gram_parallelism(cut - 1, k), Par::Seq));
+            assert!(matches!(gram_parallelism(cut, k), Par::Rayon(_)));
+            for long in [cut - 1, cut] {
+                let w =
+                    Mat::<f32>::from_fn(long, k, |i, j| ((i * 31 + j * 17) % 101) as f32 / 101.0);
+                let h = w.transpose().to_owned();
+                let bits = |threads: usize| {
+                    let pool = rayon::ThreadPoolBuilder::new()
+                        .num_threads(threads)
+                        .build()
+                        .unwrap();
+                    let mut b = Mat::<f32>::zeros(k, k);
+                    let mut d = Mat::<f32>::zeros(k, k);
+                    pool.install(|| {
+                        gram_wt_w(w.as_ref(), &mut b);
+                        gram_h_ht(h.as_ref(), &mut d);
+                    });
+                    (0..k)
+                        .flat_map(|j| (0..k).map(move |i| (i, j)))
+                        .flat_map(|ij| [b[ij].to_bits(), d[ij].to_bits()])
+                        .collect::<Vec<u32>>()
+                };
+                let reference = bits(1);
+                for threads in [2, 4, 16] {
+                    assert!(bits(threads) == reference, "k={k} long={long} t={threads}");
+                }
+            }
         }
     }
 
