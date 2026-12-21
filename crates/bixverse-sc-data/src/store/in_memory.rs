@@ -555,6 +555,11 @@ where
             });
         }
 
+        // Fill the lazy totals here, not in the par_iter below, where every
+        // group would find them empty and compute them again.
+        if with_norm {
+            self.all_norm_totals();
+        }
         let n_groups = (rayon::current_num_threads() * MINOR_GROUPS_PER_THREAD).min(k);
         let groups: Vec<&[usize]> = ids.chunks(k.div_ceil(n_groups)).collect();
         let counted: Vec<GroupCount> = groups.par_iter().map(|g| self.count_group(g)).collect();
@@ -1005,6 +1010,10 @@ where
     ) -> Result<Vec<RunParts>, ScDataErrors> {
         let counts = self.counts;
         if cells == counts.cell_major {
+            // A CSC gene read needs every cell's total: fill them before the par_iter.
+            if with_norm && !counts.cell_major {
+                counts.all_norm_totals();
+            }
             return wanted
                 .par_iter()
                 .map(|&r| Ok(counts.major_run(r, with_norm)?.parts(with_norm)))
@@ -1073,6 +1082,9 @@ where
             DataLayerReturn::Norm | DataLayerReturn::BothLayers
         );
         if cells == counts.cell_major {
+            if with_norm && !counts.cell_major {
+                counts.all_norm_totals();
+            }
             return read_fused(wanted, data_layer, cs_type, shape, |r, _, fragment| {
                 fragment.push_run(&counts.major_run(r, with_norm)?, row_map)
             });
@@ -1332,6 +1344,10 @@ where
     fn read_cell_library_sizes(&self, indices: &[usize]) -> Result<Vec<usize>, ScDataErrors> {
         if let Some(&cell) = indices.iter().find(|&&c| c >= self.counts.shape.0) {
             return Err(ScDataErrors::ChunkIndexNotFound(cell));
+        }
+        // One serial call fills the lazy CSC table before the par_iter.
+        if let Some(&cell) = indices.first() {
+            self.counts.library_size(cell);
         }
         Ok(indices
             .par_iter()
