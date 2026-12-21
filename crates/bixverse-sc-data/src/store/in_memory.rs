@@ -55,11 +55,12 @@ pub enum NormLayer<'a> {
 
 /// A compressed sparse count matrix over `(cells, genes)`, borrowed.
 ///
-/// Holds the caller's buffers plus the per-cell library sizes, summed once.
-/// Read it through [`Self::cells`] or [`Self::genes`].
+/// Holds the caller's buffers. Per-cell totals are summed on demand: a row of a
+/// CSR sums its own, a read that needs every cell sums them all once and keeps
+/// them. Read it through [`Self::cells`] or [`Self::genes`].
 pub struct InMemoryCounts<'a, T = u32, I = u32> {
     /// Stored counts. Non-negative integers that fit `u32`, checked in
-    /// [`Self::new`].
+    /// [`Self::new`], guaranteed by the caller of [`Self::new_trusted`].
     values: &'a [T],
     /// Minor-axis index of each stored count, strictly increasing per run.
     indices: &'a [I],
@@ -73,11 +74,12 @@ pub struct InMemoryCounts<'a, T = u32, I = u32> {
     norm: NormLayer<'a>,
     /// Library size the normalised layer is scaled to, when known.
     target_size: Option<f32>,
-    /// Total raw counts per cell.
-    library_sizes: Vec<usize>,
+    /// Total raw counts per cell, once a read needed every cell. Never built
+    /// for a CSR, whose rows carry their own.
+    library_sizes: OnceLock<Vec<usize>>,
     /// Per-cell f32 totals, summed sequentially in gene order as the store
-    /// does. Only filled for [`NormLayer::Derived`].
-    norm_totals: Vec<f32>,
+    /// does, once a read needed every cell. Only for [`NormLayer::Derived`].
+    norm_totals: OnceLock<Vec<f32>>,
     /// Keep the full minor-axis transpose after the first minor read.
     cache_minor: bool,
     /// The full minor-axis transpose, when `cache_minor` is set and built.
@@ -119,6 +121,70 @@ where
         norm: NormLayer<'a>,
         target_size: Option<f32>,
     ) -> Result<Self, ScDataErrors> {
+        Self::build(
+            values,
+            indices,
+            indptr,
+            cell_major,
+            shape,
+            norm,
+            target_size,
+            true,
+        )
+    }
+
+    /// Wrap borrowed compressed sparse buffers the caller has already checked.
+    ///
+    /// [`Self::new`] without its pass over every stored entry: the offsets and
+    /// the shape are still checked, the indices and counts are not. The caller
+    /// guarantees what [`Self::new`] would check, i.e. every index in range
+    /// and strictly increasing within its run, and every count a non-negative
+    /// integer within `u32`. Breaking that is not undefined behaviour, but
+    /// reads may panic or return wrong values.
+    ///
+    /// ### Params
+    ///
+    /// As [`Self::new`].
+    ///
+    /// ### Returns
+    ///
+    /// The counts, or [`ScDataErrors::InvalidArgument`] for offsets that
+    /// disagree with the buffers or the shape, or more than `u32::MAX` cells or
+    /// genes.
+    pub fn new_trusted(
+        values: &'a [T],
+        indices: &'a [I],
+        indptr: Vec<usize>,
+        cell_major: bool,
+        shape: (usize, usize),
+        norm: NormLayer<'a>,
+        target_size: Option<f32>,
+    ) -> Result<Self, ScDataErrors> {
+        Self::build(
+            values,
+            indices,
+            indptr,
+            cell_major,
+            shape,
+            norm,
+            target_size,
+            false,
+        )
+    }
+
+    /// [`Self::new`] and [`Self::new_trusted`], the per-entry check switched
+    /// by `check_entries`.
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        values: &'a [T],
+        indices: &'a [I],
+        indptr: Vec<usize>,
+        cell_major: bool,
+        shape: (usize, usize),
+        norm: NormLayer<'a>,
+        target_size: Option<f32>,
+        check_entries: bool,
+    ) -> Result<Self, ScDataErrors> {
         let invalid = |msg: &str| Err(ScDataErrors::InvalidArgument(msg.to_string()));
         let (n_major, n_minor) = if cell_major {
             shape
@@ -142,22 +208,23 @@ where
             return invalid("the stored norm layer must have one value per stored count");
         }
 
-        let valid = (0..n_major).into_par_iter().all(|r| {
-            let mut previous: Option<u32> = None;
-            (indptr[r]..indptr[r + 1]).all(|p| {
-                let index_ok = match indices[p].to_u32() {
-                    Some(j) if (j as usize) < n_minor && previous.is_none_or(|q| q < j) => {
-                        previous = Some(j);
-                        true
-                    }
-                    _ => false,
-                };
-                index_ok
-                    && values[p]
-                        .to_f64()
-                        .is_some_and(|v| v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f64)
-            })
-        });
+        let valid = !check_entries
+            || (0..n_major).into_par_iter().all(|r| {
+                let mut previous: Option<u32> = None;
+                (indptr[r]..indptr[r + 1]).all(|p| {
+                    let index_ok = match indices[p].to_u32() {
+                        Some(j) if (j as usize) < n_minor && previous.is_none_or(|q| q < j) => {
+                            previous = Some(j);
+                            true
+                        }
+                        _ => false,
+                    };
+                    index_ok
+                        && values[p]
+                            .to_f64()
+                            .is_some_and(|v| v >= 0.0 && v.fract() == 0.0 && v <= u32::MAX as f64)
+                })
+            });
         if !valid {
             return invalid(
                 "indices must be in range and strictly increasing within each run, and counts \
@@ -165,7 +232,7 @@ where
             );
         }
 
-        let mut counts = Self {
+        Ok(Self {
             values,
             indices,
             indptr,
@@ -176,16 +243,11 @@ where
                 NormLayer::Derived { target_size } => Some(target_size),
                 NormLayer::Stored(_) => target_size,
             },
-            library_sizes: Vec::new(),
-            norm_totals: Vec::new(),
+            library_sizes: OnceLock::new(),
+            norm_totals: OnceLock::new(),
             cache_minor: false,
             minor: OnceLock::new(),
-        };
-        counts.library_sizes = counts.cell_library_sizes();
-        if matches!(norm, NormLayer::Derived { .. }) {
-            counts.norm_totals = counts.cell_norm_totals();
-        }
-        Ok(counts)
+        })
     }
 
     /// Keep the minor-axis transpose once built.
@@ -254,35 +316,71 @@ where
         self.indices[p].to_u32().unwrap_or(0)
     }
 
-    /// Normalised value at storage position `p`, which belongs to `cell`.
+    /// Normalised value at storage position `p`.
+    ///
+    /// ### Params
+    ///
+    /// * `p` - Storage position
+    /// * `total` - Norm total of the entry's cell, unused for a stored layer
     #[inline(always)]
-    fn norm_at(&self, p: usize, cell: usize) -> f32 {
+    fn norm_at(&self, p: usize, total: f32) -> f32 {
         match self.norm {
             NormLayer::Stored(layer) => layer[p],
             NormLayer::Derived { target_size } => {
-                norm_value(self.raw(p) as f32, self.norm_totals[cell], target_size)
+                norm_value(self.raw(p) as f32, total, target_size)
             }
         }
     }
 
-    /// Total raw counts per cell, accumulated in `u64`.
+    /// Norm totals of every cell, summed on first use. Empty for a stored
+    /// layer, which needs none.
+    fn all_norm_totals(&self) -> &[f32] {
+        match self.norm {
+            NormLayer::Stored(_) => &[],
+            // Not get_or_init: the init runs rayon, and a worker that steals a
+            // reader calling this from inside a par_iter would block on its own
+            // init. A race just computes the same totals twice.
+            NormLayer::Derived { .. } => {
+                if self.norm_totals.get().is_none() {
+                    let _ = self.norm_totals.set(self.cell_norm_totals());
+                }
+                self.norm_totals.get().unwrap()
+            }
+        }
+    }
+
+    /// Norm total of one CSR row: the same f32 sum, in the same order, as
+    /// [`Self::cell_norm_totals`].
+    #[inline]
+    fn row_norm_total(&self, cell: usize) -> f32 {
+        (self.indptr[cell]..self.indptr[cell + 1])
+            .map(|p| self.raw(p) as f32)
+            .sum()
+    }
+
+    /// Library size of one cell, `cell` in range.
+    ///
+    /// A CSR row sums its own; a CSC sums every cell once and keeps them.
+    fn library_size(&self, cell: usize) -> usize {
+        if self.cell_major {
+            return (self.indptr[cell]..self.indptr[cell + 1])
+                .map(|p| self.raw(p) as u64)
+                .sum::<u64>() as usize;
+        }
+        // Not get_or_init, see `all_norm_totals`.
+        if self.library_sizes.get().is_none() {
+            let _ = self.library_sizes.set(self.csc_library_sizes());
+        }
+        self.library_sizes.get().unwrap()[cell]
+    }
+
+    /// Total raw counts per cell of a CSC, accumulated in `u64`.
     ///
     /// ### Returns
     ///
     /// One library size per cell.
-    fn cell_library_sizes(&self) -> Vec<usize> {
-        if self.cell_major {
-            return (0..self.n_major())
-                .into_par_iter()
-                .map(|c| {
-                    (self.indptr[c]..self.indptr[c + 1])
-                        .map(|p| self.raw(p) as u64)
-                        .sum::<u64>() as usize
-                })
-                .collect();
-        }
-
-        // gene-major: scatter-add, one accumulator per contiguous gene block
+    fn csc_library_sizes(&self) -> Vec<usize> {
+        // scatter-add, one accumulator per contiguous gene block
         let n_cells = self.shape.0;
         thread_chunks(self.n_major())
             .par_iter()
@@ -320,18 +418,35 @@ where
         if self.cell_major {
             return (0..self.n_major())
                 .into_par_iter()
-                .map(|c| {
-                    (self.indptr[c]..self.indptr[c + 1])
-                        .map(|p| self.raw(p) as f32)
-                        .sum()
-                })
+                .map(|c| self.row_norm_total(c))
                 .collect();
         }
-        // walking genes in order visits each cell's entries in gene order
-        let mut totals = vec![0.0_f32; self.shape.0];
-        for p in 0..self.values.len() {
-            totals[self.idx(p) as usize] += self.raw(p) as f32;
-        }
+        // CSC: each task owns a range of cells and walks every gene in order,
+        // binary searched to its range, so each cell still sums in gene order
+        let n_cells = self.shape.0;
+        let mut totals = vec![0.0_f32; n_cells];
+        let block = n_cells
+            .div_ceil(rayon::current_num_threads() * MINOR_GROUPS_PER_THREAD)
+            .max(1);
+        totals
+            .par_chunks_mut(block)
+            .enumerate()
+            .for_each(|(b, out)| {
+                let (first, last) = (b * block, b * block + out.len());
+                for g in 0..self.n_major() {
+                    let (lo, hi) = (self.indptr[g], self.indptr[g + 1]);
+                    let start = lo
+                        + self.indices[lo..hi]
+                            .partition_point(|x| (x.to_u32().unwrap_or(0) as usize) < first);
+                    for p in start..hi {
+                        let cell = self.idx(p) as usize;
+                        if cell >= last {
+                            break;
+                        }
+                        out[cell - first] += self.raw(p) as f32;
+                    }
+                }
+            });
         totals
     }
 
@@ -340,19 +455,32 @@ where
     /// ### Params
     ///
     /// * `run` - Run index along the compressed axis
+    /// * `with_norm` - The normalised layer will be read, so get the norm
+    ///   totals it needs
     ///
     /// ### Returns
     ///
     /// The run, or [`ScDataErrors::ChunkIndexNotFound`] past the axis.
-    fn major_run(&self, run: usize) -> Result<MajorRun<'_, 'a, T, I>, ScDataErrors> {
+    fn major_run(
+        &self,
+        run: usize,
+        with_norm: bool,
+    ) -> Result<MajorRun<'_, 'a, T, I>, ScDataErrors> {
         if run >= self.n_major() {
             return Err(ScDataErrors::ChunkIndexNotFound(run));
         }
+        let derived = with_norm && matches!(self.norm, NormLayer::Derived { .. });
+        let (row_total, totals) = match (derived, self.cell_major) {
+            (false, _) => (0.0, &[][..]),
+            (true, true) => (self.row_norm_total(run), &[][..]),
+            (true, false) => (0.0, self.all_norm_totals()),
+        };
         Ok(MajorRun {
             counts: self,
-            run,
             lo: self.indptr[run],
             hi: self.indptr[run + 1],
+            row_total,
+            totals,
         })
     }
 
@@ -535,6 +663,12 @@ where
             })
             .collect();
         let with_norm = !norm.is_empty();
+        let totals = if with_norm {
+            self.all_norm_totals()
+        } else {
+            &[]
+        };
+        let total = |cell: usize| totals.get(cell).copied().unwrap_or(0.0);
         for (r, &(a, b)) in group.spans.iter().enumerate() {
             for p in a..b {
                 let m = self.idx(p) as usize;
@@ -547,7 +681,7 @@ where
                 indices[at] = r as u32;
                 raw[at] = self.raw(p);
                 if with_norm {
-                    norm[at] = self.norm_at(p, if self.cell_major { r } else { m });
+                    norm[at] = self.norm_at(p, total(if self.cell_major { r } else { m }));
                 }
             }
         }
@@ -595,12 +729,14 @@ where
 struct MajorRun<'c, 'a, T, I> {
     /// The matrix.
     counts: &'c InMemoryCounts<'a, T, I>,
-    /// Run index along the compressed axis.
-    run: usize,
     /// First storage position.
     lo: usize,
     /// One past the last storage position.
     hi: usize,
+    /// Norm total of the run's cell, for a CSR row read with a derived norm.
+    row_total: f32,
+    /// Norm totals of every cell, for a CSC gene read with a derived norm.
+    totals: &'c [f32],
 }
 
 impl<T, I> MajorRun<'_, '_, T, I>
@@ -608,13 +744,16 @@ where
     T: Copy + ToPrimitive + Send + Sync,
     I: Copy + ToPrimitive + Send + Sync,
 {
-    /// The cell an entry belongs to.
+    /// Norm total of the cell entry `i` belongs to.
     #[inline(always)]
-    fn cell_of(&self, i: usize) -> usize {
+    fn total_of(&self, i: usize) -> f32 {
         if self.counts.cell_major {
-            self.run
+            self.row_total
         } else {
-            self.counts.idx(self.lo + i) as usize
+            self.totals
+                .get(self.counts.idx(self.lo + i) as usize)
+                .copied()
+                .unwrap_or(0.0)
         }
     }
 
@@ -655,7 +794,7 @@ where
 
     #[inline(always)]
     fn norm_at(&self, i: usize) -> f32 {
-        self.counts.norm_at(self.lo + i, self.cell_of(i))
+        self.counts.norm_at(self.lo + i, self.total_of(i))
     }
 
     fn extend_indices(&self, out: &mut Vec<u32>) {
@@ -868,7 +1007,7 @@ where
         if cells == counts.cell_major {
             return wanted
                 .par_iter()
-                .map(|&r| Ok(counts.major_run(r)?.parts(with_norm)))
+                .map(|&r| Ok(counts.major_run(r, with_norm)?.parts(with_norm)))
                 .collect();
         }
         let block = counts.minor_runs(wanted, with_norm)?;
@@ -883,7 +1022,7 @@ where
         CsrCellChunk {
             data_raw: parts.raw,
             data_norm: parts.norm,
-            library_size: self.counts.library_sizes[cell],
+            library_size: self.counts.library_size(cell),
             indices: parts.indices,
             original_index: cell,
             to_keep: true,
@@ -929,15 +1068,15 @@ where
         V: BixverseNumeric + FromPrimitive,
     {
         let counts = self.counts;
-        if cells == counts.cell_major {
-            return read_fused(wanted, data_layer, cs_type, shape, |r, _, fragment| {
-                fragment.push_run(&counts.major_run(r)?, row_map)
-            });
-        }
         let with_norm = matches!(
             data_layer,
             DataLayerReturn::Norm | DataLayerReturn::BothLayers
         );
+        if cells == counts.cell_major {
+            return read_fused(wanted, data_layer, cs_type, shape, |r, _, fragment| {
+                fragment.push_run(&counts.major_run(r, with_norm)?, row_map)
+            });
+        }
         let block = counts.minor_runs(wanted, with_norm)?;
         read_fused(wanted, data_layer, cs_type, shape, |m, _, fragment| {
             fragment.push_run(&block.run(m, with_norm), row_map)
@@ -984,7 +1123,7 @@ where
     /// cell axis.
     fn read_cell(&self, index: usize) -> Result<CsrCellChunk, ScDataErrors> {
         let parts = if self.counts.cell_major {
-            self.counts.major_run(index)?.parts(true)
+            self.counts.major_run(index, true)?.parts(true)
         } else {
             self.counts
                 .minor_runs(&[index], true)?
@@ -1006,7 +1145,7 @@ where
     /// [`ScDataErrors::ChunkIndexNotFound`] past the cell axis.
     fn read_cell_raw(&self, index: usize) -> Result<CsrCellChunk, ScDataErrors> {
         let parts = if self.counts.cell_major {
-            self.counts.major_run(index)?.parts(false)
+            self.counts.major_run(index, false)?.parts(false)
         } else {
             self.counts
                 .minor_runs(&[index], false)?
@@ -1133,7 +1272,7 @@ where
         if !counts.cell_major {
             return indices
                 .iter()
-                .map(|&g| counts.major_run(g).map(|run| run.hi - run.lo))
+                .map(|&g| counts.major_run(g, false).map(|run| run.hi - run.lo))
                 .collect();
         }
         let n_genes = counts.shape.1;
@@ -1180,7 +1319,7 @@ where
 
     /// Total raw counts per cell
     ///
-    /// Served from the sums taken in [`InMemoryCounts::new`].
+    /// Summed from each row of a CSR, from the kept totals of a CSC.
     ///
     /// ### Params
     ///
@@ -1191,16 +1330,13 @@ where
     /// The library sizes in the order given by `indices`, or
     /// [`ScDataErrors::ChunkIndexNotFound`] past the cell axis.
     fn read_cell_library_sizes(&self, indices: &[usize]) -> Result<Vec<usize>, ScDataErrors> {
-        indices
-            .iter()
-            .map(|&cell| {
-                self.counts
-                    .library_sizes
-                    .get(cell)
-                    .copied()
-                    .ok_or(ScDataErrors::ChunkIndexNotFound(cell))
-            })
-            .collect()
+        if let Some(&cell) = indices.iter().find(|&&c| c >= self.counts.shape.0) {
+            return Err(ScDataErrors::ChunkIndexNotFound(cell));
+        }
+        Ok(indices
+            .par_iter()
+            .map(|&cell| self.counts.library_size(cell))
+            .collect())
     }
 }
 
@@ -1634,6 +1770,111 @@ mod tests {
             raw[0].data_raw.iter().collect::<Vec<u32>>(),
             vec![1, 2, 4, 1]
         );
+    }
+
+    /// The parallel CSC norm totals are the serial gene-order sums, bit for
+    /// bit, and a CSR row sums to the same total.
+    #[test]
+    fn test_csc_norm_totals_match_serial() {
+        // 2000 cells x 300 genes, about 1 in 5 entries stored, counts up to 4k
+        let (n_cells, n_genes) = (2000, 300);
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            (state >> 33) as u32
+        };
+        let (mut data, mut indices, mut indptr) = (Vec::new(), Vec::new(), vec![0_u64]);
+        for _ in 0..n_genes {
+            for cell in 0..n_cells as u32 {
+                if next() % 5 == 0 {
+                    data.push(1 + next() % 4096);
+                    indices.push(cell);
+                }
+            }
+            indptr.push(data.len() as u64);
+        }
+        let csc = CompressedSparseData2::<u32, f32>::new_csc(
+            &data,
+            &indices,
+            &indptr,
+            None,
+            (n_cells, n_genes),
+        );
+        let mut serial = vec![0.0_f32; n_cells];
+        for (&v, &c) in data.iter().zip(&indices) {
+            serial[c as usize] += v as f32;
+        }
+
+        let norm = NormLayer::Derived { target_size: 1e4 };
+        let ptr =
+            |m: &CompressedSparseData2<u32, f32>| m.indptr.iter().map(|&p| p as usize).collect();
+        let counts = InMemoryCounts::new(
+            &csc.data,
+            &csc.indices,
+            ptr(&csc),
+            false,
+            csc.shape,
+            norm,
+            None,
+        )
+        .unwrap();
+        let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(counts.all_norm_totals()), bits(&serial));
+
+        let csr = transpose_sparse(&csc);
+        let rows = InMemoryCounts::new(
+            &csr.data,
+            &csr.indices,
+            ptr(&csr),
+            true,
+            csr.shape,
+            norm,
+            None,
+        )
+        .unwrap();
+        let by_row: Vec<f32> = (0..n_cells).map(|c| rows.row_norm_total(c)).collect();
+        assert_eq!(bits(&by_row), bits(&serial));
+    }
+
+    /// The trusted constructor reads exactly as the checked one.
+    #[test]
+    fn test_new_trusted_reads_as_new() {
+        let norm = NormLayer::Derived { target_size: 1e4 };
+        for m in both_layouts() {
+            let csr = matches!(m.cs_type, CompressedSparseFormat::Csr);
+            let ptr: Vec<usize> = m.indptr.iter().map(|&p| p as usize).collect();
+            let checked =
+                InMemoryCounts::new(&m.data, &m.indices, ptr.clone(), csr, m.shape, norm, None)
+                    .unwrap();
+            let trusted =
+                InMemoryCounts::new_trusted(&m.data, &m.indices, ptr, csr, m.shape, norm, None)
+                    .unwrap();
+            let all = [0, 1, 2, 3];
+            let (a, b) = (checked.cells(), trusted.cells());
+            for (x, y) in a
+                .read_cells_parallel(&all)
+                .unwrap()
+                .iter()
+                .zip(&b.read_cells_parallel(&all).unwrap())
+            {
+                assert_eq!(x.data_norm, y.data_norm);
+                assert_eq!(x.library_size, y.library_size);
+            }
+            for (x, y) in a
+                .read_gene_parallel(&[0, 1, 2])
+                .unwrap()
+                .iter()
+                .zip(&b.read_gene_parallel(&[0, 1, 2]).unwrap())
+            {
+                assert_eq!(x.data_norm, y.data_norm);
+            }
+            assert_eq!(
+                a.read_cell_library_sizes(&all).unwrap(),
+                b.read_cell_library_sizes(&all).unwrap()
+            );
+        }
     }
 
     /// Non-integer or negative counts, unsorted indices and mismatched buffers
