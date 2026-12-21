@@ -1,5 +1,33 @@
 # News
 
+## 0.15.1
+
+Faster Mann-Whitney DGE kernels and cheaper `InMemoryCounts` construction,
+plus group means in the DGE results. Results do not change.
+
+### Breaking
+
+- `DgeMannWhitneyRes` and `DgeLrRes` gain `mean1` and `mean2`, and
+  `DgeAurocMultiRes` gains `mean_ref` and `mean_other`, so struct literals
+  need them.
+- `GeneGroupStats::new` takes the group sizes and the reference groups.
+  `sweep` is `sweep_rest` (one-vs-rest) and `sweep_pairs` (the reference
+  pairs), and `u_pair` and `tie_pair` take a position in the references.
+
+### Features
+
+- The Mann-Whitney and logistic regression DGE results carry the mean
+  normalised value of each group, zeros included.
+- `InMemoryCounts::new_trusted` skips the per-entry checks of `new` for
+  input the caller knows to be valid. Offsets and shape are still checked.
+
+### Fixes
+
+- The two-group, one-vs-rest and one-vs-many Mann-Whitney DGE are faster.
+  Results are unchanged.
+- `InMemoryCounts` computes library sizes and norm totals on the first read
+  that needs them, not on construction. Results are unchanged.
+
 ## 0.15.0
 
 Native MiloDE per-neighbourhood differential expression, neighbourhood grouping

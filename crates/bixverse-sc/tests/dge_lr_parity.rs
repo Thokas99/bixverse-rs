@@ -164,6 +164,11 @@ fn test_lr_store_matches_seurat() {
     .expect("one-vs-rest runs");
     assert_eq!(rest.len(), 2);
     assert_eq!(rest[0].p_vals, res.p_vals);
+    assert_eq!(rest[0].mean1, res.mean1);
+    assert_eq!(rest[0].mean2, res.mean2);
+    for (f, &lfc) in res.lfc.iter().enumerate() {
+        assert_eq!(lfc, (res.mean1[f] - res.mean2[f]) as f32);
+    }
     for f in 0..SEPARATED {
         assert!((rest[1].p_vals[f] - res.p_vals[f]).abs() <= 1e-9 * res.p_vals[f]);
         assert!((rest[1].z_scores[f] + res.z_scores[f]).abs() <= 1e-6);
@@ -175,4 +180,10 @@ fn test_lr_store_matches_seurat() {
             .expect("one-vs-many runs");
     assert_eq!(many[0].p_vals[0], res.p_vals);
     assert_eq!(many[0].max_p, res.p_vals);
+    for (f, (&a, &b)) in many[0].mean_ref.iter().zip(&res.mean1).enumerate() {
+        assert!(
+            (a - b).abs() <= 1e-12 * b.abs().max(1.0),
+            "gene {f}: {a} vs {b}"
+        );
+    }
 }

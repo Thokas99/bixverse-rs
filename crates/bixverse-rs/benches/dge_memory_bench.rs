@@ -12,15 +12,21 @@
 //! Stages (`DGE_MEM_ONLY`, comma separated, default all):
 //!
 //! * `two` - `calculate_dge_grps_mann_whitney`, a group of `DGE_MEM_N1` cells
-//!   against one of `DGE_MEM_N2`, drawn at random from the store.
+//!   against one of `DGE_MEM_N2`, drawn at random from the store. With
+//!   labels, the two largest groups.
 //! * `rest` - `calculate_dge_one_vs_rest_mann_whitney` over every cell in
-//!   `DGE_MEM_GROUPS` random groups.
+//!   `DGE_MEM_GROUPS` random groups, or in the labelled groups.
+//! * `many` - `calculate_dge_one_vs_many_auroc` over the same groups, with the
+//!   first `DGE_MEM_REFS` groups (default all) as references.
 //! * `sweep` - wall time and peak heap of norm-only gene reads per nnz
 //!   budget and cell reads per batch size, the sweep behind
 //!   `SCAN_GENE_BATCH_NNZ` and `TWO_GROUP_CELL_BATCH`.
 //!
 //! Each stage prints its peak heap, footprint and resident size, and a
 //! timeline (maximum per window) to line up with the verbose phase prints.
+//! `DGE_MEM_LABELS=<file>` takes the groups from a file with one label per
+//! h5ad row, blank for a cell in no group. The QC's kept rows are cached next
+//! to the store to map them.
 //! With `DGE_MEM_DUMP=<dir>` the results are written there as raw bytes, so
 //! two builds can be compared with `cmp`.
 //!
@@ -45,7 +51,8 @@ use rand::seq::SliceRandom;
 
 use bixverse_rs::prelude::*;
 use bixverse_rs::single_cell::sc_analysis::dge_pathway_scores::{
-    DgeMannWhitneyRes, calculate_dge_grps_mann_whitney, calculate_dge_one_vs_rest_mann_whitney,
+    DgeAurocMultiRes, DgeMannWhitneyRes, calculate_dge_grps_mann_whitney,
+    calculate_dge_one_vs_many_auroc, calculate_dge_one_vs_rest_mann_whitney,
 };
 use bixverse_rs::single_cell::sc_data::store::gene_file::write_gene_file;
 use bixverse_rs::single_cell::sc_data::store::reader::ParallelSparseReader;
@@ -251,7 +258,8 @@ fn env<T: std::str::FromStr>(key: &str) -> Option<T> {
 ///
 /// * `h5ad` - Input file, CSR in `X`
 /// * `cell_path` - Store path
-fn ensure_cell_store(h5ad: &Path, cell_path: &Path) {
+/// * `kept_path` - Where the kept h5ad rows go, one per line
+fn ensure_cell_store(h5ad: &Path, cell_path: &Path, kept_path: &Path) {
     use bixverse_rs::single_cell::sc_data::h5::h5ad::{parse_raw_slot, stream_h5_counts};
     use bixverse_rs::single_cell::sc_data::h5::scan::get_h5ad_dimensions;
     use bixverse_rs::single_cell::sc_data::store::quality::MinCellQuality;
@@ -266,7 +274,7 @@ fn ensure_cell_store(h5ad: &Path, cell_path: &Path) {
         min_cells: 5,
         target_size: 1e4,
     };
-    let (kept_cells, kept_genes, _) = stream_h5_counts(
+    let (kept_cells, kept_genes, quality) = stream_h5_counts(
         h5ad,
         cell_path,
         "csr",
@@ -279,6 +287,8 @@ fn ensure_cell_store(h5ad: &Path, cell_path: &Path) {
     )
     .expect("stream_h5_counts");
     eprintln!("cell store: {kept_cells} cells x {kept_genes} genes");
+    let rows: Vec<String> = quality.cell_indices.iter().map(usize::to_string).collect();
+    std::fs::write(kept_path, rows.join("\n")).expect("kept rows");
 }
 
 /// Write the result vectors as raw little-endian bytes.
@@ -306,6 +316,63 @@ fn dump(path: &Path, res: &[DgeMannWhitneyRes]) {
     }
 }
 
+/// Write the one-vs-many result vectors as raw little-endian bytes.
+///
+/// ### Params
+///
+/// * `path` - Output file
+/// * `res` - Results, in order
+fn dump_multi(path: &Path, res: &[DgeAurocMultiRes]) {
+    let mut f = std::io::BufWriter::new(std::fs::File::create(path).expect("dump file"));
+    let mut put = |b: &[u8]| f.write_all(b).expect("write");
+    for r in res {
+        for v in r.auroc.iter().chain(&r.lfc).chain(&r.prop_other) {
+            v.iter().for_each(|x| put(&x.to_le_bytes()));
+        }
+        for v in [&r.prop_ref, &r.median_auroc, &r.min_auroc] {
+            v.iter().for_each(|x| put(&x.to_le_bytes()));
+        }
+        for v in r.z_scores.iter().chain(&r.p_vals).chain(&r.fdr) {
+            v.iter().for_each(|x| put(&x.to_le_bytes()));
+        }
+        for v in [&r.simes_p, &r.simes_fdr, &r.max_p, &r.max_p_fdr] {
+            v.iter().for_each(|x| put(&x.to_le_bytes()));
+        }
+        r.min_rank
+            .iter()
+            .for_each(|&x| put(&(x as u64).to_le_bytes()));
+        r.genes_to_keep.iter().for_each(|&k| put(&[k as u8]));
+    }
+}
+
+/// Groups from a file with one label per h5ad row.
+///
+/// ### Params
+///
+/// * `path` - The labels file, blank lines for cells in no group
+/// * `kept_path` - The kept h5ad rows, in store order
+/// * `n_cells` - Cells in the store
+///
+/// ### Returns
+///
+/// The cell indices of each label, largest group first.
+fn groups_from_labels(path: &Path, kept_path: &Path, n_cells: usize) -> Vec<Vec<usize>> {
+    let text = std::fs::read_to_string(path).expect("labels file");
+    let labels: Vec<&str> = text.split('\n').collect();
+    let kept = std::fs::read_to_string(kept_path).expect("kept rows");
+    let kept: Vec<usize> = kept.lines().map(|l| l.parse().expect("row")).collect();
+    assert_eq!(kept.len(), n_cells, "one kept row per stored cell");
+    let mut by_label: rustc_hash::FxHashMap<&str, Vec<usize>> = Default::default();
+    for (cell, &row) in kept.iter().enumerate() {
+        if !labels[row].is_empty() {
+            by_label.entry(labels[row]).or_default().push(cell);
+        }
+    }
+    let mut groups: Vec<Vec<usize>> = by_label.into_values().collect();
+    groups.sort_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
+    groups
+}
+
 //////////
 // Main //
 //////////
@@ -318,6 +385,7 @@ fn main() {
     let n_groups: usize = env("DGE_MEM_GROUPS").unwrap_or(18);
     let only: String = env("DGE_MEM_ONLY").unwrap_or_default();
     let dump_dir: Option<PathBuf> = env("DGE_MEM_DUMP");
+    let labels: Option<PathBuf> = env("DGE_MEM_LABELS");
     let run = |name: &str| only.is_empty() || only.split(',').any(|o| o.trim() == name);
 
     let stem = format!(
@@ -326,7 +394,8 @@ fn main() {
     );
     let cell_path = dir.join(format!("{stem}_cells.bin"));
     let gene_path = dir.join(format!("{stem}_genes.bin"));
-    ensure_cell_store(&h5ad, &cell_path);
+    let kept_path = dir.join(format!("{stem}_kept.txt"));
+    ensure_cell_store(&h5ad, &cell_path, &kept_path);
     if !gene_path.exists() {
         write_gene_file(
             cell_path.to_str().expect("utf-8"),
@@ -344,14 +413,40 @@ fn main() {
     let mut order: Vec<usize> = (0..n_cells).collect();
     order.shuffle(&mut SmallRng::seed_from_u64(42));
 
+    let groups: Vec<Vec<usize>> = match &labels {
+        Some(path) => groups_from_labels(path, &kept_path, n_cells),
+        None => {
+            let mut groups: Vec<Vec<usize>> = vec![Vec::new(); n_groups];
+            for (i, &c) in order.iter().enumerate() {
+                groups[i % n_groups].push(c);
+            }
+            groups.iter_mut().for_each(|g| g.sort_unstable());
+            groups
+        }
+    };
+    let n_groups = groups.len();
+    eprintln!(
+        "{n_groups} groups, sizes {:?}",
+        groups.iter().map(Vec::len).collect::<Vec<_>>()
+    );
+
     if run("two") {
-        assert!(n1 + n2 <= n_cells, "groups exceed {n_cells} cells");
         // sorted, as a cell selection from obs comes
-        let mut g1 = order[..n1].to_vec();
-        let mut g2 = order[n1..n1 + n2].to_vec();
-        g1.sort_unstable();
-        g2.sort_unstable();
-        eprintln!("two groups: {n1} vs {n2} of {n_cells} cells");
+        let (g1, g2) = if labels.is_some() {
+            (groups[0].clone(), groups[1].clone())
+        } else {
+            assert!(n1 + n2 <= n_cells, "groups exceed {n_cells} cells");
+            let mut g1 = order[..n1].to_vec();
+            let mut g2 = order[n1..n1 + n2].to_vec();
+            g1.sort_unstable();
+            g2.sort_unstable();
+            (g1, g2)
+        };
+        eprintln!(
+            "two groups: {} vs {} of {n_cells} cells",
+            g1.len(),
+            g2.len()
+        );
         let res = profiled("two", || {
             calculate_dge_grps_mann_whitney(&cells, &g1, &g2, 0.05, "twosided", true, 1)
                 .expect("two")
@@ -416,11 +511,6 @@ fn main() {
 
     if run("rest") {
         let genes = ParallelSparseReader::new(gene_path.to_str().expect("utf-8")).expect("genes");
-        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); n_groups];
-        for (i, &c) in order.iter().enumerate() {
-            groups[i % n_groups].push(c);
-        }
-        groups.iter_mut().for_each(|g| g.sort_unstable());
         let mut gene_nnz = genes.get_all_gene_nnz().expect("gene nnz");
         gene_nnz.sort_unstable_by(|a, b| b.cmp(a));
         eprintln!(
@@ -435,6 +525,20 @@ fn main() {
         });
         if let Some(d) = &dump_dir {
             dump(&d.join("rest.bin"), &res);
+        }
+    }
+
+    if run("many") {
+        let genes = ParallelSparseReader::new(gene_path.to_str().expect("utf-8")).expect("genes");
+        let n_refs: usize = env("DGE_MEM_REFS").unwrap_or(n_groups).min(n_groups);
+        let references: Vec<usize> = (0..n_refs).collect();
+        eprintln!("one-vs-many: {n_groups} groups, {n_refs} references");
+        let res = profiled("many", || {
+            calculate_dge_one_vs_many_auroc(&genes, &groups, &references, 0.05, "greater", true, 1)
+                .expect("many")
+        });
+        if let Some(d) = &dump_dir {
+            dump_multi(&d.join("many.bin"), &res);
         }
     }
 }

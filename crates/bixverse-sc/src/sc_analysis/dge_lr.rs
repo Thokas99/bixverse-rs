@@ -92,6 +92,10 @@ pub struct DgeLrRes {
     pub prop1: Vec<f32>,
     /// Proportions of cells in group 2 expressing the gene.
     pub prop2: Vec<f32>,
+    /// Mean normalised value in group 1, implicit zeros included.
+    pub mean1: Vec<f64>,
+    /// Mean normalised value in group 2, implicit zeros included.
+    pub mean2: Vec<f64>,
     /// Likelihood ratio statistic, chi-squared on one degree of freedom.
     pub lr_stat: Vec<f64>,
     /// Signed root of the statistic, see [LrTest::z].
@@ -124,8 +128,8 @@ struct LrArm {
     null_dev: f64,
 }
 
-/// One gene's row of one arm: `(lfc, prop1, prop2, test)`.
-type LrRow = (f32, f32, f32, LrTest);
+/// One gene's row of one arm: `(lfc, prop1, prop2, mean1, mean2, test)`.
+type LrRow = (f32, f32, f32, f64, f64, LrTest);
 
 /// One arm's scan output: the tested genes' rows and the gene mask.
 type ArmScan = (Vec<LrRow>, Vec<bool>);
@@ -596,8 +600,8 @@ fn scan_lr<S: SingleCellReading>(
                             x.clear();
                             x.extend(arm.cells.iter().map(|&c| dense[c]));
                             let test = lr_against_null(&arm.y, x, &arm.latent, arm.null_dev, eta);
-                            let lfc = (sum1 / n1 as f64 - sum0 / n0 as f64) as f32;
-                            Some((lfc, p1, p0, test))
+                            let (m1, m0) = (sum1 / n1 as f64, sum0 / n0 as f64);
+                            Some(((m1 - m0) as f32, p1, p0, m1, m0, test))
                         })
                         .collect();
 
@@ -649,6 +653,8 @@ fn build_lr_res(
         lfc: Vec::with_capacity(n),
         prop1: Vec::with_capacity(n),
         prop2: Vec::with_capacity(n),
+        mean1: Vec::with_capacity(n),
+        mean2: Vec::with_capacity(n),
         lr_stat: Vec::with_capacity(n),
         z_scores: Vec::with_capacity(n),
         p_vals: Vec::with_capacity(n),
@@ -656,10 +662,12 @@ fn build_lr_res(
         converged: Vec::with_capacity(n),
         genes_to_keep,
     };
-    for (lfc, p1, p2, test) in rows {
+    for (lfc, p1, p2, m1, m2, test) in rows {
         res.lfc.push(lfc);
         res.prop1.push(p1);
         res.prop2.push(p2);
+        res.mean1.push(m1);
+        res.mean2.push(m2);
         res.lr_stat.push(test.stat);
         res.z_scores.push(test.z);
         res.p_vals.push(lr_p_value(&test, alternative));
