@@ -111,13 +111,16 @@ fn tested_from(
 ///
 /// ### Returns
 ///
-/// Dict with `lfc`, `prop1`, `prop2`, `auroc`, `z_scores`, `p_values`, `fdr`
-/// over the kept genes and the full-length `genes_to_keep` mask.
+/// Dict with `lfc`, `prop1`, `prop2`, `mean1`, `mean2`, `auroc`, `z_scores`,
+/// `p_values`, `fdr` over the kept genes and the full-length `genes_to_keep`
+/// mask.
 fn mann_whitney_dict<'py>(py: Python<'py>, res: DgeMannWhitneyRes) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("lfc", f64_array(py, &res.lfc))?;
     out.set_item("prop1", f64_array(py, &res.prop1))?;
     out.set_item("prop2", f64_array(py, &res.prop2))?;
+    out.set_item("mean1", res.mean1.into_pyarray(py))?;
+    out.set_item("mean2", res.mean2.into_pyarray(py))?;
     out.set_item("auroc", f64_array(py, &res.auroc))?;
     out.set_item("z_scores", res.z_scores.into_pyarray(py))?;
     out.set_item("p_values", res.p_vals.into_pyarray(py))?;
@@ -135,14 +138,16 @@ fn mann_whitney_dict<'py>(py: Python<'py>, res: DgeMannWhitneyRes) -> PyResult<B
 ///
 /// ### Returns
 ///
-/// Dict with `lfc`, `prop1`, `prop2`, `z_scores` (signed root of the
-/// likelihood ratio statistic), `p_values` and `fdr` over the kept genes and
-/// the full-length `genes_to_keep` mask.
+/// Dict with `lfc`, `prop1`, `prop2`, `mean1`, `mean2`, `z_scores` (signed
+/// root of the likelihood ratio statistic), `p_values` and `fdr` over the kept
+/// genes and the full-length `genes_to_keep` mask.
 fn lr_dict<'py>(py: Python<'py>, res: DgeLrRes) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("lfc", f64_array(py, &res.lfc))?;
     out.set_item("prop1", f64_array(py, &res.prop1))?;
     out.set_item("prop2", f64_array(py, &res.prop2))?;
+    out.set_item("mean1", res.mean1.into_pyarray(py))?;
+    out.set_item("mean2", res.mean2.into_pyarray(py))?;
     out.set_item("z_scores", res.z_scores.into_pyarray(py))?;
     out.set_item("p_values", res.p_vals.into_pyarray(py))?;
     out.set_item("fdr", res.fdr.into_pyarray(py))?;
@@ -198,17 +203,20 @@ fn rival_array<'py, T: Copy + Into<f64>>(
 /// ### Returns
 ///
 /// Dict with the per-rival fields as `(n_rivals, n_kept)` arrays (`auroc`,
-/// `lfc`, `prop_other`, `z_scores`, `p_values`, `fdr`), the summaries over
+/// `lfc`, `prop_other`, `mean_other`, `z_scores`, `p_values`, `fdr`),
+/// `prop_ref` and `mean_ref`, the summaries over
 /// the kept genes and `worst_comparison` as a position among the rivals.
 fn one_vs_many_dict<'py>(py: Python<'py>, arm: DgeAurocMultiRes) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("auroc", rival_array(py, &arm.auroc)?)?;
     out.set_item("lfc", rival_array(py, &arm.lfc)?)?;
     out.set_item("prop_other", rival_array(py, &arm.prop_other)?)?;
+    out.set_item("mean_other", rival_array(py, &arm.mean_other)?)?;
     out.set_item("z_scores", rival_array(py, &arm.z_scores)?)?;
     out.set_item("p_values", rival_array(py, &arm.p_vals)?)?;
     out.set_item("fdr", rival_array(py, &arm.fdr)?)?;
     out.set_item("prop_ref", f64_array(py, &arm.prop_ref))?;
+    out.set_item("mean_ref", arm.mean_ref.into_pyarray(py))?;
     out.set_item("median_auroc", f64_array(py, &arm.median_auroc))?;
     out.set_item("min_auroc", f64_array(py, &arm.min_auroc))?;
     out.set_item("mean_auroc", f64_array(py, &arm.mean_auroc))?;

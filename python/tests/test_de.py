@@ -108,6 +108,8 @@ def test_find_markers_ranks_planted_markers(sc):
         "lfc",
         "prop1",
         "prop2",
+        "mean1",
+        "mean2",
         "z_scores",
         "p_values",
         "fdr",
@@ -491,6 +493,8 @@ def test_find_markers_matches_scipy(sc):
     np.testing.assert_allclose(
         res["prop2"].to_numpy(), (x2 > 0).mean(axis=0), rtol=1e-6
     )
+    np.testing.assert_allclose(res["mean1"].to_numpy(), x1.mean(axis=0), rtol=1e-6)
+    np.testing.assert_allclose(res["mean2"].to_numpy(), x2.mean(axis=0), rtol=1e-6)
 
 
 def test_tie_correct_false_drops_the_tie_term(sc):

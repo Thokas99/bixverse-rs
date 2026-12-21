@@ -140,11 +140,13 @@ class ScSpecificMarkers:
 
     Attributes:
         summary: Per reference group and gene, the summaries across every
-            rival: `prop_ref`, `median_auroc`, `min_auroc`, `mean_auroc`,
+            rival: `prop_ref`, `mean_ref`, `median_auroc`, `min_auroc`, `mean_auroc`,
             `max_auroc`, `worst_rival`, `min_rank`, `simes_p`, `simes_fdr`,
             `max_p` and `max_p_fdr`.
         per_comparison: Per reference, rival and gene, `auroc`, `lfc`,
-            `prop_ref`, `prop_rival`, `z_scores`, `p_values` and `fdr`.
+            `prop_ref`, `prop_rival`, `mean_ref`, `mean_rival`, `z_scores`,
+            `p_values` and `fdr`. Means are of the normalised values, zeros
+            included.
         params: The parameters of the run.
     """
 
@@ -546,8 +548,10 @@ def find_markers(
             method has it.
 
     Returns:
-        `gene_id`, `lfc`, `prop1`, `prop2`, `z_scores`, `p_values` and `fdr`,
-        one row per tested gene in gene order.
+        `gene_id`, `lfc`, `prop1`, `prop2`, `mean1`, `mean2`, `z_scores`,
+        `p_values` and `fdr`, one row per tested gene in gene order. `mean1`
+        and `mean2` are the mean normalised values, zeros included, and `lfc`
+        is their difference.
 
     Raises:
         ValueError: If `tie_correct=False` meets the logistic regression test.
@@ -572,7 +576,10 @@ def find_markers(
     return pl.DataFrame(
         {
             _id_col(sc, modality): ids[res["genes_to_keep"]],
-            **{k: res[k] for k in ("lfc", "prop1", "prop2", "z_scores")},
+            **{
+                k: res[k]
+                for k in ("lfc", "prop1", "prop2", "mean1", "mean2", "z_scores")
+            },
             "p_values": res["p_values"],
             "fdr": res["fdr"],
         }
@@ -618,8 +625,9 @@ def find_all_markers(
             method has it.
 
     Returns:
-        `grp`, `gene_id`, `lfc`, `prop1`, `prop2`, `z_scores`, `p_values` and
-        `fdr`; groups in order of first appearance, genes in gene order.
+        `grp`, `gene_id`, `lfc`, `prop1`, `prop2`, `mean1`, `mean2`,
+        `z_scores`, `p_values` and `fdr`, with group 1 the group and group 2
+        the rest; groups in order of first appearance, genes in gene order.
 
     Raises:
         ValueError: If the column is missing, or `tie_correct=False` meets the
@@ -652,7 +660,16 @@ def find_all_markers(
                 _id_col(sc, modality): gene_ids[arm["genes_to_keep"]],
                 **{
                     k: arm[k]
-                    for k in ("lfc", "prop1", "prop2", "z_scores", "p_values", "fdr")
+                    for k in (
+                        "lfc",
+                        "prop1",
+                        "prop2",
+                        "mean1",
+                        "mean2",
+                        "z_scores",
+                        "p_values",
+                        "fdr",
+                    )
                 },
             }
         )
@@ -797,6 +814,7 @@ def find_specific_markers(
                         k: arm[k]
                         for k in (
                             "prop_ref",
+                            "mean_ref",
                             "median_auroc",
                             "min_auroc",
                             "mean_auroc",
@@ -823,6 +841,8 @@ def find_specific_markers(
                     "lfc": arm["lfc"].ravel(),
                     "prop_ref": np.tile(arm["prop_ref"], n_rivals),
                     "prop_rival": arm["prop_other"].ravel(),
+                    "mean_ref": np.tile(arm["mean_ref"], n_rivals),
+                    "mean_rival": arm["mean_other"].ravel(),
                     "z_scores": arm["z_scores"].ravel(),
                     "p_values": arm["p_values"].ravel(),
                     "fdr": arm["fdr"].ravel(),

@@ -3,6 +3,17 @@
 Versions here track the Python package, not the `bixverse-rs` crate. A wheel
 reports the crate it vendored as `bixverse.__core_version__`.
 
+## 0.6.1
+
+Builds against the `bixverse-rs` workspace at 0.15.1. Results do not change.
+
+**Features**
+
+- `bv.de.find_markers` and `find_all_markers` return `mean1` and `mean2`, the
+  mean normalised value of each group with zeros included. In
+  `find_specific_markers` the summary gains `mean_ref` and `per_comparison`
+  gains `mean_ref` and `mean_rival`.
+
 ## 0.6.0
 
 Builds against the `bixverse-rs` workspace at 0.15.0 (ann-search-rs 0.15.0,
