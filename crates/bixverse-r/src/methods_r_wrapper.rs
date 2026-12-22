@@ -11,7 +11,9 @@ use crate::prelude::*;
 use bixverse_rs::core::mat_struct::NamedMatrix;
 use bixverse_rs::methods::cis_target::MotifEnrichment;
 #[cfg(feature = "dge")]
-use bixverse_rs::methods::dge_bulk::{EdgeRQlParams, LimmaParams, LimmaRoute, parse_limma_route};
+use bixverse_rs::methods::dge_bulk::{
+    EdgeRBinomialParams, EdgeRQlParams, LimmaParams, LimmaRoute, parse_limma_route,
+};
 use bixverse_rs::methods::dgrdl::DgrdlParams;
 use bixverse_rs::methods::ica::IcaParams;
 use bixverse_rs::methods::lda::metrics::LdaMetrics;
@@ -667,6 +669,34 @@ impl FromRList for EdgeRQlParams {
                 .get("upshot")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.upshot),
+        })
+    }
+}
+
+#[cfg(feature = "dge")]
+impl FromRList for EdgeRBinomialParams {
+    /// Generate EdgeRBinomialParams from an R list, falling back to edgeR's
+    /// defaults.
+    ///
+    /// ### Params
+    ///
+    /// * `r_list` - The list with the quasi-binomial parameters.
+    ///
+    /// ### Returns
+    ///
+    /// The `EdgeRBinomialParams` with all parameters set.
+    fn from_r_list(r_list: List) -> Result<Self> {
+        let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
+        let defaults = Self::default();
+        let flag =
+            |key: &str, default: bool| params.get(key).and_then(|v| v.as_bool()).unwrap_or(default);
+
+        Ok(Self {
+            abundance_trend: flag("abundance_trend", defaults.abundance_trend),
+            robust: flag("robust", defaults.robust),
+            prior_count: r_list_real(&params, "prior_count")?.unwrap_or(defaults.prior_count),
+            lor: r_list_real(&params, "lor")?.unwrap_or(defaults.lor),
+            upshot: flag("upshot", defaults.upshot),
         })
     }
 }
