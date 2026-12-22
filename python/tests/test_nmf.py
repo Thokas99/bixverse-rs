@@ -3,6 +3,7 @@ synthetic data.
 """
 
 import numpy as np
+import polars as pl
 import pytest
 
 import bixverse as bv
@@ -219,3 +220,15 @@ def test_spectra_score_on_meta_cells_matches_the_store_route(mc):
     np.testing.assert_allclose(scores.gene_mean, mean, rtol=1e-6, atol=1e-6)
     np.testing.assert_allclose(scores.score, score, rtol=1e-5, atol=1e-8)
     assert "meta_cell_idx" in bvnmf.get_data(scores).columns
+
+
+def test_nmf_on_a_subset_keeps_the_right_cells(sc):
+    cells = sc.cells_to_keep.astype(np.uint32)
+    half = ["a" if i % 2 else "b" for i in range(len(cells))]
+    sc.add_obs(pl.DataFrame({"cell_idx": cells, "half": half}))
+    sub = bv.SingleCellsSubset(sc, "half", "a")
+    pp.find_hvg(sub, hvg_no=30)
+    res = bvnmf.consensus_nmf(sub, 2, n_runs=4, nmf_hals_params=HALS)
+    assert res.cell_indices.tolist() == sub.cells_to_keep.tolist()
+    assert list(res.cell_ids) == sc.cell_ids()[res.cell_indices].tolist()
+    assert bvnmf.spectra_score(sub, res, n_top_genes=5).cell_ids == res.cell_ids

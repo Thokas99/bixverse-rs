@@ -350,7 +350,7 @@ def _selection(
             else sc.cell_indices(list(cell_ids))
         )
         hvg = sc.map.hvg
-        all_cells = sc.cell_ids()
+        all_cells = sc.map.cell_ids  # the whole store: `cells` index into it
     if gene_ids is not None:
         genes = sc.gene_indices(list(gene_ids))
     elif hvg is not None:
