@@ -2,7 +2,18 @@
 
 ## 0.15.2
 
-Unreleased
+In-memory mtx reading, the stored element type of AnnData arrays, and the
+missing R list conversions. Results do not change.
+
+### Features
+
+- `read_mtx_csr` reads a plain or gzipped mtx into an in-memory cells x genes
+  CSR, without QC or a store.
+- `AnnArray::stored` and `H5ChunkedReader::stored` return the element type on
+  disk. The `Stored` enum is public.
+- `H5Elem` is implemented for `i32`.
+- bixverse-r: `FromRList` for `UcellParams`, `MiloDeParams`,
+  `EdgeRBinomialParams`, `ScSlideParams`, `SampleDmParams` and `CnvParams`.
 
 ## 0.15.1
 
