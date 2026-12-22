@@ -33,6 +33,7 @@ use bixverse_sc_data::store::archive::{archive_cell_file, restore_archive};
 use bixverse_sc_data::store::convert::{upgrade_store_to_v5, upgrade_store_to_v5_with_target};
 use bixverse_sc_data::store::gene_file::write_gene_file;
 use bixverse_sc_data::store::merge::{BinMergeTask, merge_sc_bin_files};
+use bixverse_sc_data::store::publish;
 use bixverse_sc_data::store::v4::ChunkCodec;
 use bixverse_sc_data::store::v4::parse_chunk_codec;
 use bixverse_sc_data::store::v5::{
@@ -1039,6 +1040,32 @@ pub fn set_store_metadata(
 pub fn verify_store(py: Python<'_>, path: PathBuf) -> PyResult<bool> {
     let p = path_str(&path)?;
     Ok(py.detach(|| v5_verify_store(p)).map_err(BvErr::from)?)
+}
+
+/// Move freshly built files over the ones of an experiment directory
+///
+/// ### Params
+///
+/// * `from_dir` - Staging directory, on the same filesystem as `to_dir`
+/// * `to_dir` - Experiment directory
+/// * `names` - File names, renamed in this order
+///
+/// ### Returns
+///
+/// `None`; raises on an I/O error.
+#[pyfunction]
+pub fn publish_files(
+    py: Python<'_>,
+    from_dir: PathBuf,
+    to_dir: PathBuf,
+    names: Vec<String>,
+) -> PyResult<()> {
+    py.detach(|| {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        publish::publish_files(&from_dir, &to_dir, &names)
+    })
+    .map_err(BvErr::from)?;
+    Ok(())
 }
 
 /// Error unless a cell file and a gene file belong to the same store

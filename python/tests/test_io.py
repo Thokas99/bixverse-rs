@@ -6,6 +6,7 @@ the archive, and the download cache.
 
 import gzip
 import shutil
+import sys
 import urllib.request
 import warnings
 from pathlib import Path
@@ -403,6 +404,136 @@ def test_rbind_fill_unions_levels():
     assert out.columns == ["g", "n"]
     assert out["g"].dtype == pl.Enum(["y", "x", "z"])
     assert out["n"].to_list() == [None, None, 1, 2]
+
+
+###########
+# Reloads #
+###########
+
+
+@pytest.fixture
+def other():
+    """A second, smaller experiment to load over the first."""
+    return bv.io.generate_single_cell_test_data(
+        SyntheticDataParams(n_cells=50, n_genes=40), seed=1
+    )
+
+
+def _load_with_memory(data, directory: Path) -> bv.SingleCells:
+    sc = bv.io.load_csr(directory, data.counts, data.obs, data.var, qc=QC)
+    sc.set_cells_to_keep(np.arange(10, dtype=np.uint32))
+    bv.io.save(sc)
+    return sc
+
+
+def test_failed_reload_keeps_the_old_experiment(data, other, tmp_path):
+    ad = pytest.importorskip("anndata")
+    a = ad.AnnData(X=sp.csr_matrix(_truth(other).astype(np.float32)))
+    a.obs["Batch"] = 1
+    a.obs["batch"] = 2  # collides after snake_casing, once the counts are written
+    a.write_h5ad(tmp_path / "bad.h5ad")
+    _load_with_memory(data, tmp_path / "sc")
+    files = sorted(p.name for p in (tmp_path / "sc").iterdir())
+
+    with pytest.raises(bv.BixverseError, match="Duplicate column"):
+        bv.io.load_h5ad(tmp_path / "sc", tmp_path / "bad.h5ad", qc=QC)
+
+    assert sorted(p.name for p in (tmp_path / "sc").iterdir()) == files
+    back = bv.io.load_existing(tmp_path / "sc")
+    np.testing.assert_array_equal(_dense(back), _truth(data)[:10])
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="cannot replace a mapped file")
+def test_reload_replaces_the_old_experiment(data, other, tmp_path):
+    old = _load_with_memory(data, tmp_path / "sc")
+    before = _dense(old)
+
+    new = bv.io.load_csr(tmp_path / "sc", other.counts, other.obs, other.var, qc=QC)
+
+    np.testing.assert_array_equal(_dense(new), _truth(other))
+    assert sorted(p.name for p in (tmp_path / "sc").iterdir()) == [
+        "counts_cells.bin",
+        "counts_genes.bin",
+        "sc_duckdb.db",
+    ]
+    # a reader opened before the reload still holds the old file
+    np.testing.assert_array_equal(_dense(old), before)
+
+
+def test_interrupted_publish_leaves_no_stale_memory(data, other, tmp_path, monkeypatch):
+    _load_with_memory(data, tmp_path / "sc")
+    publish = bv._bixverse.publish_files
+
+    def interrupted(*args):
+        publish(*args)
+        raise KeyboardInterrupt  # Ctrl-C while the files are flushed lands here
+
+    monkeypatch.setattr(bv._bixverse, "publish_files", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        bv.io.load_csr(tmp_path / "sc", other.counts, other.obs, other.var, qc=QC)
+    assert not list((tmp_path / "sc").glob("memory_py.*"))
+
+
+def test_reload_drops_a_stale_duckdb_wal(data, other, tmp_path):
+    bv.io.load_csr(tmp_path / "sc", data.counts, data.obs, data.var, qc=QC)
+    wal = tmp_path / "sc" / "sc_duckdb.db.wal"
+    with db.connect(db.db_path(tmp_path / "sc")) as con:
+        con.execute("PRAGMA disable_checkpoint_on_shutdown")
+        con.execute("SET checkpoint_threshold = '1TB'")
+        con.execute("CREATE TABLE left_behind AS SELECT 1 AS x")
+    assert wal.exists()
+
+    sc = bv.io.load_csr(tmp_path / "sc", other.counts, other.obs, other.var, qc=QC)
+
+    assert not wal.exists()
+    assert sc.obs()["cell_id"].to_list() == other.obs["cell_id"].to_list()
+
+
+@pytest.mark.parametrize(
+    "loader",
+    [
+        "csr",
+        "h5ad",
+        "stream_h5ad",
+        "h5ad_norm",
+        "multi_h5ad",
+        "mtx",
+        "multi_mtx",
+        "tenx_h5",
+        "multi_tenx_h5",
+    ],
+)
+def test_overwrite_false_refuses_a_used_directory(data, loader, tmp_path):
+    h5ad, h5, cr = tmp_path / "x.h5ad", tmp_path / "x.h5", tmp_path / "cr"
+    bv.io.write_h5ad_sc(h5ad, data.counts, data.obs, data.var)
+    features = pl.DataFrame({"id": data.var["gene_id"], "name": data.var["gene_id"]})
+    bv.io.write_tenx_h5_sc(h5, data.counts, data.obs["cell_id"].to_list(), features)
+    bv.io.write_cellranger_output(
+        cr, data.counts, data.obs, data.var, rows="genes", format_type="tsv"
+    )
+    bv.io.load_csr(tmp_path / "sc", data.counts, data.obs, data.var, qc=QC)
+    load = {
+        "csr": lambda d, **kw: bv.io.load_csr(d, data.counts, data.obs, data.var, **kw),
+        "h5ad": lambda d, **kw: bv.io.load_h5ad(d, h5ad, **kw),
+        "stream_h5ad": lambda d, **kw: bv.io.stream_h5ad(d, h5ad, **kw),
+        "h5ad_norm": lambda d, **kw: bv.io.load_h5ad_norm(d, h5ad, "n", 1e4, **kw),
+        "multi_h5ad": lambda d, **kw: bv.io.load_multi_h5ad(
+            d, bv.io.prescan_h5ad_files({"a": h5ad, "b": h5ad}), **kw
+        ),
+        "mtx": lambda d, **kw: bv.io.load_mtx(
+            d, bv.io.get_cell_ranger_params(cr, has_hdr=True), **kw
+        ),
+        "multi_mtx": lambda d, **kw: bv.io.load_multi_mtx(
+            d, bv.io.prescan_mtx_dirs([cr, cr], ["a", "b"], has_hdr=True), **kw
+        ),
+        "tenx_h5": lambda d, **kw: bv.io.load_tenx_h5(d, h5, **kw),
+        "multi_tenx_h5": lambda d, **kw: bv.io.load_multi_tenx_h5(
+            d, bv.io.prescan_tenx_h5_files({"a": h5, "b": h5}), **kw
+        ),
+    }[loader]
+    with pytest.raises(FileExistsError):
+        load(tmp_path / "sc", qc=QC, overwrite=False)
+    assert bv.io.load_existing(tmp_path / "sc").shape == (120, 40)
 
 
 #############
