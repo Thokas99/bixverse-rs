@@ -486,3 +486,20 @@ def test_save_writes_a_gene_selection(data, fmt, tmp_path):
         assert got.obs_names.tolist() == ref.obs_names.tolist()
     with pytest.raises(ValueError, match="repeated"):
         save(sc, tmp_path / "bad", genes=[1, 1])
+
+
+@pytest.mark.parametrize("store", ["counts_cells.bin", "counts_genes.bin"])
+def test_verify_checks_both_store_files(data, store, tmp_path, monkeypatch):
+    csr = sp.csr_matrix(_truth(data))
+    bv.io.load_csr(tmp_path / "sc", csr, data.obs, data.var, qc=QC)
+    assert bv.io.verify(tmp_path / "sc") is True
+    path = tmp_path / "sc" / store
+    raw = bytearray(path.read_bytes())
+    # past the 128 byte header and the first chunk's length prefix and header
+    raw[128 + 8 + 32] ^= 0x01
+    path.write_bytes(bytes(raw))
+    with pytest.raises(bv.SparseFileError, match="checksum"):
+        bv.io.verify(tmp_path / "sc")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(bv.SparseFileError, match="checksum"):
+        bv.io.verify("~/sc")
