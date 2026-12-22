@@ -28,7 +28,7 @@ import polars as pl
 from beartype import beartype
 
 from bixverse import _bixverse
-from bixverse._core.metacells import MetaCells, csr_args
+from bixverse._core.metacells import MetaCells, csr_args, mc_args
 from bixverse._core.repr import compact_repr
 from bixverse._core.single_cells import check_rna_counts
 from bixverse._core.subset import ScOrMc
@@ -253,6 +253,67 @@ class NmfKSweepResult:
             n_runs=self.params.get("n_runs"),
             best_k=None if best is None else best["k"],
             best_stability=None if best is None else round(best["stability"], 4),
+        )
+
+
+@beartype
+@dataclass(frozen=True, repr=False)
+class SpectraScoreResult:
+    """Gene scores and TPM spectra of the programmes of one NMF fit, as cNMF
+    reports them.
+
+    Attributes:
+        score: `(n_genes, k)` gene scores over every gene of the store: the
+            OLS coefficient of the gene's z-scored TPM on the usages (no
+            intercept), 0 for genes below the standard deviation floor.
+        tpm: `(n_genes, k)` TPM spectra, the exact NNLS of the TPM on the
+            row-normalised usages.
+        gene_ids: The genes, the rows of `score` and `tpm`.
+        gene_mean: `(n_genes,)` mean TPM over the cells.
+        gene_sd: `(n_genes,)` population standard deviation of the TPM.
+        top_genes: `(k, n_top)` 0-based positions in `gene_ids` of the top
+            scoring genes of each programme, best first.
+        usage: `(k, n_cells)` usages refitted on the standardised TPM of the
+            NMF genes, or `None` without `refit_usage`.
+        cell_ids: The cells, the columns of `usage`.
+        cell_indices: 0-based store index (meta cell row) of each cell.
+        n_low_sd_genes: Genes below the standard deviation floor.
+        usage_rank: Rank of the usage Gram matrix, below `k` when a programme
+            is unused or two are collinear.
+        source_class: `"SingleCells"` or `"MetaCells"`.
+        params: The parameters of the call.
+    """
+
+    score: np.ndarray
+    tpm: np.ndarray
+    gene_ids: tuple[str, ...]
+    gene_mean: np.ndarray
+    gene_sd: np.ndarray
+    top_genes: np.ndarray
+    usage: np.ndarray | None
+    cell_ids: tuple[str, ...]
+    cell_indices: np.ndarray
+    n_low_sd_genes: int
+    usage_rank: int
+    source_class: str
+    params: dict[str, object]
+
+    @property
+    def shape(self) -> tuple[int, int, int]:
+        """`(n_genes, n_cells, k)`."""
+        return (self.score.shape[0], len(self.cell_ids), self.score.shape[1])
+
+    def __repr__(self) -> str:
+        """A summary of the scores."""
+        return compact_repr(
+            "SpectraScoreResult",
+            source_class=self.source_class,
+            n_genes=self.score.shape[0],
+            n_cells=len(self.cell_ids),
+            k=self.score.shape[1],
+            usage_rank=self.usage_rank,
+            n_low_sd_genes=self.n_low_sd_genes,
+            refitted=self.usage is not None,
         )
 
 
@@ -1034,18 +1095,156 @@ def get_params(
 
 
 @beartype
-def get_data(x: NmfResult | ConsensusNmfResult) -> pl.DataFrame:
+def get_data(x: NmfResult | ConsensusNmfResult | SpectraScoreResult) -> pl.DataFrame:
     """The cell usages as an obs frame for `add_obs`: one
     `comp_XX` column per component and the 0-based `cell_idx`
-    (`meta_cell_idx` for meta cells).
+    (`meta_cell_idx` for meta cells). For a `SpectraScoreResult` these are the
+    usages refitted on the standardised TPM.
 
     Args:
-        x: A single or consensus NMF result.
+        x: A single or consensus NMF result, or the result of `spectra_score`
+            that ran with `refit_usage`.
+
+    Raises:
+        ValueError: For a `SpectraScoreResult` without refitted usages.
     """
     idx_col = "meta_cell_idx" if x.source_class == "MetaCells" else "cell_idx"
+    h = x.usage if isinstance(x, SpectraScoreResult) else x.h
+    if h is None:
+        raise ValueError("No refitted usages: run spectra_score with refit_usage=True.")
     return pl.DataFrame(
         {
-            **{f"comp_{j + 1:02d}": x.h[j] for j in range(x.h.shape[0])},
+            **{f"comp_{j + 1:02d}": h[j] for j in range(h.shape[0])},
             idx_col: x.cell_indices.astype(np.uint32),
+        }
+    )
+
+
+@beartype
+def spectra_score(
+    sc: ScOrMc,
+    res: NmfResult | ConsensusNmfResult,
+    *,
+    n_top_genes: int = 100,
+    refit_usage: bool = True,
+    gene_block: int = 1024,
+) -> SpectraScoreResult:
+    """Score every gene of the store against the programmes of an NMF fit,
+    as cNMF's `gene_spectra_score` and `gene_spectra_tpm` do.
+
+    The NMF only sees the genes it was fitted on. This reads the TPM of all
+    genes, a block at a time and without densifying, and gives each programme
+    a gene score (OLS of the z-scored TPM on the usages, all programmes
+    jointly) and a TPM spectrum (exact NNLS of the TPM on the row-normalised
+    usages). `refit_usage` finishes as cNMF does, refitting the usages on the
+    standardised TPM of the NMF genes. Use `get_scores` and `get_top_genes` to
+    read the result and `get_data` for the refitted usages.
+
+    The usages are rescaled so that each programme's spectrum sums to one over
+    the NMF genes, which is cNMF's convention and what the gene scores are
+    relative to. Rankings within a programme do not depend on it.
+
+    Args:
+        sc: The counts the NMF was fitted on.
+        res: A single or consensus NMF result.
+        n_top_genes: Top genes kept per programme.
+        refit_usage: Refit the usages on the standardised TPM.
+        gene_block: Genes read per block, which bounds the memory.
+
+    Returns:
+        The `SpectraScoreResult`.
+
+    Raises:
+        ValueError: If `res` came from another kind of counts, or a gene or
+            cell of `res` is not in `sc`.
+
+    Examples:
+        >>> res = consensus_nmf(sc, k=5, n_runs=10)
+        >>> scores = spectra_score(sc, res)
+        >>> get_top_genes(scores, n=10)
+    """
+    check_rna_counts(sc, "spectra_score", refuse=False)
+    if res.source_class != _source(sc):
+        raise ValueError(
+            f"The result was fitted on {res.source_class}, not on {_source(sc)}."
+        )
+    if n_top_genes < 1 or gene_block < 1:
+        raise ValueError("n_top_genes and gene_block must be at least 1.")
+    hvg = sc.gene_indices(list(res.gene_ids))
+    if len(hvg) != len(res.gene_ids):
+        raise ValueError("Some genes of the NMF result are not in the counts.")
+    usage = np.ascontiguousarray(res.h * res.w.sum(axis=0)[:, None], dtype=np.float64)
+    cells = np.ascontiguousarray(res.cell_indices, dtype=np.uint32)
+    hvg = np.ascontiguousarray(hvg, dtype=np.uint32)
+    if isinstance(sc, MetaCells):
+        out = _bixverse.spectra_score_mc(
+            *mc_args(sc), cells, usage, hvg, n_top_genes, gene_block, refit_usage
+        )
+    else:
+        out = _bixverse.spectra_score_sc(
+            str(sc.genes_path),
+            str(sc.cells_path),
+            cells,
+            usage,
+            hvg,
+            n_top_genes,
+            gene_block,
+            refit_usage,
+        )
+    return SpectraScoreResult(
+        score=out["score"],
+        tpm=out["tpm"],
+        gene_ids=tuple(sc.gene_ids().tolist()),
+        gene_mean=out["gene_mean"],
+        gene_sd=out["gene_sd"],
+        top_genes=out["top_genes"],
+        usage=out["usage"],
+        cell_ids=res.cell_ids,
+        cell_indices=res.cell_indices,
+        n_low_sd_genes=out["n_low_sd_genes"],
+        usage_rank=out["usage_rank"],
+        source_class=res.source_class,
+        params={"n_top_genes": n_top_genes, "refit_usage": refit_usage},
+    )
+
+
+@beartype
+def get_scores(
+    x: SpectraScoreResult, what: Literal["score", "tpm"] = "score"
+) -> pl.DataFrame:
+    """The gene scores or the TPM spectra as a frame: `gene_id` and one
+    `comp_XX` column per programme.
+
+    Args:
+        x: The result of `spectra_score`.
+        what: `"score"` for the gene scores, `"tpm"` for the TPM spectra.
+    """
+    m = x.score if what == "score" else x.tpm
+    return pl.DataFrame(
+        {
+            "gene_id": list(x.gene_ids),
+            **{f"comp_{j + 1:02d}": m[:, j] for j in range(m.shape[1])},
+        }
+    )
+
+
+@beartype
+def get_top_genes(x: SpectraScoreResult, n: int | None = None) -> pl.DataFrame:
+    """The top scoring genes of every programme as a long frame: `component`
+    (`comp_XX`), 1-based `rank`, `gene_id` and `score`.
+
+    Args:
+        x: The result of `spectra_score`.
+        n: Genes per programme, at most the `n_top_genes` the call kept.
+    """
+    k, n_kept = x.top_genes.shape
+    n = n_kept if n is None else min(n, n_kept)
+    rows = [(j, r, int(x.top_genes[j, r])) for j in range(k) for r in range(n)]
+    return pl.DataFrame(
+        {
+            "component": [f"comp_{j + 1:02d}" for j, _, _ in rows],
+            "rank": [r + 1 for _, r, _ in rows],
+            "gene_id": [x.gene_ids[g] for _, _, g in rows],
+            "score": [float(x.score[g, j]) for j, _, g in rows],
         }
     )

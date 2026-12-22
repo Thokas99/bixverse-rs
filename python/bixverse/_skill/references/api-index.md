@@ -317,16 +317,20 @@ Non-negative matrix factorisation of the counts into gene programmes.
 - `ConsensusNmfResult`: Consensus HALS NMF.
 - `NmfKSweepResult`: A consensus NMF k sweep.
 - `NmfResult`: A single HALS NMF run.
+- `SpectraScoreResult`: Gene scores and TPM spectra of the programmes of one NMF fit, as cNMF
 - `StabilisedNmfResult`: Randomly initialised HALS NMF restarts.
 - `consensus_nmf`: Consensus HALS NMF (cNMF).
 - `get_best_run`: The lowest loss run as an `NmfResult`.
 - `get_data`: The cell usages as an obs frame for `add_obs`: one
 - `get_h`: The cell usages: `(k, n_cells)`, one per run for
 - `get_params`: The parameters of the run.
+- `get_scores`: The gene scores or the TPM spectra as a frame: `gene_id` and one
 - `get_stability`: The consensus diagnostics.
+- `get_top_genes`: The top scoring genes of every programme as a long frame: `component`
 - `get_w`: The gene loadings: `gene_id` and one column per
 - `nmf`: One HALS NMF run.
 - `nmf_k_sweep`: Consensus NMF over a range of k.
+- `spectra_score`: Score every gene of the store against the programmes of an NMF fit,
 - `stabilised_nmf`: Randomly initialised HALS NMF restarts.
 
 ## bv.dialogue

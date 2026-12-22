@@ -13,13 +13,17 @@ use bixverse_sc::sc_analysis::nmf_sc::{
     nmf_consensus_run_sc, nmf_consensus_run_sparse, nmf_k_sweep_run_sc, nmf_k_sweep_run_sparse,
     nmf_multiple_run_sc, nmf_multiple_run_sparse, nmf_single_run_sc, nmf_single_run_sparse,
 };
-use bixverse_sc_data::store::reader::ParallelSparseReader;
-use numpy::PyReadonlyArray1;
-use py_common::convert::{csr_from_parts, index_vec};
+use bixverse_sc::sc_analysis::nmf_scores::{
+    ProgramScores, SpectraScoreParams, refit_usage_tpm, spectra_score,
+};
+use bixverse_sc_data::store::reader::{ParallelSparseReader, SingleCellReading};
+use faer::{Mat, MatRef};
+use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use py_common::convert::{CSlice, csr_from_parts, index_vec, mc_counts};
 use py_common::error::BvErr;
 use py_common::results::{
     consensus_params, hals_opts, nmf_consensus_dict, nmf_multi_dict, nmf_single_dict,
-    nmf_sweep_dict,
+    nmf_sweep_dict, program_scores_dict,
 };
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -541,4 +545,178 @@ pub fn nmf_k_sweep_mc<'py>(
         })
         .map_err(BvErr::from)?;
     nmf_sweep_dict(py, res)
+}
+
+///////////////////////////////
+// Gene scores and spectra   //
+///////////////////////////////
+
+/// Gene scores and TPM spectra, then the optional usage refit
+///
+/// ### Params
+///
+/// * `gene_reader` - Reader over the gene-major counts
+/// * `cell_reader` - Reader over the cell-major counts, for the library sizes
+/// * `cell_indices` - 0-based cells, the columns of `usage`
+/// * `usage` - `(k, n_cells)` raw usages
+/// * `hvg_indices` - 0-based genes the NMF was fitted on, for the refit
+/// * `n_top_genes` - Top genes per programme
+/// * `gene_block` - Genes per block
+/// * `refit` - Refit the usages on the standardised TPM, as cNMF does
+///
+/// ### Returns
+///
+/// The scores and the refitted usages, if asked for.
+#[allow(clippy::too_many_arguments)]
+fn scores_and_refit<G: SingleCellReading, C: SingleCellReading>(
+    gene_reader: &G,
+    cell_reader: &C,
+    cell_indices: &[usize],
+    usage: MatRef<f64>,
+    hvg_indices: &[usize],
+    n_top_genes: usize,
+    gene_block: usize,
+    refit: bool,
+) -> Result<(ProgramScores, Option<Mat<f64>>), bixverse_sc::prelude::ScErrors> {
+    let params = SpectraScoreParams::new(n_top_genes, gene_block);
+    let scores = spectra_score(gene_reader, cell_reader, cell_indices, usage, Some(params))?;
+    let refitted = if refit {
+        Some(refit_usage_tpm(
+            gene_reader,
+            cell_reader,
+            cell_indices,
+            hvg_indices,
+            &scores,
+        )?)
+    } else {
+        None
+    };
+    Ok((scores, refitted))
+}
+
+/// The usages as a faer view
+///
+/// ### Params
+///
+/// * `usage` - `(k, n_cells)` `float64`, C-contiguous
+///
+/// ### Returns
+///
+/// The view, or an error if the array is not contiguous.
+fn usage_view<'a>(usage: &'a PyReadonlyArray2<'_, f64>) -> PyResult<MatRef<'a, f64>> {
+    let (k, n) = (usage.shape()[0], usage.shape()[1]);
+    Ok(MatRef::from_row_major_slice(usage.c_slice()?, k, n))
+}
+
+/// Gene scores and TPM spectra of NMF programmes over the store
+///
+/// ### Params
+///
+/// * `f_path_gene` - The gene-based binary
+/// * `f_path_cell` - The cell-based binary, for the library sizes
+/// * `cell_indices` - 0-based cells, the columns of `usage`
+/// * `usage` - `(k, n_cells)` raw usages
+/// * `hvg_indices` - 0-based genes the NMF was fitted on
+/// * `n_top_genes` - Top genes per programme
+/// * `gene_block` - Genes per block
+/// * `refit` - Refit the usages on the standardised TPM
+///
+/// ### Returns
+///
+/// See [program_scores_dict].
+#[pyfunction]
+#[pyo3(signature = (
+    f_path_gene, f_path_cell, cell_indices, usage, hvg_indices, n_top_genes = 100,
+    gene_block = 1024, refit = true
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn spectra_score_sc<'py>(
+    py: Python<'py>,
+    f_path_gene: &str,
+    f_path_cell: &str,
+    cell_indices: PyReadonlyArray1<'py, u32>,
+    usage: PyReadonlyArray2<'py, f64>,
+    hvg_indices: PyReadonlyArray1<'py, u32>,
+    n_top_genes: usize,
+    gene_block: usize,
+    refit: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (cells, hvg) = (index_vec(&cell_indices)?, index_vec(&hvg_indices)?);
+    let view = usage_view(&usage)?;
+    let gene_reader = ParallelSparseReader::new(f_path_gene).map_err(BvErr::from)?;
+    let cell_reader = ParallelSparseReader::new(f_path_cell).map_err(BvErr::from)?;
+    let (scores, refitted) = py
+        .detach(|| {
+            scores_and_refit(
+                &gene_reader,
+                &cell_reader,
+                &cells,
+                view,
+                &hvg,
+                n_top_genes,
+                gene_block,
+                refit,
+            )
+        })
+        .map_err(BvErr::from)?;
+    program_scores_dict(py, &scores, refitted.as_ref())
+}
+
+/// Gene scores and TPM spectra of NMF programmes over meta cells
+///
+/// ### Params
+///
+/// * `raw` - Raw meta cell counts, CSR data
+/// * `norm` - Normalised layer, same structure
+/// * `indices` - CSR column indices
+/// * `indptr` - CSR row pointers
+/// * `shape` - `(meta cells, genes)`
+/// * `cell_indices` - 0-based meta cell rows, the columns of `usage`
+/// * `usage` - `(k, n_cells)` raw usages
+/// * `hvg_indices` - 0-based genes the NMF was fitted on
+/// * `n_top_genes` - Top genes per programme
+/// * `gene_block` - Genes per block
+/// * `refit` - Refit the usages on the standardised TPM
+///
+/// ### Returns
+///
+/// See [program_scores_dict].
+#[pyfunction]
+#[pyo3(signature = (
+    raw, norm, indices, indptr, shape, cell_indices, usage, hvg_indices,
+    n_top_genes = 100, gene_block = 1024, refit = true
+))]
+#[allow(clippy::too_many_arguments)]
+pub fn spectra_score_mc<'py>(
+    py: Python<'py>,
+    raw: PyReadonlyArray1<'py, f32>,
+    norm: PyReadonlyArray1<'py, f32>,
+    indices: PyReadonlyArray1<'py, u32>,
+    indptr: PyReadonlyArray1<'py, i64>,
+    shape: (usize, usize),
+    cell_indices: PyReadonlyArray1<'py, u32>,
+    usage: PyReadonlyArray2<'py, f64>,
+    hvg_indices: PyReadonlyArray1<'py, u32>,
+    n_top_genes: usize,
+    gene_block: usize,
+    refit: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let counts = mc_counts((&raw, &norm, &indices, &indptr, shape))?;
+    let (cells, hvg) = (index_vec(&cell_indices)?, index_vec(&hvg_indices)?);
+    let view = usage_view(&usage)?;
+    let (scores, refitted) = py
+        .detach(|| {
+            scores_and_refit(
+                &counts.genes(),
+                &counts.cells(),
+                &cells,
+                view,
+                &hvg,
+                n_top_genes,
+                gene_block,
+                refit,
+            )
+        })
+        .map_err(BvErr::from)?;
+    program_scores_dict(py, &scores, refitted.as_ref())
 }

@@ -135,3 +135,87 @@ def test_meta_cell_twins(mc):
     assert not np.allclose(raw.w, res.w)
     sweep = bvnmf.nmf_k_sweep(mc, [2, 3], n_runs=3, nmf_hals_params=HALS)
     assert sweep.frame["k"].to_list() == [2, 3]
+
+
+def _cnmf_reference(counts, usage):
+    """cNMF's recipe in numpy on dense counts (cells x genes) and raw usage
+    (cells x k): gene score by OLS of the z-scored TPM, TPM spectra by NNLS."""
+    from scipy.optimize import nnls
+
+    tpm = counts / counts.sum(axis=1, keepdims=True) * 1e6
+    mean, sd = tpm.mean(axis=0), tpm.std(axis=0)
+    z = (tpm - mean) / np.where(sd < 1e-6, np.inf, sd)
+    score = np.linalg.lstsq(usage.T @ usage, usage.T @ z, rcond=None)[0]
+    norm_usage = usage / usage.sum(axis=1, keepdims=True)
+    spectra = np.array([nnls(norm_usage, tpm[:, g])[0] for g in range(tpm.shape[1])])
+    return score.T, spectra, mean, sd
+
+
+def test_spectra_score_matches_numpy_reference(sc):
+    res = bvnmf.consensus_nmf(sc, 3, n_runs=4, nmf_hals_params=HALS)
+    scores = bvnmf.spectra_score(sc, res, n_top_genes=5)
+    assert scores.shape == (60, sc.n_cells, 3)
+    counts = bv.get_counts(sc).scipy_csr().toarray().astype(np.float64)
+    usage = (res.h * res.w.sum(axis=0)[:, None]).T
+    score, spectra, mean, sd = _cnmf_reference(counts, usage)
+    np.testing.assert_allclose(scores.gene_mean, mean, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(scores.gene_sd, sd, rtol=1e-9, atol=1e-9)
+    np.testing.assert_allclose(scores.score, score, rtol=1e-6, atol=1e-9)
+    np.testing.assert_allclose(scores.tpm, spectra, rtol=1e-6, atol=1e-6)
+    assert scores.top_genes.shape == (3, 5)
+    for j in range(3):
+        assert set(scores.top_genes[j]) == set(
+            np.argsort(-score[:, j], kind="stable")[:5]
+        )
+
+
+def test_spectra_score_getters(sc):
+    res = bvnmf.consensus_nmf(sc, 3, n_runs=4, nmf_hals_params=HALS)
+    scores = bvnmf.spectra_score(sc, res, n_top_genes=4)
+    frame = bvnmf.get_scores(scores)
+    assert frame.columns == ["gene_id", "comp_01", "comp_02", "comp_03"]
+    assert frame.height == sc.n_genes
+    assert bvnmf.get_scores(scores, "tpm").drop("gene_id").to_numpy().min() >= 0
+    top = bvnmf.get_top_genes(scores, n=2)
+    assert top.columns == ["component", "rank", "gene_id", "score"]
+    assert top.height == 6
+    # the best gene of a programme has the highest score of that programme
+    best = top.filter(top["rank"] == 1)
+    for comp, score in zip(best["component"], best["score"], strict=True):
+        assert score == frame[comp].max()
+    obs = bvnmf.get_data(scores)
+    assert obs.columns == ["comp_01", "comp_02", "comp_03", "cell_idx"]
+    assert obs["cell_idx"].to_list() == sc.cells_to_keep.tolist()
+    assert (obs.drop("cell_idx").to_numpy() >= 0).all()
+    assert repr(scores).startswith("SpectraScoreResult(")
+
+
+def test_spectra_score_without_refit_and_guards(sc, mc):
+    res = bvnmf.consensus_nmf(sc, 3, n_runs=4, nmf_hals_params=HALS)
+    scores = bvnmf.spectra_score(sc, res, refit_usage=False)
+    assert scores.usage is None
+    with pytest.raises(ValueError, match="refit_usage"):
+        bvnmf.get_data(scores)
+    before = res.h.copy()
+    bvnmf.spectra_score(sc, res)
+    np.testing.assert_array_equal(res.h, before)
+    with pytest.raises(ValueError, match="fitted on SingleCells"):
+        bvnmf.spectra_score(mc, res)
+    with pytest.raises(ValueError, match="at least 1"):
+        bvnmf.spectra_score(sc, res, n_top_genes=0)
+
+
+def test_spectra_score_on_meta_cells_matches_the_store_route(mc):
+    res = bvnmf.consensus_nmf(mc, 3, n_runs=4, nmf_hals_params=HALS)
+    scores = bvnmf.spectra_score(mc, res, n_top_genes=5)
+    assert scores.source_class == "MetaCells"
+    raw = mc.raw
+    counts = np.zeros(raw.shape)
+    for i in range(raw.shape[0]):
+        row = slice(raw.indptr[i], raw.indptr[i + 1])
+        counts[i, raw.indices[row]] = raw.data[row]
+    usage = (res.h * res.w.sum(axis=0)[:, None]).T
+    score, _, mean, _ = _cnmf_reference(counts[res.cell_indices], usage)
+    np.testing.assert_allclose(scores.gene_mean, mean, rtol=1e-6, atol=1e-6)
+    np.testing.assert_allclose(scores.score, score, rtol=1e-5, atol=1e-8)
+    assert "meta_cell_idx" in bvnmf.get_data(scores).columns

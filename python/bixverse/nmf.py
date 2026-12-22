@@ -27,6 +27,17 @@ sc.add_obs(bv.nmf.get_data(res))
 loadings = bv.nmf.get_w(res)
 ```
 
+**Reading the programmes.** The NMF only sees the HVGs. `spectra_score(sc, res)`
+scores every gene against the programmes the way cNMF does: `get_scores` gives
+the gene scores or the TPM spectra and `get_top_genes` the leading genes of each
+programme. With `refit_usage` it also refits the usages on the standardised TPM,
+which `get_data` then returns.
+
+```python
+scores = bv.nmf.spectra_score(sc, res)
+bv.nmf.get_top_genes(scores, n=10)
+```
+
 **Gotchas.** The factorisation uses the normalised counts; pass
 `use_second_layer=False` for the raw ones. The consensus step needs `k` and
 `n_runs` of at least 2 and raises when the restarts do not agree, with a
@@ -41,16 +52,20 @@ from bixverse._core.nmf import (
     ConsensusNmfResult,
     NmfKSweepResult,
     NmfResult,
+    SpectraScoreResult,
     StabilisedNmfResult,
     consensus_nmf,
     get_best_run,
     get_data,
     get_h,
     get_params,
+    get_scores,
     get_stability,
+    get_top_genes,
     get_w,
     nmf,
     nmf_k_sweep,
+    spectra_score,
     stabilised_nmf,
 )
 
@@ -58,15 +73,19 @@ __all__ = [
     "ConsensusNmfResult",
     "NmfKSweepResult",
     "NmfResult",
+    "SpectraScoreResult",
     "StabilisedNmfResult",
     "consensus_nmf",
     "get_best_run",
     "get_data",
     "get_h",
     "get_params",
+    "get_scores",
     "get_stability",
+    "get_top_genes",
     "get_w",
     "nmf",
     "nmf_k_sweep",
+    "spectra_score",
     "stabilised_nmf",
 ]

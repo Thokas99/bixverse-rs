@@ -1351,6 +1351,29 @@ def nmf_k_sweep_mc(
     seed: int = 42,
     verbose: int = 1,
 ) -> dict[str, Any]: ...
+def spectra_score_sc(
+    f_path_gene: str,
+    f_path_cell: str,
+    cell_indices: np.ndarray,
+    usage: np.ndarray,
+    hvg_indices: np.ndarray,
+    n_top_genes: int = 100,
+    gene_block: int = 1024,
+    refit: bool = True,
+) -> dict[str, Any]: ...
+def spectra_score_mc(
+    raw: np.ndarray,
+    norm: np.ndarray,
+    indices: np.ndarray,
+    indptr: np.ndarray,
+    shape: tuple[int, int],
+    cell_indices: np.ndarray,
+    usage: np.ndarray,
+    hvg_indices: np.ndarray,
+    n_top_genes: int = 100,
+    gene_block: int = 1024,
+    refit: bool = True,
+) -> dict[str, Any]: ...
 def adt_clr(counts: np.ndarray, seurat_clr: bool) -> np.ndarray: ...
 def dsb(
     raw: np.ndarray,
