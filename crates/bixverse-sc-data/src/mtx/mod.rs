@@ -1724,8 +1724,7 @@ where
                 } else {
                     (col, row)
                 };
-                let (Some(c), Some(g)) = (to_index(cell, n_cells), to_index(gene, n_genes))
-                else {
+                let (Some(c), Some(g)) = (to_index(cell, n_cells), to_index(gene, n_genes)) else {
                     return;
                 };
                 cell_nnz[c] += 1;
@@ -1774,9 +1773,9 @@ where
 
     // The scatter order within a row depends on thread timing; sorting by
     // gene makes the result deterministic and canonical.
-    (0..n_cells).into_par_iter().for_each_init(
-        Vec::<(u32, T)>::new,
-        |scratch, c| {
+    (0..n_cells)
+        .into_par_iter()
+        .for_each_init(Vec::<(u32, T)>::new, |scratch, c| {
             let (a, b) = (indptr[c] as usize, indptr[c + 1] as usize);
             // SAFETY: rows are disjoint ranges of both buffers and each row
             // is visited once.
@@ -1796,8 +1795,7 @@ where
                 *i = g;
                 *v = x;
             }
-        },
-    );
+        });
 
     Ok(CompressedSparseData2 {
         data,
