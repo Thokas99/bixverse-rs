@@ -14,6 +14,7 @@ use thousands::Separable;
 
 use crate::h5::ann_store::{AnnFile, NodeKind};
 use crate::h5::filters::{check_h5_filters, check_h5ad_filters};
+use crate::h5::scan::get_h5ad_slot_dimensions;
 use crate::h5::{H5_GENE_CHUNK, H5_SCAN_CHUNK, H5_SLICE_SIZE};
 use crate::prelude::*;
 use crate::store::chunk::{dense_index_map, remap};
@@ -162,6 +163,19 @@ impl RawDataSlot {
             RawDataSlot::DataX => "X/data",
             RawDataSlot::RawX => "raw/X/data",
             RawDataSlot::LayerCounts => "layers/counts/data",
+        }
+    }
+
+    /// Returns the dataframe group naming the slot's genes
+    ///
+    /// ### Returns
+    ///
+    /// `"raw/var"` for `raw.X`, which keeps its own genes, else `"var"`
+    #[inline]
+    pub fn get_var_group(&self) -> &str {
+        match self {
+            RawDataSlot::RawX => "raw/var",
+            RawDataSlot::DataX | RawDataSlot::LayerCounts => "var",
         }
     }
 
@@ -319,14 +333,17 @@ pub fn check_h5ad_dense_is_raw(
     check_is_raw(&nonzeros[..n], Some(n))
 }
 
-/// Refuse an h5ad whose count datasets use an HDF5 filter this build cannot
-/// decode. Zarr reports a missing codec itself on the first read.
+/// Refuse a layout or gene count that is not the slot's own (they were read
+/// from `X` and `var` before, which mislabels `raw.X`), and an h5ad whose count
+/// datasets use an HDF5 filter this build cannot decode. Zarr reports a missing
+/// codec itself on the first read.
 ///
 /// ### Params
 ///
 /// * `path` - The h5ad file or Zarr store
 /// * `raw_slot` - Where the counts are
-/// * `format` - How `X` is stored
+/// * `format` - How the slot is stored
+/// * `no_genes` - Genes the caller expects in the slot
 ///
 /// ### Returns
 ///
@@ -335,8 +352,24 @@ pub(crate) fn check_ann_filters(
     path: &Path,
     raw_slot: &RawDataSlot,
     format: &H5ADFormat,
+    no_genes: usize,
 ) -> Result<(), ScDataErrors> {
-    match AnnFile::open(path)?.h5() {
+    let file = AnnFile::open(path)?;
+    // a file of bare counts has no gene frame to compare with
+    if file.node(raw_slot.get_var_group()).is_some() {
+        let dims = get_h5ad_slot_dimensions(path, raw_slot)?;
+        if dims.format != *format || dims.n_var != no_genes {
+            return Err(ScDataErrors::UnsupportedH5adFormat(format!(
+                "/{} is {} with {} genes, but {} with {no_genes} genes was asked for; \
+                 read the dimensions of that slot",
+                raw_slot.get_dense_path(),
+                dims.format.as_str(),
+                dims.n_var,
+                format.as_str(),
+            )));
+        }
+    }
+    match file.h5() {
         Some(file) => check_h5ad_filters(file, raw_slot, format),
         None => Ok(()),
     }
@@ -368,7 +401,7 @@ fn h5ad_quality(
 ) -> Result<(H5ADFormat, CellOnFileQuality), ScDataErrors> {
     let format = parse_h5ad_format(h5ad_format)
         .ok_or_else(|| ScDataErrors::UnsupportedH5adFormat(h5ad_format.to_string()))?;
-    check_ann_filters(h5_path, raw_slot, &format)?;
+    check_ann_filters(h5_path, raw_slot, &format, shape.1)?;
     let quality = match format {
         H5ADFormat::Csr => parse_h5_csr_quality(h5_path, shape, raw_slot, cell_quality, verbose)?,
         H5ADFormat::Csc => parse_h5_csc_quality(h5_path, shape, raw_slot, cell_quality, verbose)?,
@@ -564,7 +597,7 @@ pub fn stream_h5_counts<P: AsRef<Path>>(
     let format = parse_h5ad_format(h5ad_format)
         .ok_or_else(|| ScDataErrors::UnsupportedH5adFormat(h5ad_format.to_string()))?;
     if matches!(format, H5ADFormat::Csr) {
-        check_ann_filters(h5_path.as_ref(), &raw_slot, &format)?;
+        check_ann_filters(h5_path.as_ref(), &raw_slot, &format, no_genes)?;
         if verbose {
             println!("Reading CSR h5ad: gene pass, then QC while writing the cells...");
         }

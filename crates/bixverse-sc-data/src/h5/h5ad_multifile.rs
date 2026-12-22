@@ -728,7 +728,12 @@ pub fn multi_h5ad_to_file<P: AsRef<Path>>(
     let total_start = Instant::now();
 
     for task in tasks {
-        check_ann_filters(Path::new(&task.h5_path), &task.raw_slot, &task.cs_type)?;
+        check_ann_filters(
+            Path::new(&task.h5_path),
+            &task.raw_slot,
+            &task.cs_type,
+            task.no_genes,
+        )?;
     }
 
     if verbose {

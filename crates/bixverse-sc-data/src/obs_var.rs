@@ -42,6 +42,8 @@ pub enum FrameKind {
     Obs,
     /// Features: `var`, `gene_idx`, `gene_id`
     Var,
+    /// Features of `raw.X`: read from `raw/var`, written like `Var`
+    RawVar,
 }
 
 impl FrameKind {
@@ -49,11 +51,12 @@ impl FrameKind {
     ///
     /// ### Returns
     ///
-    /// `"obs"` or `"var"`.
+    /// `"obs"`, `"var"` or `"raw/var"`.
     pub fn group(&self) -> &'static str {
         match self {
             FrameKind::Obs => "obs",
             FrameKind::Var => "var",
+            FrameKind::RawVar => "raw/var",
         }
     }
 
@@ -65,7 +68,7 @@ impl FrameKind {
     pub fn idx_name(&self) -> &'static str {
         match self {
             FrameKind::Obs => "cell_idx",
-            FrameKind::Var => "gene_idx",
+            FrameKind::Var | FrameKind::RawVar => "gene_idx",
         }
     }
 
@@ -77,7 +80,7 @@ impl FrameKind {
     pub fn id_name(&self) -> &'static str {
         match self {
             FrameKind::Obs => "cell_id",
-            FrameKind::Var => "gene_id",
+            FrameKind::Var | FrameKind::RawVar => "gene_id",
         }
     }
 }
@@ -86,7 +89,7 @@ impl FrameKind {
 ///
 /// ### Params
 ///
-/// * `s` - `"obs"` or `"var"`
+/// * `s` - `"obs"`, `"var"` or `"raw/var"`
 ///
 /// ### Returns
 ///
@@ -95,6 +98,7 @@ pub fn parse_frame_kind(s: &str) -> Option<FrameKind> {
     match s {
         "obs" => Some(FrameKind::Obs),
         "var" => Some(FrameKind::Var),
+        "raw/var" => Some(FrameKind::RawVar),
         _ => None,
     }
 }
@@ -591,7 +595,7 @@ pub fn tenx_frame_to_parquet<P: AsRef<Path>, Q: AsRef<Path>>(
     let mut cols = Vec::new();
     match kind {
         FrameKind::Obs => cols.push((kind.id_name().to_string(), strings(version.get_barcodes())?)),
-        FrameKind::Var => {
+        FrameKind::Var | FrameKind::RawVar => {
             cols.push((
                 kind.id_name().to_string(),
                 strings(version.get_feature_id())?,

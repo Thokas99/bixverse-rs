@@ -12,7 +12,9 @@ use bixverse_sc_data::h5::h5ad::{
     RawDataSlot, parse_raw_slot, stream_h5_counts, write_h5_counts, write_h5_normalised_counts,
 };
 use bixverse_sc_data::h5::h5ad_multifile::{self, H5adFileTask};
-use bixverse_sc_data::h5::scan::{detect_raw_count_slot, get_h5ad_dimensions, read_h5_strings};
+use bixverse_sc_data::h5::scan::{
+    detect_raw_count_slot, get_h5ad_slot_dimensions, read_h5_strings,
+};
 use bixverse_sc_data::h5::tenx::{
     TenxFeatures, TenxVersion, detect_tenx_version, get_tenx_dimensions, parse_tenx_version,
     stream_h5_tenx_counts, write_tenx_h5,
@@ -1240,20 +1242,27 @@ pub fn snake_case(names: Vec<String>) -> Vec<String> {
 // Scans //
 ////////////
 
-/// Dimensions and storage layout of an h5ad file
+/// Dimensions and storage layout of one count slot of an h5ad file
 ///
 /// ### Params
 ///
 /// * `h5_path` - The h5ad file
+/// * `slot` - `"X"`, `"raw.X"` or `"layers.counts"`
 ///
 /// ### Returns
 ///
 /// `(n_obs, n_var, format)` with `format` one of `"CSR"`, `"CSC"`,
 /// `"DENSE_ROW"` or `"DENSE_COL"`.
 #[pyfunction]
-pub fn h5ad_dimensions(py: Python<'_>, h5_path: PathBuf) -> PyResult<(usize, usize, &'static str)> {
+#[pyo3(signature = (h5_path, slot = "X"))]
+pub fn h5ad_dimensions(
+    py: Python<'_>,
+    h5_path: PathBuf,
+    slot: &str,
+) -> PyResult<(usize, usize, &'static str)> {
+    let slot = raw_slot(slot)?;
     let dims = py
-        .detach(|| get_h5ad_dimensions(&h5_path))
+        .detach(|| get_h5ad_slot_dimensions(&h5_path, &slot))
         .map_err(BvErr::from)?;
     Ok((dims.n_obs, dims.n_var, dims.format.as_str()))
 }

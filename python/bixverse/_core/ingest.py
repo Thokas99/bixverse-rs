@@ -27,6 +27,7 @@ from bixverse._core.io import ARCHIVE_NAME, MEMORY_JSON, MEMORY_NPZ
 from bixverse._core.scan import (
     Prescan,
     RawSlot,
+    _var_group,
     detect_raw_count_slot,
     get_h5ad_dimensions,
     get_tenx_h5_metadata,
@@ -206,6 +207,7 @@ def _h5ad_obs_var(
     cell_indices: np.ndarray,
     gene_indices: np.ndarray | None,
     cell_id_col: str | None,
+    var_group: str = "var",
 ) -> None:
     """Load the obs and (unless `gene_indices` is `None`) var of an h5ad file."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -216,8 +218,9 @@ def _h5ad_obs_var(
             frames.append(("var", gene_indices, None))
         for frame, keep, id_col in frames:
             out = Path(tmp) / f"{frame}.parquet"
-            info = _bixverse.h5ad_obs_var_to_parquet(h5_path, frame, keep, id_col, out)
-            warn_skipped(info["skipped"], f"/{frame}")
+            group = var_group if frame == "var" else frame
+            info = _bixverse.h5ad_obs_var_to_parquet(h5_path, group, keep, id_col, out)
+            warn_skipped(info["skipped"], f"/{group}")
             db.parquet_to_duckdb(con, frame, out, _parquet_info(info))
 
 
@@ -399,7 +402,7 @@ def load_h5ad(
             "No raw count slot could be found in the object! Please validate the "
             "h5ad file"
         )
-    dims = get_h5ad_dimensions(h5)
+    dims = get_h5ad_dimensions(h5, slot)
     path = _prepare(directory)
     res = _bixverse.h5ad_to_file(
         path / CELLS_BIN,
@@ -420,7 +423,12 @@ def load_h5ad(
         csc_mem_gb=csc_mem_gb,
         verbose=verbose,
         populate=lambda con: _h5ad_obs_var(
-            con, h5, res["cell_indices"], res["gene_indices"], cell_id_col
+            con,
+            h5,
+            res["cell_indices"],
+            res["gene_indices"],
+            cell_id_col,
+            _var_group(slot),
         ),
     )
 

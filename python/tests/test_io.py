@@ -104,6 +104,36 @@ def test_h5ad_round_trip_and_auto_slot(data, tmp_path):
         bv.io.write_h5ad_sc(f, data.counts, data.obs, data.var, overwrite=False)
 
 
+@pytest.mark.parametrize("layout", ["raw", "layer"])
+def test_load_h5ad_reads_counts_from_the_slot_not_x(data, layout, tmp_path):
+    # raw keeps every gene while X is a subset; a layer can be CSC under a CSR X
+    ad = pytest.importorskip("anndata")
+    sp = pytest.importorskip("scipy.sparse")
+    counts = sp.csr_matrix(_truth(data).astype(np.float32))
+    a = ad.AnnData(X=counts * 0.37)
+    a.obs_names = data.obs["cell_id"].to_list()
+    a.var_names = data.var["gene_id"].to_list()
+    if layout == "raw":
+        a.raw = ad.AnnData(X=counts, obs=a.obs, var=a.var)
+        a = a[:, 1::2].copy()
+    else:
+        a.layers["counts"] = counts.tocsc()
+    f = tmp_path / "x.h5ad"
+    # the prescan only reads a plain string index, not pandas' nullable one
+    with ad.settings.override(allow_write_nullable_strings=False):
+        a.write_h5ad(f)
+
+    sc = bv.io.load_h5ad(tmp_path / "sc", f, qc=QC)
+    np.testing.assert_array_equal(_dense(sc), _truth(data))
+    assert sc.var()["gene_id"].to_list() == data.var["gene_id"].to_list()
+
+    multi = bv.io.load_multi_h5ad(
+        tmp_path / "multi", bv.io.prescan_h5ad_files({"a": f, "b": f}), qc=QC
+    )
+    np.testing.assert_array_equal(_dense(multi), np.tile(_truth(data), (2, 1)))
+    assert multi.var()["gene_id"].to_list() == data.var["gene_id"].to_list()
+
+
 def test_load_h5ad_without_raw_counts_raises(data, tmp_path):
     frac = CsrMatrix(
         data.counts.data * 0.37, data.counts.indices, data.counts.indptr, (120, 40)
