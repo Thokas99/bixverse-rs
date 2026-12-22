@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use bixverse_sc_data::h5::h5ad::{
     RawDataSlot, parse_raw_slot, stream_h5_counts, write_h5_counts, write_h5_normalised_counts,
 };
+use bixverse_sc_data::h5::h5ad_frame::read_h5ad_frame_strings;
 use bixverse_sc_data::h5::h5ad_multifile::{self, H5adFileTask};
 use bixverse_sc_data::h5::scan::{
     detect_raw_count_slot, get_h5ad_slot_dimensions, read_h5_strings,
@@ -1311,6 +1312,29 @@ pub fn raw_count_slot(
 pub fn h5_strings(py: Python<'_>, h5_path: PathBuf, dataset: &str) -> PyResult<Vec<String>> {
     Ok(py
         .detach(|| read_h5_strings(&h5_path, dataset))
+        .map_err(BvErr::from)?)
+}
+
+/// Read one column of an h5ad dataframe as strings
+///
+/// ### Params
+///
+/// * `h5_path` - The h5ad file or Zarr store
+/// * `group` - `"var"` or `"raw/var"`
+/// * `column` - Column name, `"_index"` for the index
+///
+/// ### Returns
+///
+/// The strings.
+#[pyfunction]
+pub fn h5ad_frame_strings(
+    py: Python<'_>,
+    h5_path: PathBuf,
+    group: &str,
+    column: &str,
+) -> PyResult<Vec<String>> {
+    Ok(py
+        .detach(|| read_h5ad_frame_strings(&h5_path, group, column))
         .map_err(BvErr::from)?)
 }
 

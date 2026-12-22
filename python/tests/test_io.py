@@ -119,9 +119,7 @@ def test_load_h5ad_reads_counts_from_the_slot_not_x(data, layout, tmp_path):
     else:
         a.layers["counts"] = counts.tocsc()
     f = tmp_path / "x.h5ad"
-    # the prescan only reads a plain string index, not pandas' nullable one
-    with ad.settings.override(allow_write_nullable_strings=False):
-        a.write_h5ad(f)
+    a.write_h5ad(f)
 
     sc = bv.io.load_h5ad(tmp_path / "sc", f, qc=QC)
     np.testing.assert_array_equal(_dense(sc), _truth(data))
@@ -132,6 +130,101 @@ def test_load_h5ad_reads_counts_from_the_slot_not_x(data, layout, tmp_path):
     )
     np.testing.assert_array_equal(_dense(multi), np.tile(_truth(data), (2, 1)))
     assert multi.var()["gene_id"].to_list() == data.var["gene_id"].to_list()
+
+
+def _anndata(data, **obs_cols):
+    """The fixture as anndata writes it: pandas string indexes and columns."""
+    ad = pytest.importorskip("anndata")
+    a = ad.AnnData(X=sp.csr_matrix(_truth(data).astype(np.float32)))
+    a.obs_names = data.obs["cell_id"].to_list()
+    a.var_names = data.var["gene_id"].to_list()
+    for name, values in obs_cols.items():
+        a.obs[name] = values
+    return a
+
+
+@pytest.mark.parametrize("fmt", ["h5ad", "zarr"])
+def test_prescan_reads_a_named_nullable_var_index(data, fmt, tmp_path):
+    ad = pytest.importorskip("anndata")
+    a = _anndata(data)
+    a.var["symbol"] = [f"S{i:02d}" for i in range(40)]
+    a.var.index.name = "ensembl"
+    f = tmp_path / f"x.{fmt}"
+    with ad.settings.override(allow_write_nullable_strings=True):
+        getattr(a, f"write_{fmt}")(f)
+    files = {"a": f, "b": f}
+
+    prescan = bv.io.prescan_h5ad_files(files)
+    assert list(prescan.universe) == data.var["gene_id"].to_list()
+    sc = bv.io.load_multi_h5ad(tmp_path / "sc", prescan, qc=QC)
+    assert sc.var()["gene_id"].to_list() == data.var["gene_id"].to_list()
+
+    by_symbol = bv.io.prescan_h5ad_files(files, var_index="symbol")
+    assert list(by_symbol.universe) == a.var["symbol"].tolist()
+
+
+def test_legacy_compound_obs_says_how_to_fix(data, tmp_path):
+    h5py = pytest.importorskip("h5py")
+    f = tmp_path / "x.h5ad"
+    with h5py.File(f, "w") as h:
+        h["X"] = _truth(data).astype(np.float32)
+        for name, frame in (("obs", data.obs), ("var", data.var)):
+            table = np.zeros(frame.height, dtype=[("index", "S16")])
+            table["index"] = frame[frame.columns[0]].to_list()
+            h[name] = table
+    with pytest.raises(bv.BixverseError, match="re-save"):
+        bv.io.load_h5ad(tmp_path / "sc", f, qc=QC)
+
+
+@pytest.mark.parametrize("start", [2**31 - 1, -(2**31)])  # the latter is R's NA
+def test_load_h5ad_keeps_integers_beyond_int32(data, start, tmp_path):
+    big = np.arange(120, dtype=np.int64) + start
+    f = tmp_path / "x.h5ad"
+    _anndata(data, big=big).write_h5ad(f)
+    sc = bv.io.load_h5ad(tmp_path / "sc", f, qc=QC)
+    np.testing.assert_array_equal(sc.obs(cols=["big"])["big"].to_numpy(), big)
+
+
+@pytest.mark.parametrize("index_name", [None, "cell_id"])
+def test_load_h5ad_honours_cell_id_col_beside_an_index(data, index_name, tmp_path):
+    codes = [f"code{i}" for i in range(120)]
+    f = tmp_path / "x.h5ad"
+    a = _anndata(data, code=codes)
+    a.obs.index.name = index_name
+    a.write_h5ad(f)
+    sc = bv.io.load_h5ad(tmp_path / "sc", f, qc=QC, cell_id_col="code")
+    assert sc.obs()["cell_id"].to_list() == codes
+    assert sc.obs()["index"].to_list() == data.obs["cell_id"].to_list()
+    # naming the index itself stays valid
+    sc = bv.io.load_h5ad(tmp_path / "sc2", f, qc=QC, cell_id_col="_index")
+    assert sc.obs()["cell_id"].to_list() == data.obs["cell_id"].to_list()
+    with pytest.raises(bv.BixverseError, match="'cdoe' not found"):
+        bv.io.load_h5ad(tmp_path / "sc3", f, qc=QC, cell_id_col="cdoe")
+
+
+def test_a_source_to_keep_column_does_not_filter_cells(data, tmp_path):
+    f = tmp_path / "x.h5ad"
+    _anndata(data, to_keep=np.arange(120) < 10).write_h5ad(f)
+    with pytest.warns(UserWarning, match="to_keep"):
+        sc = bv.io.load_h5ad(tmp_path / "sc", f, qc=QC)
+    assert sc.cells_to_keep.size == 120
+    assert sc.obs()["to_keep_source"].sum() == 10
+
+
+def test_duplicate_ids_warn_and_are_refused_by_name(data, tmp_path):
+    obs = data.obs.with_columns(
+        cell_id=pl.Series(["twin", "twin", *data.obs["cell_id"].to_list()[2:]])
+    )
+    genes = data.var["gene_id"].to_list()
+    var = data.var.with_columns(gene_id=pl.Series(["dup", "dup", *genes[2:]]))
+    with pytest.warns(UserWarning, match="ids are not unique"):
+        sc = bv.io.load_csr(tmp_path / "sc", data.counts, obs, var, qc=QC)
+    assert sc.var()["gene_id"].to_list()[:2] == ["dup", "dup"]
+    assert sc.gene_indices([genes[5]]).tolist() == [5]
+    with pytest.raises(ValueError, match="'dup' is ambiguous"):
+        sc.gene_indices(["dup"])
+    with pytest.raises(ValueError, match="'twin' is ambiguous"):
+        sc.cell_indices(["twin"])
 
 
 def test_load_h5ad_without_raw_counts_raises(data, tmp_path):

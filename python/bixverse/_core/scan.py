@@ -291,7 +291,7 @@ def prescan_h5ad_files(
         h5_paths: The files. A mapping supplies the experiment ids, otherwise
             the file stems are used.
         gene_universe: `"intersection"` or `"union"` of the gene names.
-        var_index: Dataset in `/var` holding the gene names.
+        var_index: `/var` column holding the gene names, `"_index"` for the index.
         raw_count_slot: `"auto"` detects per file, see
             `detect_raw_count_slot`.
 
@@ -313,7 +313,7 @@ def prescan_h5ad_files(
         if slot is None:
             warnings.warn(f"Could not detect a raw count slot for {path}", stacklevel=2)
         dims = get_h5ad_dimensions(path, slot or "X")
-        genes = _bixverse.h5_strings(path, f"{_var_group(slot)}/{var_index}")
+        genes = _bixverse.h5ad_frame_strings(path, _var_group(slot), var_index)
         metas.append((exp_id, path, dims, genes, slot))
 
     universe = _universe([m[3] for m in metas], gene_universe)

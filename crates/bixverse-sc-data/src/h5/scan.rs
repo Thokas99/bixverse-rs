@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::h5::ann_store::{AnnFile, NodeKind};
 use crate::h5::h5ad::{H5ADFormat, RawDataSlot};
+use crate::h5::h5ad_frame::frame_children;
 use crate::prelude::*;
 
 ////////////////
@@ -45,9 +46,9 @@ fn len_of(file: &AnnFile, path: &str) -> Result<usize, ScDataErrors> {
 
 /// Number of rows of an anndata dataframe group
 ///
-/// Mirrors `.h5ad_frame_length()` in R: the length of the column named by the
-/// `_index` attribute (a plain array, or a group holding `codes` or
-/// `values`), else the length of the first plain array in the group.
+/// Mirrors `.h5ad_frame_length()` in R: the length of the index (a plain array,
+/// or a group holding `codes` or `values`), else of the first plain array in
+/// the group.
 ///
 /// ### Params
 ///
@@ -62,16 +63,16 @@ fn frame_length(file: &AnnFile, group: &str) -> Result<usize, ScDataErrors> {
     let unresolved =
         || ScDataErrors::UnsupportedH5adFormat(format!("cannot resolve the length of /{group}"));
 
-    let Some(index) = file.attr_str(group, "_index")? else {
-        let first = file
-            .members(group)?
-            .into_iter()
-            .find(|(_, k)| *k == NodeKind::Array)
-            .ok_or_else(unresolved)?;
-        return len_of(file, &format!("{group}/{}", first.0));
-    };
+    let children = frame_children(file, group)?;
+    let is_array = |(_, p): &&(String, String)| file.node(p) == Some(NodeKind::Array);
+    let (_, path) = children
+        .index
+        .as_ref()
+        .or_else(|| children.cols.iter().find(is_array))
+        .or_else(|| children.cols.first())
+        .ok_or_else(unresolved)?;
+    let path = path.clone();
 
-    let path = format!("{group}/{index}");
     match file.node(&path) {
         Some(NodeKind::Array) => len_of(file, &path),
         Some(NodeKind::Group) => {
@@ -238,7 +239,9 @@ pub fn get_h5ad_slot_dimensions<P: AsRef<Path>>(
 ///
 /// ### Returns
 ///
-/// The first qualifying slot, or `None`.
+/// The first qualifying slot, or `None`. An error when `layers/counts` is a
+/// candidate and the layers are stored by number (anndata's `compat="0.14"`),
+/// as passing over them could hand back a processed `X`.
 pub fn detect_raw_count_slot<P: AsRef<Path>>(
     h5_path: P,
     candidates: &[RawDataSlot],
@@ -246,6 +249,17 @@ pub fn detect_raw_count_slot<P: AsRef<Path>>(
     threshold: f64,
 ) -> Result<Option<RawDataSlot>, ScDataErrors> {
     let file = AnnFile::open(h5_path)?;
+    if candidates
+        .iter()
+        .any(|s| matches!(s, RawDataSlot::LayerCounts))
+        && file.node("layers/item_0").is_some()
+    {
+        return Err(ScDataErrors::UnsupportedH5adFormat(
+            "the layers are stored by number (anndata compat=\"0.14\"), so a counts layer cannot \
+             be found; re-save without compat, or name the slot if the counts are in X or raw.X"
+                .into(),
+        ));
+    }
     for slot in candidates {
         let Some(values) = sample_slot(&file, slot, n_sample)? else {
             continue;
@@ -405,5 +419,25 @@ mod tests {
                 .is_none()
         );
         assert_eq!(read_h5_strings(&dense, "var/_index").unwrap(), ["g1", "g2"]);
+    }
+
+    #[test]
+    fn test_detect_refuses_layers_without_readable_names() {
+        let file = NamedTempFile::with_suffix(".h5ad")
+            .unwrap()
+            .into_temp_path();
+        write_h5ad(&file, |f| {
+            for path in ["X", "layers/item_0"] {
+                f.new_dataset_builder()
+                    .with_data(&ndarray::Array2::<f32>::ones((3, 2)))
+                    .create(path)
+                    .unwrap();
+            }
+        });
+        let detect = |slots: &[RawDataSlot]| detect_raw_count_slot(&file, slots, 10, 0.99);
+        let err = detect(&[RawDataSlot::LayerCounts, RawDataSlot::DataX]).err();
+        assert!(matches!(err, Some(ScDataErrors::UnsupportedH5adFormat(_))));
+        let found = detect(&[RawDataSlot::DataX]).unwrap();
+        assert!(matches!(found, Some(RawDataSlot::DataX)));
     }
 }

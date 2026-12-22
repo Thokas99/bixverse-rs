@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import logging
 import tempfile
+import warnings
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
@@ -192,10 +193,19 @@ def _finish(
             "var",
             pl.DataFrame({"no_cells_exp": gene_nnz.astype(np.int32)}),
         )
+        db.rename_source_to_keep(con)
         db.set_to_keep_column(con)
         # hash the ids obs ended up with, so cell_id_col and multi-file
         # prefixes count, not the raw source index
         ids = [str(x) for x in db.get_ids(con, "obs")]
+        genes = db.get_ids(con, "var")
+    for what, names in (("cell", ids), ("gene", genes)):
+        if repeated := len(names) - len(set(names)):
+            warnings.warn(
+                f"{what} ids are not unique ({repeated} repeats); looking up a "
+                "repeated id by name raises.",
+                stacklevel=3,
+            )
     _bixverse.set_cell_ids(directory / CELLS_BIN, directory / GENES_BIN, ids)
     return SingleCells(directory)
 
@@ -374,8 +384,8 @@ def load_h5ad(
         qc: Cell and gene QC thresholds and the target size.
         raw_count_slot: Where the raw counts are. `"auto"` detects it, see
             `detect_raw_count_slot`.
-        cell_id_col: obs column to use as cell identifier when the index is
-            not it.
+        cell_id_col: obs column to use as cell identifier. `None` uses the
+            index.
         h5ad_streaming: Stream the counts in batches instead of materialising
             the filtered matrix first.
         csc_mem_gb: Memory in GB for the CSR to CSC conversion buffers, and
