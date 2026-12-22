@@ -25,9 +25,9 @@ use crate::errors::ScDataErrors;
 // Element types //
 ///////////////////
 
-/// On-disk element type of an eligible dataset.
+/// On-disk element type of a numeric array.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stored {
+pub enum Stored {
     /// Signed 8 bit integer
     I8,
     /// Signed 16 bit integer
@@ -186,6 +186,21 @@ impl H5Elem for i64 {
     #[inline]
     fn from_f64(v: f64) -> Self {
         v as i64
+    }
+}
+
+impl H5Elem for i32 {
+    #[inline]
+    fn from_i64(v: i64) -> Self {
+        v.clamp(i32::MIN as i64, i32::MAX as i64) as i32
+    }
+    #[inline]
+    fn from_u64(v: u64) -> Self {
+        v.min(i32::MAX as u64) as i32
+    }
+    #[inline]
+    fn from_f64(v: f64) -> Self {
+        v as i32
     }
 }
 
@@ -664,6 +679,18 @@ impl H5ChunkedReader {
         match &self.direct {
             Some(d) => d.read(range),
             None => Ok(self.ds.read_slice_1d::<T, _>(range)?.to_vec()),
+        }
+    }
+
+    /// The element type on disk.
+    ///
+    /// ### Returns
+    ///
+    /// The stored type, `None` for anything that is not a plain number.
+    pub fn stored(&self) -> Option<Stored> {
+        match &self.direct {
+            Some(d) => Some(d.stored),
+            None => Stored::from_descriptor(&self.ds.dtype().ok()?.to_descriptor().ok()?),
         }
     }
 }

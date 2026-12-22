@@ -22,7 +22,7 @@ use zarrs::filesystem::FilesystemStore;
 #[cfg(feature = "zarr")]
 use zarrs::group::Group as ZGroup;
 
-use crate::h5::chunked::{H5ChunkedReader, H5Elem};
+use crate::h5::chunked::{H5ChunkedReader, H5Elem, Stored};
 #[cfg(feature = "zarr")]
 use crate::h5::h5ad_frame::{ColumnData, to_r_int};
 use crate::h5::tenx::read_string_dataset;
@@ -451,6 +451,39 @@ impl AnnArray {
                 a,
                 std::iter::once(range.start as u64..range.end as u64).collect(),
             ),
+        }
+    }
+
+    /// The element type on disk.
+    ///
+    /// Read with that type as `T` to skip the conversion: no value changes,
+    /// and Zarr reuses the decoded buffer.
+    ///
+    /// ### Returns
+    ///
+    /// The stored type, `None` for anything that is not a plain number
+    /// (Zarr bool included).
+    pub fn stored(&self) -> Option<Stored> {
+        match self {
+            Self::H5(r) => r.stored(),
+            #[cfg(feature = "zarr")]
+            Self::Zarr(a) => {
+                let dt = a.data_type();
+                [
+                    (zdt::int8(), Stored::I8),
+                    (zdt::int16(), Stored::I16),
+                    (zdt::int32(), Stored::I32),
+                    (zdt::int64(), Stored::I64),
+                    (zdt::uint8(), Stored::U8),
+                    (zdt::uint16(), Stored::U16),
+                    (zdt::uint32(), Stored::U32),
+                    (zdt::uint64(), Stored::U64),
+                    (zdt::float32(), Stored::F32),
+                    (zdt::float64(), Stored::F64),
+                ]
+                .into_iter()
+                .find_map(|(z, s)| (*dt == z).then_some(s))
+            }
         }
     }
 }

@@ -13,17 +13,21 @@
 //! integral values (a real `1.5` is an error, not a silent `1`); `pattern`
 //! entries count 1. `complex` fields and any symmetry other than `general`
 //! are rejected. Multi-file loading sits in [`multifile`].
+//!
+//! [`read_mtx_csr`] parses into an in-memory cells x genes CSR instead, with
+//! no QC and no spill.
 
 pub mod multifile;
 
 use flate2::{Decompress, FlushDecompress, Status};
+use num_traits::AsPrimitive;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -1629,6 +1633,180 @@ impl MtxReader {
     }
 }
 
+///////////////
+// In memory //
+///////////////
+
+/// Raw pointer shared across the scatter and the row sort.
+///
+/// Every write goes to a slot handed out once, by an atomic cursor in the
+/// scatter and by row ownership in the sort, so threads never touch the same
+/// element.
+#[derive(Clone, Copy)]
+struct SharedPtr<T>(*mut T);
+
+// SAFETY: see the type doc, the slots written through it are disjoint.
+unsafe impl<T: Send> Send for SharedPtr<T> {}
+unsafe impl<T: Send> Sync for SharedPtr<T> {}
+
+impl<T> SharedPtr<T> {
+    /// The pointer. A method, so closures capture the `Send` wrapper and not
+    /// the bare field.
+    ///
+    /// ### Returns
+    ///
+    /// The raw pointer.
+    #[inline(always)]
+    fn get(self) -> *mut T {
+        self.0
+    }
+}
+
+/// Entries of one parsed block, 0-based.
+#[derive(Default)]
+struct BlockEntries {
+    /// Cell per entry, the row of the result
+    cells: Vec<u32>,
+    /// Gene per entry, the column of the result
+    genes: Vec<u32>,
+    /// Count per entry
+    counts: Vec<u32>,
+}
+
+/// Read an mtx file into an in-memory cells x genes CSR.
+///
+/// One parallel text pass parses every block into per-block entry lists and
+/// counts entries per cell. The entries are then scattered into the final
+/// buffers, block by block so each block's lists are freed as it lands, and
+/// every row is sorted by gene. Peak memory is the final CSR plus the parsed
+/// entries, 12 bytes each. No QC is applied and nothing is spilled to disk.
+///
+/// Values follow the store ingest: `integer` and `real` fields must hold
+/// non-negative integral counts, `pattern` entries count 1, and entries
+/// outside the declared shape are skipped. Duplicate coordinates are kept as
+/// separate entries.
+///
+/// ### Params
+///
+/// * `path` - Plain or gzipped mtx
+/// * `cells_as_rows` - Whether the file's rows are cells (`false` for the 10x
+///   genes x cells layout)
+///
+/// ### Returns
+///
+/// The CSR with cells as rows, counts converted to `T`.
+pub fn read_mtx_csr<P, T>(
+    path: P,
+    cells_as_rows: bool,
+) -> Result<CompressedSparseData2<T>, ScDataErrors>
+where
+    P: AsRef<Path>,
+    T: Copy + Send + Sync + 'static,
+    u32: AsPrimitive<T>,
+{
+    let source = MtxSource::open(path.as_ref(), cells_as_rows)?;
+    let field = source.field;
+    let [rows, cols, _] = source.shape;
+    let (n_cells, n_genes) = if cells_as_rows {
+        (rows, cols)
+    } else {
+        (cols, rows)
+    };
+    let to_index = |x: u32, n: usize| (x as usize).checked_sub(1).filter(|&i| i < n);
+
+    let accs = source.par_fold_blocks(
+        || (Vec::<BlockEntries>::new(), vec![0u32; n_cells]),
+        |(blocks, cell_nnz), _, bytes| {
+            let mut block = BlockEntries::default();
+            parse_block(bytes, field, |row, col, count| {
+                let (cell, gene) = if cells_as_rows {
+                    (row, col)
+                } else {
+                    (col, row)
+                };
+                let (Some(c), Some(g)) = (to_index(cell, n_cells), to_index(gene, n_genes)) else {
+                    return;
+                };
+                cell_nnz[c] += 1;
+                block.cells.push(c as u32);
+                block.genes.push(g as u32);
+                block.counts.push(count);
+            })?;
+            blocks.push(block);
+            Ok(())
+        },
+    )?;
+
+    let mut indptr = vec![0u64; n_cells + 1];
+    for (_, cell_nnz) in &accs {
+        for (p, &k) in indptr[1..].iter_mut().zip(cell_nnz) {
+            *p += k as u64;
+        }
+    }
+    for c in 0..n_cells {
+        indptr[c + 1] += indptr[c];
+    }
+    let nnz = indptr[n_cells] as usize;
+    let blocks: Vec<BlockEntries> = accs.into_iter().flat_map(|(b, _)| b).collect();
+
+    let mut indices = vec![0u32; nnz];
+    let mut data: Vec<T> = vec![0u32.as_(); nnz];
+    let idx_ptr = SharedPtr(indices.as_mut_ptr());
+    let data_ptr = SharedPtr(data.as_mut_ptr());
+
+    let cursor: Vec<AtomicU64> = indptr[..n_cells]
+        .iter()
+        .map(|&p| AtomicU64::new(p))
+        .collect();
+    blocks.into_par_iter().for_each(|block| {
+        for ((&c, &g), &v) in block.cells.iter().zip(&block.genes).zip(&block.counts) {
+            let k = cursor[c as usize].fetch_add(1, Ordering::Relaxed) as usize;
+            // SAFETY: `k` lies in cell `c`'s range of `indptr`, which counted
+            // exactly these entries, and `fetch_add` hands each slot out once.
+            unsafe {
+                *idx_ptr.get().add(k) = g;
+                *data_ptr.get().add(k) = v.as_();
+            }
+        }
+    });
+    drop(cursor);
+
+    // The scatter order within a row depends on thread timing; sorting by
+    // gene makes the result deterministic and canonical.
+    (0..n_cells)
+        .into_par_iter()
+        .for_each_init(Vec::<(u32, T)>::new, |scratch, c| {
+            let (a, b) = (indptr[c] as usize, indptr[c + 1] as usize);
+            // SAFETY: rows are disjoint ranges of both buffers and each row
+            // is visited once.
+            let (idx, val) = unsafe {
+                (
+                    std::slice::from_raw_parts_mut(idx_ptr.get().add(a), b - a),
+                    std::slice::from_raw_parts_mut(data_ptr.get().add(a), b - a),
+                )
+            };
+            if idx.is_sorted() {
+                return;
+            }
+            scratch.clear();
+            scratch.extend(idx.iter().copied().zip(val.iter().copied()));
+            scratch.sort_by_key(|&(g, _)| g);
+            for ((i, v), &(g, x)) in idx.iter_mut().zip(val.iter_mut()).zip(scratch.iter()) {
+                *i = g;
+                *v = x;
+            }
+        });
+
+    Ok(CompressedSparseData2 {
+        data,
+        indices,
+        indptr,
+        cs_type: CompressedSparseFormat::Csr,
+        data_2: None,
+        shape: (n_cells, n_genes),
+    })
+}
+
 ///////////
 // Tests //
 ///////////
@@ -2499,5 +2677,54 @@ mod tests {
                 .expect("empty cell is on disk");
             assert!(cell[0].indices.is_empty());
         }
+    }
+
+    /// Assert a CSR holds the fixtures' three cells.
+    ///
+    /// ### Params
+    ///
+    /// * `csr` - The matrix read from a fixture
+    fn assert_fixture_csr(csr: &CompressedSparseData2<f32>) {
+        assert_eq!(csr.shape, (3, 4));
+        assert_eq!(csr.indptr, vec![0, 2, 3, 5]);
+        assert_eq!(csr.indices, vec![0, 2, 1, 0, 3]);
+        assert_eq!(csr.data, vec![5.0, 7.0, 3.0, 2.0, 9.0]);
+    }
+
+    #[test]
+    fn read_mtx_csr_both_orientations() {
+        let rows = write_mtx(CELLS_AS_ROWS_MTX);
+        assert_fixture_csr(&read_mtx_csr(&rows, true).expect("cells as rows"));
+        let cols = write_mtx(GENES_AS_ROWS_MTX);
+        assert_fixture_csr(&read_mtx_csr(&cols, false).expect("genes as rows"));
+    }
+
+    #[test]
+    fn read_mtx_csr_sorts_unsorted_rows_and_skips_out_of_shape() {
+        let mtx = write_mtx(
+            "%%MatrixMarket matrix coordinate integer general\n\
+3 4 6\n\
+3 4 9\n\
+1 3 7\n\
+2 2 3\n\
+1 1 5\n\
+3 1 2\n\
+4 1 8\n",
+        );
+        assert_fixture_csr(&read_mtx_csr(&mtx, true).expect("unsorted file"));
+    }
+
+    #[test]
+    fn read_mtx_csr_reads_gzip() {
+        use flate2::Compression;
+        use flate2::write::GzEncoder;
+
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(GENES_AS_ROWS_MTX.as_bytes()).unwrap();
+        let gz = NamedTempFile::with_suffix(".mtx.gz")
+            .unwrap()
+            .into_temp_path();
+        std::fs::write(&gz, enc.finish().unwrap()).unwrap();
+        assert_fixture_csr(&read_mtx_csr(&gz, false).expect("gzip"));
     }
 }
