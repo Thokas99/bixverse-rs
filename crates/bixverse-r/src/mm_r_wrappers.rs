@@ -4,12 +4,13 @@
 use extendr_api::{List, Robj};
 use std::collections::HashMap;
 
-use crate::r_rust_interface::r_list_to_map;
+use crate::r_rust_interface::{r_list_count, r_list_real, r_list_to_map};
 use crate::{prelude::VecConvert, single_cell::multi_modal::wnn::parse_sigma_method};
 use bixverse_rs::single_cell::sc_processing::knn::KnnParams;
 
 use crate::FromRList;
 use bixverse_rs::single_cell::multi_modal::{adt::dsb::DsbParams, wnn::WnnParams};
+use bixverse_rs::single_cell::sc_analysis::scslide::{SampleDmParams, ScSlideParams};
 
 ///////////////
 // WnnParams //
@@ -152,4 +153,93 @@ pub fn dsb_params_from_r_list(
         pseudocount,
         quantile_clip,
     })
+}
+
+/////////////
+// scSLIDE //
+/////////////
+
+impl FromRList for ScSlideParams {
+    /// Generate ScSlideParams from a flat R list. Falls back to defaults for
+    /// any missing field.
+    ///
+    /// ### Params
+    ///
+    /// * `r_list` - The R list to parse
+    ///
+    /// ### Returns
+    ///
+    /// The [ScSlideParams], or an error if `modality_weights` is not two
+    /// numbers
+    fn from_r_list(r_list: List) -> extendr_api::Result<Self> {
+        let knn_params = KnnParams::from_r_list(r_list.clone())?;
+        let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
+        let d = Self::default();
+        let count = |key: &str, default: usize| -> extendr_api::Result<usize> {
+            Ok(r_list_count(&params, key)?.unwrap_or(default))
+        };
+        let real = |key: &str, default: f64| -> extendr_api::Result<f64> {
+            Ok(r_list_real(&params, key)?.unwrap_or(default))
+        };
+
+        let modality_weights = match params.get("modality_weights") {
+            Some(v) => match v.as_real_vector().as_deref() {
+                Some([pca, pls]) => [*pca as f32, *pls as f32],
+                _ => {
+                    return Err(extendr_api::Error::Other(
+                        "'modality_weights' must be two numbers".to_string(),
+                    ));
+                }
+            },
+            None => d.modality_weights,
+        };
+
+        Ok(Self {
+            n_cells_per_donor: count("n_cells_per_donor", d.n_cells_per_donor)?,
+            n_landmarks: count("n_landmarks", d.n_landmarks)?,
+            n_comp: count("n_comp", d.n_comp)?,
+            add_cor_genes: params
+                .get("add_cor_genes")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(d.add_cor_genes),
+            cor_top_prop: real("cor_top_prop", d.cor_top_prop)?,
+            cor_min_pct: real("cor_min_pct", d.cor_min_pct)?,
+            cor_min_cells: count("cor_min_cells", d.cor_min_cells)?,
+            scale_max: real("scale_max", d.scale_max)?,
+            n_folds: count("n_folds", d.n_folds)?,
+            wnn_k: count("wnn_k", d.wnn_k)?,
+            knn_range: count("knn_range", d.knn_range)?,
+            sigma_k: count("sigma_k", d.sigma_k)?,
+            modality_weights,
+            k_count: count("k_count", d.k_count)?,
+            leverage_n_sketch: count("leverage_n_sketch", d.leverage_n_sketch)?,
+            leverage_eps: real("leverage_eps", d.leverage_eps)?,
+            knn_params,
+        })
+    }
+}
+
+impl FromRList for SampleDmParams {
+    /// Generate SampleDmParams from an R list. Falls back to defaults for any
+    /// missing field.
+    ///
+    /// ### Params
+    ///
+    /// * `r_list` - The R list to parse
+    ///
+    /// ### Returns
+    ///
+    /// The [SampleDmParams]
+    fn from_r_list(r_list: List) -> extendr_api::Result<Self> {
+        let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
+        let d = Self::default();
+
+        Ok(Self {
+            n_dcs: r_list_count(&params, "n_dcs")?.unwrap_or(d.n_dcs),
+            k: r_list_count(&params, "k")?.unwrap_or(d.k),
+            t: r_list_count(&params, "t")?.unwrap_or(d.t),
+            alpha_norm: r_list_real(&params, "alpha_norm")?.unwrap_or(d.alpha_norm),
+            scale_max: r_list_real(&params, "scale_max")?.unwrap_or(d.scale_max),
+        })
+    }
 }

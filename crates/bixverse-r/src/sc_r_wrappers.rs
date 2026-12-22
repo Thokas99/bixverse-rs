@@ -12,12 +12,15 @@ use crate::r_rust_interface::{
 };
 use crate::{FromRList, FromRMap, ToRList};
 use bixverse_rs::graph::knn_graph::KnnSymmetrisation;
+use bixverse_rs::methods::dge_bulk::EdgeRQlParams;
 use bixverse_rs::ml::clustering::hierarchical::parse_linkage_method;
 use bixverse_rs::ml::gp::LandmarkGpParams;
 use bixverse_rs::single_cell::mc_generation::{
     hdwgcna_meta_cells::BootstrappedMetaCellParams, metacells2::params::*,
     seacells::SEACellsParams, super_cells::SuperCellParams,
 };
+#[cfg(feature = "cnv")]
+use bixverse_rs::single_cell::sc_analysis::cnv::{CnvScParamsSpec, cnv_sc_rs::cnv::CnvParams};
 use bixverse_rs::single_cell::sc_analysis::{
     cellphonedb::CellPhoneDbParams,
     dge_pathway_scores::{AucellParams, parse_auc_type},
@@ -25,7 +28,7 @@ use bixverse_rs::single_cell::sc_analysis::{
     fast_clusters::{CpuKMeans, CpuKMeansSpec, FastClusterParams, FastClusterParamsSpec},
     hotspot::{HotSpotGraphParams, HotSpotParams},
     meld::{MeldParams, parse_lap_type, parse_meld_filter},
-    milo::MiloRParams,
+    milo::{MiloDeParams, MiloRParams},
     nebula::{NebulaScParams, parse_nebula_method},
     nichenet::ligand_regulatory_potential::LigandTargetParams,
     regulon_binarise::BinariseParams,
@@ -33,6 +36,7 @@ use bixverse_rs::single_cell::sc_analysis::{
         ExtraTreesConfig, GradientBoostingConfig, RandomForestConfig, RegressionLearner,
         ScenicParams,
     },
+    ucell::{UcellParams, parse_missing_genes},
     vision::SignatureGenes,
 };
 use bixverse_rs::single_cell::sc_processing::magic::MagicParams;
@@ -3448,8 +3452,108 @@ impl FromRList for AucellParams {
             auc_type,
             max_rank,
             standardise,
-            w_neg: defaults.w_neg,
+            w_neg: r_list_real(&params, "w_neg")?.map_or(defaults.w_neg, |v| v as f32),
         })
+    }
+}
+
+impl FromRList for UcellParams {
+    /// Generate UcellParams from an R list, falling back to defaults.
+    ///
+    /// ### Params
+    ///
+    /// * `r_list` - The R list from which to parse the arguments
+    ///
+    /// ### Returns
+    ///
+    /// The populated [UcellParams], or an error on an unknown `missing_genes`
+    fn from_r_list(r_list: List) -> Result<Self> {
+        let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
+        let defaults = Self::default();
+
+        let missing_genes = match params.get("missing_genes").and_then(|v| v.as_str()) {
+            Some(s) => parse_missing_genes(s)
+                .ok_or_else(|| Error::Other(format!("Invalid missing_genes: {}", s)))?,
+            None => defaults.missing_genes,
+        };
+
+        Ok(Self {
+            max_rank: r_list_count(&params, "max_rank")?.unwrap_or(defaults.max_rank),
+            w_neg: r_list_real(&params, "w_neg")?.map_or(defaults.w_neg, |v| v as f32),
+            missing_genes,
+        })
+    }
+}
+
+impl FromRList for MiloDeParams {
+    /// Generate MiloDeParams from a flat R list, falling back to defaults.
+    ///
+    /// The edgeR keys sit next to the MiloDE ones. `robust` and `legacy`
+    /// default to MiloDE's values, not to those of [EdgeRQlParams].
+    ///
+    /// ### Params
+    ///
+    /// * `r_list` - The R list from which to parse the arguments
+    ///
+    /// ### Returns
+    ///
+    /// The populated [MiloDeParams]
+    fn from_r_list(r_list: List) -> Result<Self> {
+        let mut edger = EdgeRQlParams::from_r_list(r_list.clone())?;
+        let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
+        let defaults = Self::default();
+
+        if !params.contains_key("robust") {
+            edger.robust = defaults.edger.robust;
+        }
+        if !params.contains_key("legacy") {
+            edger.legacy = defaults.edger.legacy;
+        }
+
+        Ok(Self {
+            min_cells_per_sample: r_list_count(&params, "min_cells_per_sample")?
+                .unwrap_or(defaults.min_cells_per_sample),
+            min_count: r_list_real(&params, "min_count")?.unwrap_or(defaults.min_count),
+            edger,
+        })
+    }
+}
+
+#[cfg(feature = "cnv")]
+impl FromRList for CnvParams {
+    /// Generate CnvParams from an R list through [CnvScParamsSpec].
+    ///
+    /// ### Params
+    ///
+    /// * `r_list` - The R list from which to parse the arguments
+    ///
+    /// ### Returns
+    ///
+    /// The populated [CnvParams], or an error on an unknown `exclude`
+    fn from_r_list(r_list: List) -> Result<Self> {
+        let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
+
+        let spec = CnvScParamsSpec {
+            exclude: params
+                .get("exclude")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            window: r_list_count(&params, "window")?,
+            cap: r_list_real(&params, "cap")?,
+            bin_size: r_list_count(&params, "bin_size")?,
+            init_k: r_list_count(&params, "init_k")?,
+            min_cells: r_list_count_allow_zero(&params, "min_cells")?,
+            t: r_list_real(&params, "t")?,
+            logphi_min: r_list_real(&params, "logphi_min")?,
+            min_genes: r_list_count_allow_zero(&params, "min_genes")?,
+            min_llr: r_list_real(&params, "min_llr")?,
+            min_overlap: r_list_real(&params, "min_overlap")?,
+            max_entropy: r_list_real(&params, "max_entropy")?,
+            p_multi: r_list_real(&params, "p_multi")?,
+            block_cells: r_list_count(&params, "block_cells")?,
+        };
+
+        spec.try_into().map_err(Error::Other)
     }
 }
 
