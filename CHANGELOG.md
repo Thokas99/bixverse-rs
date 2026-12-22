@@ -1,5 +1,9 @@
 # News
 
+## 0.15.2
+
+Unreleased
+
 ## 0.15.1
 
 Faster Mann-Whitney DGE kernels and cheaper `InMemoryCounts` construction,
