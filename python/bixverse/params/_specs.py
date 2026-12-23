@@ -305,11 +305,10 @@ class ScenicGradientBoostingDefaults:
             below. The check starts after this many trees.
         subsample_rate: Fraction of cells, in `(0, 1]`, used to train each tree,
             drawn without replacement. The remaining cells are the out-of-bag set
-            that early stopping is scored on, so `1.0` leaves none and stops
-            after `early_stop_window` trees.
+            that early stopping is scored on, so `1.0` leaves none and trains
+            all `n_trees_max` trees.
         n_features_split: Number of candidate regulators tried at each split. `0`
-            takes `sqrt(n_features)` below 10,000 cells and all regulators from
-            10,000 cells up.
+            takes a tenth of the regulators, as arboreto does.
     """
 
     n_trees_max: int = 1000
