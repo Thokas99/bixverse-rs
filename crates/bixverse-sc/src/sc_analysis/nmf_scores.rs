@@ -4,18 +4,21 @@
 //! programme every cell uses. To read the programmes off the whole transcriptome,
 //! cNMF regresses every gene on the usages (the gene score) and refits the
 //! spectra on TPM (the TPM spectra). [spectra_score] does both in one streamed
-//! pass over the genes of a gene-major store, without ever densifying the counts.
+//! pass over the genes of a gene-major store, without ever densifying the counts
+//! or assembling a sparse matrix.
 //!
 //! Everything that already existed is reused: the exact non-negative solver
-//! [nnls_gram], the readers of the store and faer for the small `k x k` algebra.
+//! [nnls_gram], the sparse kernel [accumulate_rows], the readers of the store and
+//! faer for the small `k x k` algebra.
 
-use indexmap::IndexSet;
 use rayon::prelude::*;
 
 use faer::{Mat, MatRef, Side};
 
 use crate::prelude::*;
 use bixverse_core::core::math::linear_algebra::nnls_gram;
+use bixverse_core::core::math::sparse::{RowBlock, accumulate_rows};
+use bixverse_sc_data::store::chunk::{INDEX_DROPPED, gene_subset_map};
 
 /// Scale of the TPM layer: counts divided by the library size, times a million.
 const TPM_SCALE: f64 = 1e6;
@@ -28,8 +31,8 @@ const SD_FLOOR: f64 = 1e-6;
 
 /// Default number of genes read per block.
 ///
-/// One block holds the stored counts of this many genes for the kept cells, so it
-/// bounds the peak memory of the pass.
+/// One block holds the stored counts of this many genes, so it bounds the peak
+/// memory of the scoring pass. It does not bound the usage refit.
 const DEFAULT_GENE_BLOCK: usize = 1024;
 
 /// Default number of top genes kept per programme.
@@ -44,7 +47,8 @@ const DEFAULT_N_TOP_GENES: usize = 100;
 /// ### Fields
 ///
 /// * `n_top_genes` - Number of top-scoring genes returned per programme.
-/// * `gene_block` - Genes read per block from the gene-major store.
+/// * `gene_block` - Genes read per block from the gene-major store. Bounds the
+///   scoring pass, not [refit_usage_tpm].
 #[derive(Clone, Copy, Debug)]
 pub struct SpectraScoreParams {
     /// Number of top-scoring genes returned per programme.
@@ -110,7 +114,9 @@ pub struct ProgramScores {
     pub n_low_sd_genes: usize,
     /// Rank of the `k x k` usage Gram matrix. Below `k` when a programme has no
     /// usage or two programmes are collinear; the score then uses the minimum
-    /// norm solution, as `numpy.linalg.lstsq` does.
+    /// norm solution. The cutoff acts on the eigenvalues of the Gram matrix,
+    /// whereas `numpy.linalg.lstsq` cuts the singular values of the usages, so
+    /// the two can disagree on the rank of nearly collinear usages.
     pub usage_rank: usize,
 }
 
@@ -132,8 +138,10 @@ struct GeneFit {
 
 /// Pseudo-inverse of a symmetric positive semi-definite matrix.
 ///
-/// Eigenvalues at or below `eps * k * largest` count as zero, the rule of
-/// `numpy.linalg.lstsq` with `rcond=None`. faer has no pseudo-inverse.
+/// Eigenvalues at or below `eps * k * largest` count as zero. This is not the
+/// cutoff of `numpy.linalg.lstsq`, which acts on the singular values of the
+/// usage matrix, not on the eigenvalues of its Gram matrix. faer has no
+/// pseudo-inverse.
 ///
 /// ### Params
 ///
@@ -190,19 +198,42 @@ fn top_n(values: &[f64], n: usize) -> Vec<usize> {
     idx
 }
 
-/// Gram matrix `A' A` of a row-major `n x k` buffer.
+/// Gram matrix `A' A` of `k` neighbouring columns of a row-major buffer.
 ///
 /// ### Params
 ///
-/// * `rows` - Row-major `n x k` values.
+/// * `rows` - Row-major values, starting at the first of the columns.
+/// * `n` - Number of rows.
 /// * `k` - Number of columns.
+/// * `width` - Length of one row of the buffer.
 ///
 /// ### Returns
 ///
 /// The `k x k` Gram matrix.
-fn gram_of_rows(rows: &[f64], k: usize) -> Mat<f64> {
-    let a = MatRef::from_row_major_slice(rows, rows.len() / k, k);
+fn gram_of_rows(rows: &[f64], n: usize, k: usize, width: usize) -> Mat<f64> {
+    let a = MatRef::from_row_major_slice_with_stride(rows, n, k, width);
     a.transpose() * a
+}
+
+/// The usage column of every cell of the store.
+///
+/// ### Params
+///
+/// * `cell_indices` - Store cells, in the order of the usage columns.
+/// * `n_cells` - Cells in the store.
+///
+/// ### Returns
+///
+/// `column[cell]`, [INDEX_DROPPED] for cells not listed, or an error for a
+/// repeated or out-of-range cell, either of which would misalign the usages.
+fn usage_columns(cell_indices: &[usize], n_cells: usize) -> Result<Vec<u32>, ScErrors> {
+    // the checked dense map of a gene selection works for any axis
+    gene_subset_map(cell_indices, n_cells).map_err(|_| {
+        CoreErrors::InvalidArgument(format!(
+            "cell indices must be unique and below the {n_cells} cells of the store"
+        ))
+        .into()
+    })
 }
 
 ///////////////////
@@ -224,9 +255,12 @@ fn gram_of_rows(rows: &[f64], k: usize) -> Mat<f64> {
 ///
 /// The genes are read in blocks from a gene-major store and each gene is
 /// reduced independently, so the result does not depend on the block size and
-/// the counts are never densified. The cross products `U'T` and `U~'T` are
-/// accumulated over the stored entries only, the z-scoring is applied
-/// afterwards through `U'Z = (U'T - sum(U) * mean) / sd`.
+/// the counts are never densified. The cross products `U'T` and `U~'T` and the
+/// TPM sum are accumulated in one pass over the stored entries, the z-scoring is
+/// applied afterwards through `U'Z = (U'T - sum(U) * mean) / sd`.
+///
+/// Entries are added in store order, so two calls that list the same cells in
+/// different orders can differ in the last bits.
 ///
 /// ### Params
 ///
@@ -234,14 +268,15 @@ fn gram_of_rows(rows: &[f64], k: usize) -> Mat<f64> {
 /// * `cell_reader` - Reader over the cell-major file, used for the library
 ///   sizes, which a gene-major reader cannot give.
 /// * `cell_indices` - The cells the usages belong to, in the order of the
-///   columns of `usage`.
+///   columns of `usage`. No cell may be repeated.
 /// * `usage` - Raw usages, `k x n_cells`, non-negative (the `h` of an NMF fit).
 /// * `params` - Optional [SpectraScoreParams].
 ///
 /// ### Returns
 ///
 /// The [ProgramScores], or an error for a shape that does not line up, a
-/// negative or non-finite usage, or a failed read.
+/// repeated or out-of-range cell, a negative or non-finite usage, or a failed
+/// read.
 ///
 /// ### References
 ///
@@ -281,31 +316,36 @@ where
         return Err(invalid("usage must be finite and non-negative".into()));
     }
 
-    // cell-major copies, so the k values of one cell are contiguous per entry
-    let mut raw = vec![0.0_f64; n * k];
-    let mut normalised = vec![0.0_f64; n * k];
-    for i in 0..n {
+    let n_cells = gene_reader.dims().total_cells;
+    let column = usage_columns(cell_indices, n_cells)?;
+
+    // one row per cell: raw usages, normalised usages and a 1.0, whose sum over
+    // the stored entries of a gene is its TPM sum; zero padded for the kernel
+    let mut block = RowBlock::<f64>::zeros(n, 2 * k + 1);
+    let width = block.width();
+    for (i, row) in block.as_mut_slice().chunks_exact_mut(width).enumerate() {
         let total: f64 = (0..k).map(|r| usage[(r, i)]).sum();
         for r in 0..k {
-            raw[i * k + r] = usage[(r, i)];
+            row[r] = usage[(r, i)];
             if total > 0.0 {
-                normalised[i * k + r] = usage[(r, i)] / total;
+                row[k + r] = usage[(r, i)] / total;
             }
         }
+        row[2 * k] = 1.0;
     }
+    let rows = block.as_slice();
     let usage_sum: Vec<f64> = (0..k)
-        .map(|r| (0..n).map(|i| raw[i * k + r]).sum())
+        .map(|r| (0..n).map(|i| rows[i * width + r]).sum())
         .collect();
 
-    let (pinv, usage_rank) = symmetric_pinv(gram_of_rows(&raw, k).as_ref())?;
-    let gram_norm = gram_of_rows(&normalised, k);
+    let (pinv, usage_rank) = symmetric_pinv(gram_of_rows(rows, n, k, width).as_ref())?;
+    let gram_norm = gram_of_rows(&rows[k..], n, k, width);
 
     let library: Vec<f64> = cell_reader
         .read_cell_library_sizes(cell_indices)?
         .into_iter()
         .map(|l| l as f64)
         .collect();
-    let cell_set: IndexSet<u32> = cell_indices.iter().map(|&c| c as u32).collect();
     let n_genes = gene_reader.dims().total_genes;
     let all_genes: Vec<usize> = (0..n_genes).collect();
 
@@ -317,64 +357,61 @@ where
     let nf = n as f64;
 
     for genes in all_genes.chunks(params.gene_block) {
-        let csc: CompressedSparseData2<f32> =
-            gene_reader.read_genes_sparse(genes, Some(&cell_set), &DataLayerReturn::Raw)?;
+        let chunks = gene_reader.read_gene_parallel_raw(genes)?;
 
-        let fits: Vec<Result<GeneFit, ScErrors>> = (0..genes.len())
-            .into_par_iter()
-            .map(|j| {
-                let range = csc.indptr[j] as usize..csc.indptr[j + 1] as usize;
-                let tpm_of = |p: usize| {
-                    let lib = library[csc.indices[p] as usize];
-                    if lib > 0.0 {
-                        csc.data[p] as f64 / lib * TPM_SCALE
+        let fits: Vec<Result<GeneFit, ScErrors>> = chunks
+            .par_iter()
+            .map_init(
+                // per thread: usage column and TPM of the kept entries, and sums
+                || (Vec::new(), Vec::new(), vec![0.0_f64; width]),
+                |(kept, values, sums), chunk| {
+                    kept.clear();
+                    values.clear();
+                    for (p, &cell) in chunk.indices.iter().enumerate() {
+                        let i = column[cell as usize];
+                        if i != INDEX_DROPPED {
+                            let lib = library[i as usize];
+                            kept.push(i);
+                            values.push(if lib > 0.0 {
+                                chunk.data_raw.get(p) as f64 / lib * TPM_SCALE
+                            } else {
+                                0.0
+                            });
+                        }
+                    }
+                    // U'T, U~'T and the TPM sum
+                    accumulate_rows(kept, values, &block, sums);
+                    let (ut, un) = (&sums[..k], &sums[k..2 * k]);
+
+                    let mean = sums[2 * k] / nf;
+                    let stored = values.len() as f64;
+                    let ss = values.iter().map(|&t| (t - mean).powi(2)).sum::<f64>()
+                        + (nf - stored) * mean * mean;
+                    let sd = (ss / nf).sqrt();
+
+                    let mut gene_score = vec![0.0_f64; k];
+                    if sd >= SD_FLOOR {
+                        let uz: Vec<f64> =
+                            (0..k).map(|r| (ut[r] - usage_sum[r] * mean) / sd).collect();
+                        for (a, s) in gene_score.iter_mut().enumerate() {
+                            *s = (0..k).map(|b| pinv[(a, b)] * uz[b]).sum();
+                        }
+                    }
+
+                    let gene_tpm = if un.iter().any(|&v| v > 0.0) {
+                        nnls_gram(gram_norm.as_ref(), un, None).map_err(ScErrors::from)?
                     } else {
-                        0.0
-                    }
-                };
+                        vec![0.0_f64; k]
+                    };
 
-                let mean = range.clone().map(tpm_of).sum::<f64>() / nf;
-                let stored = range.len() as f64;
-                let ss = range
-                    .clone()
-                    .map(|p| (tpm_of(p) - mean).powi(2))
-                    .sum::<f64>()
-                    + (nf - stored) * mean * mean;
-                let sd = (ss / nf).sqrt();
-
-                // U'T and U~'T over the stored entries
-                let mut ut = vec![0.0_f64; k];
-                let mut un = vec![0.0_f64; k];
-                for p in range {
-                    let i = csc.indices[p] as usize;
-                    let t = tpm_of(p);
-                    for r in 0..k {
-                        ut[r] += raw[i * k + r] * t;
-                        un[r] += normalised[i * k + r] * t;
-                    }
-                }
-
-                let mut gene_score = vec![0.0_f64; k];
-                if sd >= SD_FLOOR {
-                    let uz: Vec<f64> = (0..k).map(|r| (ut[r] - usage_sum[r] * mean) / sd).collect();
-                    for (a, s) in gene_score.iter_mut().enumerate() {
-                        *s = (0..k).map(|b| pinv[(a, b)] * uz[b]).sum();
-                    }
-                }
-
-                let gene_tpm = if un.iter().any(|&v| v > 0.0) {
-                    nnls_gram(gram_norm.as_ref(), &un, None).map_err(ScErrors::from)?
-                } else {
-                    vec![0.0_f64; k]
-                };
-
-                Ok(GeneFit {
-                    mean,
-                    sd,
-                    score: gene_score,
-                    tpm: gene_tpm,
-                })
-            })
+                    Ok(GeneFit {
+                        mean,
+                        sd,
+                        score: gene_score,
+                        tpm: gene_tpm,
+                    })
+                },
+            )
             .collect();
 
         for (j, fit) in fits.into_iter().enumerate() {
@@ -426,7 +463,9 @@ where
 ///
 /// The `k x k` Gram matrix of the scaled spectra is shared by all cells, so
 /// each cell costs one exact [nnls_gram] on its own `k` cross products, which
-/// are accumulated from the stored entries of the genes only.
+/// are accumulated from the stored entries of the genes only. The genes are read
+/// once, all together and in the order given, and never transposed: the cells
+/// are split into ranges, each of which finds its own entries in every gene.
 ///
 /// ### Params
 ///
@@ -439,8 +478,9 @@ where
 ///
 /// ### Returns
 ///
-/// The refitted raw usages, `k x n_cells`, or an error. Genes with a standard
-/// deviation below the floor are left out of the fit.
+/// The refitted raw usages, `k x n_cells`, or an error, among others for a
+/// repeated or out-of-range cell. Genes with a standard deviation below the
+/// floor are left out of the fit.
 pub fn refit_usage_tpm<G, C>(
     gene_reader: &G,
     cell_reader: &C,
@@ -462,66 +502,72 @@ where
         return Err(invalid(format!("gene index {g} is out of range")));
     }
 
+    let n_cells = gene_reader.dims().total_cells;
+    let column = usage_columns(cell_indices, n_cells)?;
     let library: Vec<f64> = cell_reader
         .read_cell_library_sizes(cell_indices)?
         .into_iter()
         .map(|l| l as f64)
         .collect();
-    let cell_set: IndexSet<u32> = cell_indices.iter().map(|&c| c as u32).collect();
 
     // spectra over the usable genes, divided by the population SD
-    let usable: Vec<(usize, usize)> = hvg_indices
+    let usable: Vec<usize> = hvg_indices
         .iter()
-        .enumerate()
-        .filter(|&(_, &g)| scores.gene_sd[g] >= SD_FLOOR)
-        .map(|(pos, &g)| (pos, g))
+        .copied()
+        .filter(|&g| scores.gene_sd[g] >= SD_FLOOR)
         .collect();
     let mut spectra = Mat::<f64>::zeros(k, usable.len());
-    for (col, &(_, g)) in usable.iter().enumerate() {
+    for (col, &g) in usable.iter().enumerate() {
         for r in 0..k {
             spectra[(r, col)] = scores.tpm[(g, r)] / scores.gene_sd[g];
         }
     }
     let gram = &spectra * spectra.transpose();
 
-    // data divided by the sample SD (ddof 1), as a cell-major CSR
-    let csc: CompressedSparseData2<f32> =
-        gene_reader.read_genes_sparse(hvg_indices, Some(&cell_set), &DataLayerReturn::Raw)?;
-    let csr = csc.transform();
+    // data divided by the sample SD (ddof 1), added up cell range by cell range
+    let chunks = gene_reader.read_gene_parallel_raw(&usable)?;
     let scale = (n as f64 / (n as f64 - 1.0)).sqrt();
-    let mut col_of = vec![usize::MAX; hvg_indices.len()];
-    for (col, &(pos, _)) in usable.iter().enumerate() {
-        col_of[pos] = col;
-    }
-
-    let fits: Vec<Result<Vec<f64>, ScErrors>> = (0..n)
+    let step = n_cells.div_ceil(rayon::current_num_threads() * 4);
+    let fits: Vec<_> = (0..n_cells.div_ceil(step))
         .into_par_iter()
-        .map(|i| {
-            let mut rhs = vec![0.0_f64; k];
-            for p in csr.indptr[i] as usize..csr.indptr[i + 1] as usize {
-                let pos = csr.indices[p] as usize;
-                let col = col_of[pos];
-                if col == usize::MAX || library[i] <= 0.0 {
-                    continue;
-                }
-                let g = hvg_indices[pos];
-                let x = csr.data[p] as f64 / library[i] * TPM_SCALE / (scores.gene_sd[g] * scale);
-                for r in 0..k {
-                    rhs[r] += spectra[(r, col)] * x;
+        .map(|range| {
+            let start = range * step;
+            let end = (start + step).min(n_cells);
+            let mut rhs = vec![0.0_f64; (end - start) * k];
+            for (col, (chunk, &g)) in chunks.iter().zip(&usable).enumerate() {
+                let sd = scores.gene_sd[g] * scale;
+                // the cells of a stored gene ascend
+                let first = chunk.indices.partition_point(|&c| (c as usize) < start);
+                let last = chunk.indices.partition_point(|&c| (c as usize) < end);
+                for p in first..last {
+                    let cell = chunk.indices[p] as usize;
+                    let i = column[cell];
+                    if i == INDEX_DROPPED || library[i as usize] <= 0.0 {
+                        continue;
+                    }
+                    let x = chunk.data_raw.get(p) as f64 / library[i as usize] * TPM_SCALE / sd;
+                    let row = &mut rhs[(cell - start) * k..][..k];
+                    for (r, v) in row.iter_mut().enumerate() {
+                        *v += spectra[(r, col)] * x;
+                    }
                 }
             }
-            if rhs.iter().any(|&v| v > 0.0) {
-                nnls_gram(gram.as_ref(), &rhs, None).map_err(ScErrors::from)
-            } else {
-                Ok(vec![0.0; k])
-            }
+
+            // cells without a positive cross product keep zero usage
+            rhs.chunks_exact(k)
+                .zip(&column[start..end])
+                .filter(|&(rhs, &i)| i != INDEX_DROPPED && rhs.iter().any(|&v| v > 0.0))
+                .map(|(rhs, &i)| Ok((i as usize, nnls_gram(gram.as_ref(), rhs, None)?)))
+                .collect::<Result<Vec<_>, ScErrors>>()
         })
         .collect();
 
     let mut usage = Mat::<f64>::zeros(k, n);
-    for (i, fit) in fits.into_iter().enumerate() {
-        for (r, v) in fit?.into_iter().enumerate() {
-            usage[(r, i)] = v;
+    for range in fits {
+        for (i, fit) in range? {
+            for (r, v) in fit.into_iter().enumerate() {
+                usage[(r, i)] = v;
+            }
         }
     }
     Ok(usage)
@@ -872,6 +918,24 @@ mod tests {
                 None,
             );
             assert!(res.is_err());
+        }
+    }
+
+    /// A repeated or out-of-range cell would misalign the usages, so both
+    /// passes refuse it.
+    #[test]
+    fn test_repeated_or_unknown_cell_is_refused() {
+        let fx = fixture(40, 30);
+        let genes = InMemoryCounts::from_sparse(&fx.csc, None).unwrap();
+        let cells_rd = InMemoryCounts::from_sparse(&fx.csr, None).unwrap();
+        let all: Vec<usize> = (0..40).collect();
+        let scores = run(&fx, &all, &fx.usage, 8);
+
+        for cells in [[0, 1, 1], [0, 1, 40]] {
+            let usage = fx.usage_of(3);
+            let (g, c) = (genes.genes(), cells_rd.cells());
+            assert!(spectra_score(&g, &c, &cells, usage.as_ref(), None).is_err());
+            assert!(refit_usage_tpm(&g, &c, &cells, &[0, 1], &scores).is_err());
         }
     }
 }

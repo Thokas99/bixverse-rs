@@ -1174,6 +1174,7 @@ def spectra_score(
     Raises:
         ValueError: If `res` came from another kind of counts, or a gene or
             cell of `res` is not in `sc`.
+        BixverseError: If `res` lists a cell twice.
 
     Examples:
         >>> res = consensus_nmf(sc, k=5, n_runs=10)

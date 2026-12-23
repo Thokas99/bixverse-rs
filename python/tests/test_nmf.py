@@ -209,6 +209,12 @@ def test_spectra_score_without_refit_and_guards(sc, mc):
 
 
 def test_spectra_score_refuses_cells_that_are_not_the_fitted_ones(sc, mc):
+    res = bvnmf.nmf(sc, 3, nmf_hals_params=HALS)
+    other = res.cell_indices.copy()
+    other[0] = other[1]
+    ids = (res.cell_ids[1], *res.cell_ids[1:])
+    with pytest.raises(bv.BixverseError, match="unique"):
+        bvnmf.spectra_score(sc, replace(res, cell_indices=other, cell_ids=ids))
     for x in (sc, mc):
         fitted = bvnmf.nmf(x, 3, nmf_hals_params=HALS)
         renamed = replace(fitted, cell_ids=("nobody", *fitted.cell_ids[1:]))
