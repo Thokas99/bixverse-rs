@@ -96,22 +96,10 @@ const MIN_SPLIT_SCORE: f32 = 1e-10;
 /// all resolve to the same bank and the pass serialises 32 ways.
 ///
 /// This is an occupancy knob, not just a capacity bound. The kernel is latency
-/// bound, so what matters is workgroups resident per core (32768 / footprint).
-/// Measured on `rf_32t`, letting [`pick_gpu_bins`] fall out of the value:
-///
-/// | slots | bins @ 64 targets | footprint | resident | ratio |
-/// |---|---|---|---|---|
-/// | 4352 | 64 | 22024 B | 1 | 10.80x |
-/// | **2176** | **32** | **13320 B** | **2** | **18.92x** |
-/// | 1088 | 16 | 8968 B | 3 | 22.17x |
-/// | 544 | 8 | 6792 B | 4 | 22.40x |
-///
-/// Nearly all of the win is the step from one resident workgroup to two; past
-/// 16 bins the speed saturates and only accuracy keeps falling. 2176 is
-/// deliberately not the fastest setting: fidelity measured flat down to 4 bins,
-/// which is weak evidence rather than a licence to coarsen (the metric
-/// correlates importance vectors, and the synthetic targets are monotone in
-/// their informative features, so any mid-range split preserves the ranking).
+/// bound, so what matters is how many workgroups fit into threadgroup memory at
+/// once. This value leaves room for two on a 32 KB budget. Fewer slots would fit
+/// more, but at a full batch that means coarser bins, and accuracy falls while
+/// the speed saturates.
 const SMEM_HIST_SLOTS: u32 = 2176;
 
 /// Samples processed per iteration of the fused accumulate loop.
@@ -516,16 +504,16 @@ pub fn pick_gpu_bins(n_targets: usize) -> u32 {
 pub const fn fused_rf_smem_bytes() -> usize {
     (SMEM_HIST_SLOTS as usize * 4)
         + (N_BINS as usize * 4)
-        // s_score, s_bin, s_nl, s_valid for the argmax; s_tile_{id,mult,bin} for
-        // the sample staging.
-        + (WORKGROUP_128 as usize * 7 * 4)
+        // s_score, s_bin, s_nl, s_valid for the argmax.
+        + (WORKGROUP_128 as usize * 4 * 4)
+        // s_id, s_mult, s_hit_bin and s_ptot for the compaction.
+        + (COMPACT_SLOTS as usize * 3 * 4)
+        + (MAX_PLANES_PER_CUBE as usize * 4)
 }
 
 // 16352 is wgpu's `downlevel_defaults()` threadgroup-memory floor, the tightest
 // budget any backend we ship on reports (plain `Limits::defaults()` gives
-// 16384). The fused kernel currently asks for 13320, so this is not slack we
-// can spend: SMEM_HIST_SLOTS only has to reach 2935, 1.35x its current value,
-// to bust it. Busting it means real devices start failing `require_fused_rf`,
+// 16384). The fused kernel asks for 14976, so there is no slack to spend. Busting it means real devices start failing `require_fused_rf`,
 // and the DRAM histogram path they used to fall back to has been deleted, so
 // raise the slot count only alongside a matching cut elsewhere in the kernel's
 // shared memory.
@@ -617,6 +605,7 @@ fn require_fused_rf(client: &Client) -> Result<(), ScGpuErrors> {
 /// * `bin_shift` - Right shift taking a fine bin to a coarse one
 /// * `min_samples_leaf` - Minimum samples per child
 /// * `wg_size` - Workgroup width (comptime)
+/// * `use_plane` - Compact with plane scans; see `plane_compact_viable`
 ///
 /// ### Grid mapping
 ///
@@ -653,6 +642,7 @@ pub fn build_score_rf_fused(
     bin_shift: u32,
     min_samples_leaf: u32,
     #[comptime] wg_size: u32,
+    #[comptime] use_plane: bool,
 ) {
     let slot = CUBE_POS_X;
     let node = CUBE_POS_Y;
@@ -673,9 +663,10 @@ pub fn build_score_rf_fused(
     let mut s_bin = Shared::<[u32]>::new_slice(WORKGROUP_128 as usize);
     let mut s_nl = Shared::<[u32]>::new_slice(WORKGROUP_128 as usize);
     let mut s_valid = Shared::<[u32]>::new_slice(WORKGROUP_128 as usize);
-    let mut s_tile_id = Shared::<[u32]>::new_slice(WORKGROUP_128 as usize);
-    let mut s_tile_mult = Shared::<[u32]>::new_slice(WORKGROUP_128 as usize);
-    let mut s_tile_bin = Shared::<[u32]>::new_slice(WORKGROUP_128 as usize);
+    let mut s_id = Shared::<[u32]>::new_slice(COMPACT_SLOTS as usize);
+    let mut s_mult = Shared::<[u32]>::new_slice(COMPACT_SLOTS as usize);
+    let mut s_hit_bin = Shared::<[u32]>::new_slice(COMPACT_SLOTS as usize);
+    let mut s_ptot = Shared::<[u32]>::new_slice(MAX_PLANES_PER_CUBE as usize);
     // Register-backed staging, so every load of the unrolled accumulate can be
     // in flight before the first store consumes one.
     let mut ys = Array::<f32>::new(RF_UNROLL as usize);
@@ -722,94 +713,138 @@ pub fn build_score_rf_fused(
     // that sample's target k. Column ownership is what makes this atomic-free,
     // and why the loop runs over samples rather than striding them.
     //
-    // Staged a tile at a time: a sample's id, multiplicity and bin are the same
-    // for all 128 threads, so one cooperative load per tile replaces three
-    // redundant global loads per thread. Only the y_dense fetch is genuinely
-    // per-thread.
+    // Samples in bin 0, with sparse TFs most of them, are left out and follow
+    // from the node totals. The rest are compacted across tiles, so an id,
+    // multiplicity and bin are loaded once for all threads. Only the y_dense
+    // fetch is genuinely per-thread.
     let obase = (tree * (n_active_nodes + 1u32)) as usize;
     let lo = node_sample_offsets[obase + node as usize];
     let hi = node_sample_offsets[obase + (node + 1u32) as usize];
     let gbase = (tree * n_samples) as usize;
 
+    let mut fill = 0u32;
     let mut base: u32 = lo;
     while base < hi {
         let idx = base + tx;
+        let mut sid = 0u32;
+        let mut mult = 0u32;
+        let mut bin = 0u32;
+        let mut hit = 0u32;
         if idx < hi {
-            let s = node_sample_ids[gbase + idx as usize];
-            s_tile_id[tx as usize] = s;
-            s_tile_mult[tx as usize] = node_sample_mults[gbase + idx as usize];
-            s_tile_bin[tx as usize] = feature_bin(feature_data, feat * n_samples + s) >> bin_shift;
+            sid = node_sample_ids[gbase + idx as usize];
+            bin = feature_bin(feature_data, feat * n_samples + sid) >> bin_shift;
+            if bin > 0u32 {
+                mult = node_sample_mults[gbase + idx as usize];
+                hit = 1u32;
+            }
         }
-        sync_cube();
 
+        let mut pos = tx;
         let mut cnt = hi - base;
         if cnt > CUBE_DIM_X {
             cnt = CUBE_DIM_X;
         }
-        // Every y_dense load issued before the first is consumed. Repeated bins
-        // within a group are safe: thread k owns column k, so they serialise
-        // inside one thread rather than racing.
-        let mut i = 0u32;
-        while i + (RF_UNROLL - 1u32) < cnt {
-            #[unroll]
-            for u in 0..RF_UNROLL {
-                bs[u as usize] = s_tile_bin[(i + u) as usize];
-                ms[u as usize] = s_tile_mult[(i + u) as usize];
+        if use_plane {
+            let plane_id = UNIT_POS_X / PLANE_DIM;
+            let p_excl = plane_exclusive_sum(hit);
+            let p_tot = plane_sum(hit);
+            if UNIT_POS_PLANE == 0u32 {
+                s_ptot[plane_id as usize] = p_tot;
             }
-            if tx < n_targets {
-                #[unroll]
-                for u in 0..RF_UNROLL {
-                    ys[u as usize] =
-                        y_dense[(s_tile_id[(i + u) as usize] * n_targets + tx) as usize];
+            sync_cube();
+            pos = p_excl;
+            cnt = 0u32;
+            let mut i = 0u32;
+            while i < CUBE_DIM_X / PLANE_DIM {
+                let t = s_ptot[i as usize];
+                if i < plane_id {
+                    pos += t;
                 }
-                #[unroll]
-                for u in 0..RF_UNROLL {
-                    s_hist[(bs[u as usize] * stride + tx) as usize] +=
-                        f32::cast_from(ms[u as usize]) * ys[u as usize];
-                }
+                cnt += t;
+                i += 1u32;
             }
-            if tx == 0u32 {
-                #[unroll]
-                for u in 0..RF_UNROLL {
-                    s_cnt[bs[u as usize] as usize] += ms[u as usize];
-                }
-            }
-            i += RF_UNROLL;
+        } else if idx < hi {
+            hit = 1u32;
         }
-        while i < cnt {
-            let b = s_tile_bin[i as usize];
-            if tx < n_targets {
-                let mf = f32::cast_from(s_tile_mult[i as usize]);
-                let y = y_dense[(s_tile_id[i as usize] * n_targets + tx) as usize];
-                s_hist[(b * stride + tx) as usize] += mf * y;
-            }
-            if tx == 0u32 {
-                s_cnt[b as usize] += s_tile_mult[i as usize];
-            }
-            i += 1u32;
+        if hit == 1u32 {
+            s_id[(fill + pos) as usize] = sid;
+            s_mult[(fill + pos) as usize] = mult;
+            s_hit_bin[(fill + pos) as usize] = bin;
         }
         sync_cube();
+        fill += cnt;
         base += CUBE_DIM_X;
+
+        if fill >= CUBE_DIM_X || base >= hi {
+            // Every y_dense load issued before the first is consumed. Repeated
+            // bins within a group are safe: thread k owns column k, so they
+            // serialise inside one thread rather than racing.
+            let mut i = 0u32;
+            while i + (RF_UNROLL - 1u32) < fill {
+                #[unroll]
+                for u in 0..RF_UNROLL {
+                    bs[u as usize] = s_hit_bin[(i + u) as usize];
+                    ms[u as usize] = s_mult[(i + u) as usize];
+                }
+                if tx < n_targets {
+                    #[unroll]
+                    for u in 0..RF_UNROLL {
+                        ys[u as usize] =
+                            y_dense[(s_id[(i + u) as usize] * n_targets + tx) as usize];
+                    }
+                    #[unroll]
+                    for u in 0..RF_UNROLL {
+                        s_hist[(bs[u as usize] * stride + tx) as usize] +=
+                            f32::cast_from(ms[u as usize]) * ys[u as usize];
+                    }
+                }
+                if tx == 0u32 {
+                    #[unroll]
+                    for u in 0..RF_UNROLL {
+                        s_cnt[bs[u as usize] as usize] += ms[u as usize];
+                    }
+                }
+                i += RF_UNROLL;
+            }
+            while i < fill {
+                let b = s_hit_bin[i as usize];
+                if tx < n_targets {
+                    let mf = f32::cast_from(s_mult[i as usize]);
+                    let y = y_dense[(s_id[i as usize] * n_targets + tx) as usize];
+                    s_hist[(b * stride + tx) as usize] += mf * y;
+                }
+                if tx == 0u32 {
+                    s_cnt[b as usize] += s_mult[i as usize];
+                }
+                i += 1u32;
+            }
+            fill = 0u32;
+            sync_cube();
+        }
     }
 
     // Inclusive prefix along bins, in place. Thread k owns column k throughout,
     // so the running total lives in a register and no barrier is needed.
+    // It walks down from the node total, which leaves bin 0 with whatever the
+    // other bins do not hold.
     if tx < n_targets {
-        let mut run = 0f32;
-        let mut b = 0u32;
-        while b < n_bins_gpu {
-            run += s_hist[(b * stride + tx) as usize];
+        let mut run = node_y_sums[stats_base + tx as usize];
+        let mut b = n_bins_gpu;
+        while b > 0u32 {
+            b -= 1u32;
+            let own = s_hist[(b * stride + tx) as usize];
             s_hist[(b * stride + tx) as usize] = run;
-            b += 1u32;
+            run -= own;
         }
     }
     if tx == 0u32 {
-        let mut runc = 0u32;
-        let mut b = 0u32;
-        while b < n_bins_gpu {
-            runc += s_cnt[b as usize];
+        let mut runc = n;
+        let mut b = n_bins_gpu;
+        while b > 0u32 {
+            b -= 1u32;
+            let own = s_cnt[b as usize];
             s_cnt[b as usize] = runc;
-            b += 1u32;
+            runc -= own;
         }
     }
     sync_cube();
@@ -1992,7 +2027,7 @@ pub fn zero_node_stats(
 /// The left child's stats are exactly the winning split's left-side totals
 /// that `evaluate_splits_*` already wrote; the right child's are the parent
 /// minus the left. This is what the CPU recursion does (it threads
-/// `left_y_sums` / `right_y_sums` down through `build_node_multi_sparse`), and
+/// `left_y_sums` / `right_y_sums` down through `build_node_multi`), and
 /// it keeps [`init_root_stats()`] a level-0-only cost: re-deriving numbers the
 /// parent already holds would be the single largest wasted read in the level
 /// loop.
@@ -2653,6 +2688,7 @@ fn launch_rf_fused(
             bin_shift,
             min_samples_leaf as u32,
             WORKGROUP_128,
+            plane_compact_viable(WORKGROUP_128, &limits),
         );
         reduce_slot_winners::launch_unchecked(
             client,
@@ -5126,10 +5162,12 @@ mod tests {
     /// guard above it depends on that staying under the tightest shipping budget.
     #[test]
     fn fused_rf_smem_bytes_is_the_expected_constant() {
-        let expected =
-            SMEM_HIST_SLOTS as usize * 4 + N_BINS as usize * 4 + WORKGROUP_128 as usize * 7 * 4;
+        let expected = SMEM_HIST_SLOTS as usize * 4
+            + N_BINS as usize * 4
+            + WORKGROUP_128 as usize * 10 * 4
+            + 128;
         assert_eq!(fused_rf_smem_bytes(), expected);
-        assert_eq!(fused_rf_smem_bytes(), 13_312);
+        assert_eq!(fused_rf_smem_bytes(), 14_976);
         assert!(fused_rf_smem_bytes() <= 16_352);
     }
 
