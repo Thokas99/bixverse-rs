@@ -111,6 +111,11 @@ const SMEM_HIST_SLOTS: u32 = 2176;
 /// register footprint.
 const RF_UNROLL: u32 = 16;
 
+/// Samples per workgroup when summing the root's Y. Small enough that a wave
+/// spreads over the device, large enough that adding the blocks up stays
+/// cheap. Not tuned.
+const ROOT_BLOCK: u32 = 1024;
+
 /// Sentinel for "no node" / "no valid split" / "no child" in the u32-typed
 /// device buffers (`split_feature`, `sample_to_node`, `left_child_id`,
 /// `right_child_id`).
@@ -127,13 +132,12 @@ const _: () = assert!(MULTI_OUTPUT_BATCH <= WORKGROUP_128 as usize);
 // Kernels //
 /////////////
 
-/// Draw `k_feats` feature ids per (tree, node) into `node_features`.
+/// Draw `k_feats` distinct feature ids per (tree, node) into `node_features`.
 ///
 /// One workgroup per (node, tree), `WORKGROUP_128` wide. Thread `tx` owns slots
-/// `tx, tx+wg, ...` and independently hashes `(tree_seed, level, node, slot)`
-/// into a feature id in `[0, n_features)`. Duplicates within a node's k_feats
-/// are allowed -- at k_feats << n_features they are rare and the algorithm
-/// tolerates them (a duplicated feature just gets re-evaluated).
+/// `tx, tx+wg, ...` and maps them through a pseudo-random permutation of the
+/// features keyed by `(tree_seed, level, node)`, so threads need not compare
+/// draws.
 ///
 /// ### Params
 ///
@@ -145,6 +149,8 @@ const _: () = assert!(MULTI_OUTPUT_BATCH <= WORKGROUP_128 as usize);
 /// * `k_feats` - Features per node
 /// * `n_features` - Total feature count (draw range)
 /// * `level` - Depth being processed
+/// * `mask` - Smallest `2^m - 1` that covers every feature id
+/// * `mask_shift` - Half of `m`, at least 1
 /// * `wg_size` - Workgroup width (comptime)
 ///
 /// ### Grid mapping
@@ -167,6 +173,8 @@ pub fn sample_node_features(
     k_feats: u32,
     n_features: u32,
     level: u32,
+    mask: u32,
+    mask_shift: u32,
     #[comptime] wg_size: u32,
 ) {
     let node = CUBE_POS_X + CUBE_POS_Y * CUBE_COUNT_X;
@@ -182,15 +190,30 @@ pub fn sample_node_features(
     let seed = tree_seeds[tree as usize];
     let base = ((tree * n_active_nodes + node) * k_feats) as usize;
 
+    // Same hash chain shape as the threshold draw in accumulate_split_stats_et.
+    let key = hash_mix(hash_mix(seed ^ level) ^ node);
+    let mul_a = hash_mix(key ^ 1u32) | 1u32;
+    let add_a = hash_mix(key ^ 2u32);
+    let mul_b = hash_mix(key ^ 3u32) | 1u32;
+    let add_b = hash_mix(key ^ 4u32);
+
     let mut slot: u32 = tx;
     while slot < k_feats {
-        // Same hash chain shape as the threshold draw in
-        // accumulate_split_stats_et.
-        let mut h = seed;
-        h = hash_mix(h ^ level);
-        h = hash_mix(h ^ node);
-        h = hash_mix(h ^ slot);
-        node_features[base + slot as usize] = h % n_features;
+        // Every step is a bijection on 0..=mask, and walking until the value is
+        // in range keeps it one on 0..n_features: distinct slots, distinct
+        // features.
+        let mut f = slot;
+        let mut walking = 1u32;
+        while walking == 1u32 {
+            f = (f * mul_a + add_a) & mask;
+            f ^= f >> mask_shift;
+            f = (f * mul_b + add_b) & mask;
+            f ^= f >> mask_shift;
+            if f < n_features {
+                walking = 0u32;
+            }
+        }
+        node_features[base + slot as usize] = f;
         slot += wg_size;
     }
 }
@@ -1630,24 +1653,99 @@ pub fn evaluate_splits_et_direct(
     }
 }
 
-/// Seed the root node's sufficient statistics from the dense Y.
+/// Sum the root's Y over blocks of samples.
 ///
-/// Neither split path materialises a DRAM histogram to fold, so the level-0
-/// totals that [`propagate_child_stats()`] carries down the tree have to come
-/// from the samples directly. One workgroup per tree, thread `tx` owning target
-/// `tx`, so the Y reads coalesce. Runs once per wave.
+/// One workgroup per (block, tree), so a wave fills the device instead of
+/// walking all samples in one workgroup per tree. [`init_root_stats()`] adds the
+/// blocks up.
 ///
 /// ### Params
 ///
 /// * `y_dense` - Dense Y `[n_samples, n_targets]`
 /// * `sample_multiplicity` - Per-tree sample multiplier `[wave_size, n_samples]`
+/// * `root_partials` - Output sums `[wave_size, n_blocks, n_targets]`
+/// * `n_samples` - Number of samples
+/// * `wave_size` - Trees in wave
+/// * `n_targets` - Targets in batch
+/// * `n_blocks` - Blocks of [`ROOT_BLOCK`] samples
+///
+/// ### Grid mapping
+///
+/// * `CUBE_POS_X` -> block
+/// * `CUBE_POS_Y` -> tree_in_wave
+/// * `UNIT_POS_X` -> target
+///
+/// ### Returns
+///
+/// `root_partials` written per (tree, block, target).
+#[cube(launch_unchecked)]
+pub fn sum_root_blocks(
+    y_dense: &Tensor<f32>,
+    sample_multiplicity: &Tensor<u32>,
+    root_partials: &mut Tensor<f32>,
+    n_samples: u32,
+    wave_size: u32,
+    n_targets: u32,
+    n_blocks: u32,
+) {
+    let block = CUBE_POS_X;
+    let tree = CUBE_POS_Y;
+    let k = UNIT_POS_X;
+    if block >= n_blocks {
+        terminate!();
+    }
+    if tree >= wave_size {
+        terminate!();
+    }
+    if k >= n_targets {
+        terminate!();
+    }
+
+    let mult_base = (tree * n_samples) as usize;
+    let mut end = (block + 1u32) * ROOT_BLOCK;
+    if end > n_samples {
+        end = n_samples;
+    }
+    let mut ys = Array::<f32>::new(RF_UNROLL as usize);
+    let mut ms = Array::<u32>::new(RF_UNROLL as usize);
+    let mut acc = 0f32;
+    let mut s = block * ROOT_BLOCK;
+    while s + (RF_UNROLL - 1u32) < end {
+        #[unroll]
+        for u in 0..RF_UNROLL {
+            ms[u as usize] = sample_multiplicity[mult_base + (s + u) as usize];
+            ys[u as usize] = y_dense[((s + u) * n_targets + k) as usize];
+        }
+        #[unroll]
+        for u in 0..RF_UNROLL {
+            acc += f32::cast_from(ms[u as usize]) * ys[u as usize];
+        }
+        s += RF_UNROLL;
+    }
+    while s < end {
+        acc += f32::cast_from(sample_multiplicity[mult_base + s as usize])
+            * y_dense[(s * n_targets + k) as usize];
+        s += 1u32;
+    }
+    root_partials[((tree * n_blocks + block) * n_targets + k) as usize] = acc;
+}
+
+/// Seed the root node's sufficient statistics from the block sums.
+///
+/// Neither split path materialises a DRAM histogram to fold, so the level-0
+/// totals that [`propagate_child_stats()`] carries down the tree have to come
+/// from the samples directly. Runs once per wave.
+///
+/// ### Params
+///
+/// * `root_partials` - Block sums from [`sum_root_blocks()`]
 /// * `node_counts` - Output per-node sample totals; only node 0 is written
 /// * `node_y_sums` - Output per-node Y sums; only node 0 is written
-/// * `n_samples` - Number of samples
+/// * `n_root` - Samples drawn per tree, multiplicities included
 /// * `wave_size` - Trees in wave
 /// * `n_active_nodes` - Active nodes at level 0 (1, but sets the stride)
 /// * `n_targets` - Targets in batch
-/// * `wg_size` - Workgroup width (comptime)
+/// * `n_blocks` - Blocks per tree
 ///
 /// ### Grid mapping
 ///
@@ -1660,59 +1758,31 @@ pub fn evaluate_splits_et_direct(
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 pub fn init_root_stats(
-    y_dense: &Tensor<f32>,
-    sample_multiplicity: &Tensor<u32>,
+    root_partials: &Tensor<f32>,
     node_counts: &mut Tensor<u32>,
     node_y_sums: &mut Tensor<f32>,
-    n_samples: u32,
+    n_root: u32,
     wave_size: u32,
     n_active_nodes: u32,
     n_targets: u32,
-    #[comptime] wg_size: u32,
+    n_blocks: u32,
 ) {
     let tree = CUBE_POS_X;
+    let k = UNIT_POS_X;
     if tree >= wave_size {
         terminate!();
     }
-    let tx = UNIT_POS_X;
-    let s2n_base = (tree * n_samples) as usize;
-    let node_flat = (tree * n_active_nodes) as usize;
-
-    if tx == 0u32 {
-        let mut tot = 0u32;
-        let mut s = 0u32;
-        while s < n_samples {
-            tot += sample_multiplicity[s2n_base + s as usize];
-            s += 1u32;
-        }
-        node_counts[node_flat] = tot;
+    if k == 0u32 {
+        node_counts[(tree * n_active_nodes) as usize] = n_root;
     }
-
-    let mut ys = Array::<f32>::new(RF_UNROLL as usize);
-    let mut ms = Array::<u32>::new(RF_UNROLL as usize);
-    let mut k: u32 = tx;
-    while k < n_targets {
-        let mut acc_s = 0f32;
-        let mut s = 0u32;
-        while s + (RF_UNROLL - 1u32) < n_samples {
-            #[unroll]
-            for u in 0..RF_UNROLL {
-                ms[u as usize] = sample_multiplicity[s2n_base + (s + u) as usize];
-                ys[u as usize] = y_dense[((s + u) * n_targets + k) as usize];
-            }
-            #[unroll]
-            for u in 0..RF_UNROLL {
-                acc_s += f32::cast_from(ms[u as usize]) * ys[u as usize];
-            }
-            s += RF_UNROLL;
+    if k < n_targets {
+        let mut acc = 0f32;
+        let mut block = 0u32;
+        while block < n_blocks {
+            acc += root_partials[((tree * n_blocks + block) * n_targets + k) as usize];
+            block += 1u32;
         }
-        while s < n_samples {
-            acc_s += f32::cast_from(sample_multiplicity[s2n_base + s as usize])
-                * y_dense[(s * n_targets + k) as usize];
-            s += 1u32;
-        }
-        node_y_sums[node_flat * n_targets as usize + k as usize] = acc_s;
-        k += wg_size;
+        node_y_sums[(tree * n_active_nodes * n_targets + k) as usize] = acc;
     }
 }
 
@@ -1772,9 +1842,6 @@ pub fn reassign_samples(
     if node == INVALID_NODE {
         terminate!();
     }
-    // viable_max_active_nodes counts splits rather than nodes at a level, so a
-    // balanced enough tree can be handed a child id past the buffer. Drop those
-    // samples rather than reading out of range.
     if node >= n_active_nodes {
         sample_to_node[s2n_idx] = INVALID_NODE;
         terminate!();
@@ -1888,26 +1955,22 @@ pub fn accumulate_importance(
 
 /// Compute per-tree child ids for the next level, entirely on device.
 ///
-/// One workgroup per tree, single thread. Serial scan over nodes: for each
-/// internal node (valid split, `node_counts > 0`), assign consecutive child
-/// ids `next_w, next_w+1` and increment. Leaf/invalid nodes emit
-/// `INVALID_NODE`. Replaces an earlier host-side scatter that required
-/// per-level `.read()` of `split_feature`, `node_counts`, and
-/// `importance_delta`.
-///
-/// Under the "no per-level readback" scheme the driver dispatches every
-/// level at `n_active_nodes = min(2^depth, max_active_nodes)` (an upper
-/// bound); phantom nodes (no samples) end up with `split_feature = INVALID`
-/// naturally from `evaluate_splits` and emit `INVALID_NODE` child ids here.
+/// One workgroup per tree, single thread. Serial scan over nodes, handing out
+/// consecutive ids to the children that can still split, those with at least
+/// `2 * min_samples_leaf` samples. Smaller children are leaves: they get
+/// `INVALID_NODE` and their samples leave the tree. That is what keeps the ids
+/// inside the node buffers, see [`viable_max_active_nodes`].
 ///
 /// ### Params
 ///
 /// * `split_feature` - Winning feature id per node from `evaluate_splits_*`
 /// * `node_counts` - Per-node sample totals for this level
+/// * `split_n_left` - Left-child sample count per node
 /// * `left_child_id` - Output left child id per node, updated in place
 /// * `right_child_id` - Output right child id per node, updated in place
 /// * `wave_size` - Trees in wave
 /// * `n_active_nodes` - Active nodes at level
+/// * `min_samples_leaf` - Minimum samples per child
 ///
 /// ### Grid mapping
 ///
@@ -1916,17 +1979,19 @@ pub fn accumulate_importance(
 ///
 /// ### Returns
 ///
-/// `left_child_id` and `right_child_id` written for each internal node;
-/// leaves and phantom nodes (no samples) emit `INVALID_NODE`.
+/// `left_child_id` and `right_child_id` written for every node; children that
+/// cannot split, leaves and phantom nodes (no samples) emit `INVALID_NODE`.
 #[cube(launch_unchecked)]
 #[allow(clippy::too_many_arguments)]
 pub fn compute_child_ids(
     split_feature: &Tensor<u32>,
     node_counts: &Tensor<u32>,
+    split_n_left: &Tensor<u32>,
     left_child_id: &mut Tensor<u32>,
     right_child_id: &mut Tensor<u32>,
     wave_size: u32,
     n_active_nodes: u32,
+    min_samples_leaf: u32,
 ) {
     let tree = CUBE_POS_X;
     if tree >= wave_size {
@@ -1942,13 +2007,17 @@ pub fn compute_child_ids(
         let idx = base + node as usize;
         let feat = split_feature[idx];
         if feat != INVALID_NODE {
-            let n = node_counts[idx];
-            if n > 0u32 {
+            let n_left = split_n_left[idx];
+            if n_left >= 2u32 * min_samples_leaf {
                 left_child_id[idx] = next_w;
-                right_child_id[idx] = next_w + 1u32;
-                next_w += 2u32;
+                next_w += 1u32;
             } else {
                 left_child_id[idx] = INVALID_NODE;
+            }
+            if node_counts[idx] - n_left >= 2u32 * min_samples_leaf {
+                right_child_id[idx] = next_w;
+                next_w += 1u32;
+            } else {
                 right_child_id[idx] = INVALID_NODE;
             }
         } else {
@@ -2036,9 +2105,7 @@ pub fn zero_node_stats(
 /// writes both child counts; thread `tx` writes targets `tx, tx+wg, ...` for
 /// both children.
 ///
-/// Child ids at or above `n_active_next` are dropped rather than written, for
-/// the same reason [`reassign_samples()`] drops out-of-range nodes. Those samples
-/// are already dropped downstream; the guard just keeps the write in bounds.
+/// Children without an id are leaves and have nothing to hand over.
 ///
 /// ### Params
 ///
@@ -2102,38 +2169,35 @@ pub fn propagate_child_stats(
 
     let lid = left_child_id[node_flat];
     let rid = right_child_id[node_flat];
-    if lid == INVALID_NODE {
-        terminate!();
-    }
-    if lid >= n_active_next {
-        terminate!();
-    }
-    if rid >= n_active_next {
-        terminate!();
-    }
+    // INVALID_NODE is out of range too, so this covers children without an id.
+    let has_left = lid < n_active_next;
+    let has_right = rid < n_active_next;
 
     let tx = UNIT_POS_X;
     let n = node_counts[node_flat];
     let n_left = split_n_left[node_flat];
 
-    let l_flat = (tree * n_active_next + lid) as usize;
-    let r_flat = (tree * n_active_next + rid) as usize;
+    let next_base = tree * n_active_next;
     if tx == 0u32 {
-        next_counts[l_flat] = n_left;
-        next_counts[r_flat] = n - n_left;
+        if has_left {
+            next_counts[(next_base + lid) as usize] = n_left;
+        }
+        if has_right {
+            next_counts[(next_base + rid) as usize] = n - n_left;
+        }
     }
 
     let stats_base = node_flat * n_targets as usize;
-    let l_base = l_flat * n_targets as usize;
-    let r_base = r_flat * n_targets as usize;
-
     let mut k: u32 = tx;
     while k < n_targets {
-        let sy = node_y_sums[stats_base + k as usize];
         let syl = split_y_sums_l[stats_base + k as usize];
-
-        next_y_sums[l_base + k as usize] = syl;
-        next_y_sums[r_base + k as usize] = sy - syl;
+        if has_left {
+            next_y_sums[((next_base + lid) * n_targets + k) as usize] = syl;
+        }
+        if has_right {
+            next_y_sums[((next_base + rid) * n_targets + k) as usize] =
+                node_y_sums[stats_base + k as usize] - syl;
+        }
         k += wg_size;
     }
 }
@@ -2460,6 +2524,7 @@ fn launch_sample_features(
         &limits,
     )?;
 
+    let mask = (n_features as u32).next_power_of_two() - 1;
     unsafe {
         sample_node_features::launch_unchecked(
             client,
@@ -2472,6 +2537,8 @@ fn launch_sample_features(
             k_feats as u32,
             n_features as u32,
             level,
+            mask,
+            (mask.count_ones() / 2).max(1),
             WORKGROUP_128,
         );
     }
@@ -2987,10 +3054,12 @@ fn launch_compute_child_ids(
     client: &Client,
     split_feature: &GpuTensor<u32>,
     node_counts: &GpuTensor<u32>,
+    split_n_left: &GpuTensor<u32>,
     left_child_id: &GpuTensor<u32>,
     right_child_id: &GpuTensor<u32>,
     wave_size: usize,
     n_active_nodes: usize,
+    min_samples_leaf: usize,
 ) {
     unsafe {
         compute_child_ids::launch_unchecked(
@@ -2999,10 +3068,12 @@ fn launch_compute_child_ids(
             CubeDim::new_1d(1),
             split_feature.clone().into_tensor_arg(),
             node_counts.clone().into_tensor_arg(),
+            split_n_left.clone().into_tensor_arg(),
             left_child_id.clone().into_tensor_arg(),
             right_child_id.clone().into_tensor_arg(),
             wave_size as u32,
             n_active_nodes as u32,
+            min_samples_leaf as u32,
         );
     }
 }
@@ -3213,44 +3284,72 @@ fn launch_evaluate_splits_et_direct(
     Ok(())
 }
 
-/// Dispatch [`init_root_stats()`] over `(wave_size, 1, 1)` workgroups of
-/// `WORKGROUP_128`.
+/// Dispatch [`sum_root_blocks()`] over `(n_blocks, wave_size)` workgroups, then
+/// [`init_root_stats()`] over one per tree.
 ///
 /// ### Params
 ///
-/// See [`init_root_stats()`]; `client` is the CubeCL compute client.
+/// * `client` - CubeCL compute client
+/// * `y_dense` - Dense Y `[n_samples, n_targets]`
+/// * `sample_multiplicity` - Per-tree sample multiplier `[wave_size, n_samples]`
+/// * `root_partials` - Scratch `[wave_size, n_blocks, n_targets]`
+/// * `node_counts` - Output per-node sample totals
+/// * `node_y_sums` - Output per-node Y sums
+/// * `n_root` - Samples drawn per tree, multiplicities included
+/// * `n_samples` - Number of samples
+/// * `wave_size` - Trees in wave
+/// * `n_active_nodes` - Active nodes at level 0
+/// * `n_targets` - Targets in batch
 ///
 /// ### Returns
 ///
-/// `()` — kernel is dispatched asynchronously via the client command queue.
+/// `Ok(())` once both launches are queued, `CubeclUtils` when the grid busts a
+/// device limit.
 #[allow(clippy::too_many_arguments)]
 fn launch_init_root_stats(
     client: &Client,
     y_dense: &GpuTensor<f32>,
     sample_multiplicity: &GpuTensor<u32>,
+    root_partials: &GpuTensor<f32>,
     node_counts: &GpuTensor<u32>,
     node_y_sums: &GpuTensor<f32>,
+    n_root: usize,
     n_samples: usize,
     wave_size: usize,
     n_active_nodes: usize,
     n_targets: usize,
-) {
+) -> Result<(), ScGpuErrors> {
+    let limits = GpuLimits::from_client(client);
+    let n_blocks = (n_samples as u32).div_ceil(ROOT_BLOCK);
+    let count = checked_cube_count("sum_root_blocks", n_blocks, wave_size as u32, 1, &limits)?;
     unsafe {
+        sum_root_blocks::launch_unchecked(
+            client,
+            count,
+            CubeDim::new_1d(WORKGROUP_128),
+            y_dense.clone().into_tensor_arg(),
+            sample_multiplicity.clone().into_tensor_arg(),
+            root_partials.clone().into_tensor_arg(),
+            n_samples as u32,
+            wave_size as u32,
+            n_targets as u32,
+            n_blocks,
+        );
         init_root_stats::launch_unchecked(
             client,
             CubeCount::Static(wave_size as u32, 1, 1),
             CubeDim::new_1d(WORKGROUP_128),
-            y_dense.clone().into_tensor_arg(),
-            sample_multiplicity.clone().into_tensor_arg(),
+            root_partials.clone().into_tensor_arg(),
             node_counts.clone().into_tensor_arg(),
             node_y_sums.clone().into_tensor_arg(),
-            n_samples as u32,
+            n_root as u32,
             wave_size as u32,
             n_active_nodes as u32,
             n_targets as u32,
-            WORKGROUP_128,
+            n_blocks,
         );
     }
+    Ok(())
 }
 
 /// Dispatch [`zero_node_stats()`] over `(gx, gy, wave_size)` workgroups, where
@@ -3468,6 +3567,8 @@ struct WaveState {
     slot_best_n_left: GpuTensor<u32>,
     /// Per-slot validity flag, same layout.
     slot_best_valid: GpuTensor<u32>,
+    /// Block sums of the root's Y `[wave_size, n_blocks, n_targets]`.
+    root_partials: GpuTensor<f32>,
     /// Per-node sample totals `[wave_size, max_active_nodes]`. Written by
     /// `init_root_stats` at level 0 and by `propagate_child_stats` thereafter.
     /// Ping-pongs with `node_counts_alt` on level parity.
@@ -3587,6 +3688,10 @@ impl WaveState {
             slot_best_thr: GpuTensor::empty(vec![slot_best_len], client)?,
             slot_best_n_left: GpuTensor::empty(vec![slot_best_len], client)?,
             slot_best_valid: GpuTensor::empty(vec![slot_best_len], client)?,
+            root_partials: GpuTensor::empty(
+                vec![wave_size * n_samples.div_ceil(ROOT_BLOCK as usize) * n_targets],
+                client,
+            )?,
             node_counts: GpuTensor::empty(vec![wave_size * max_active_nodes], client)?,
             node_y_sums: GpuTensor::empty(vec![node_stats_len], client)?,
             node_counts_alt: GpuTensor::empty(vec![wave_size * max_active_nodes], client)?,
@@ -3977,13 +4082,15 @@ fn run_wave_bfs(
                 client,
                 y_dense_gpu,
                 sample_multiplicity_gpu,
+                &state.root_partials,
                 cur_counts,
                 cur_y_sums,
+                n_total,
                 n_samples,
                 wave_size,
                 n_active_nodes,
                 n_targets,
-            );
+            )?;
         }
 
         launch_gather_node_samples(
@@ -4125,10 +4232,12 @@ fn run_wave_bfs(
             client,
             &state.split_feature,
             cur_counts,
+            &state.split_n_left,
             &state.left_child_id,
             &state.right_child_id,
             wave_size,
             n_active_nodes,
+            min_samples_leaf,
         );
 
         launch_zero_node_stats(
@@ -4288,6 +4397,7 @@ pub fn fit_scenic_batches_gpu(
     } else {
         ((n_samples as f32 * config.subsample_rate()).round() as usize).max(2 * min_samples_leaf)
     };
+    let n_sub = n_sub.min(n_samples);
     let subsample_needed = n_sub < n_samples;
     let bootstrap = config.bootstrap();
 
@@ -4319,6 +4429,14 @@ pub fn fit_scenic_batches_gpu(
     let n_words = n_bins_total.div_ceil(4);
     let limits = GpuLimits::from_client(&client);
     let max_binding = limits.max_binding_bytes as usize;
+    if n_bins_total > u32::MAX as usize {
+        return Err(CoreErrors::InvalidArgument(format!(
+            "GPU SCENIC: {n_features} TFs by {n_samples} cells is more than the \
+             {} bins the kernels can index. Subsample cells or reduce the TF set.",
+            u32::MAX
+        ))
+        .into());
+    }
     if n_words * 4 > max_binding {
         return Err(CoreErrors::InvalidArgument(format!(
             "GPU SCENIC: the packed feature tensor needs {} MB but the device \
@@ -5075,6 +5193,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cubecl::wgpu::WgpuDevice;
 
     /// Device limits with no GPU attached. Only the plane width and the binding
     /// ceiling matter to the host-side choices under test; the rest are set
@@ -5265,5 +5384,94 @@ mod tests {
             matches!(res, Err(ScGpuErrors::Core(CoreErrors::InvalidArgument(_)))),
             "expected InvalidArgument, got {res:?}"
         );
+    }
+
+    /// A client on the default device, `None` without a GPU.
+    fn try_client() -> Option<Client> {
+        std::panic::catch_unwind(|| Device::from(WgpuDevice::default()).client()).ok()
+    }
+
+    /// Only children that can split again take an id. Numbering the small ones as
+    /// well used up the ids, and large nodes at the end of a level were lost.
+    #[test]
+    fn child_ids_go_to_splittable_children_only() {
+        let Some(client) = try_client() else { return };
+        let up = |v: &[u32]| GpuTensor::<u32>::from_slice(v, vec![v.len()], &client).unwrap();
+        // Two trees of three nodes, at least 10 samples per child.
+        let split_feature = up(&[4, 4, 4, INVALID_NODE, 4, 4]);
+        let node_counts = up(&[30, 40, 60, 50, 25, 45]);
+        let split_n_left = up(&[12, 19, 30, 0, 10, 20]);
+        let left = up(&[7; 6]);
+        let right = up(&[7; 6]);
+        launch_compute_child_ids(
+            &client,
+            &split_feature,
+            &node_counts,
+            &split_n_left,
+            &left,
+            &right,
+            2,
+            3,
+            10,
+        );
+        const X: u32 = INVALID_NODE;
+        assert_eq!(left.read(&client).unwrap(), [X, X, 1, X, X, 0]);
+        assert_eq!(right.read(&client).unwrap(), [X, 0, 2, X, X, 1]);
+    }
+
+    /// A node never draws the same feature twice, whether or not the feature
+    /// count is a power of two, and different nodes draw differently.
+    #[test]
+    fn sampled_features_are_distinct() {
+        let Some(client) = try_client() else { return };
+        let (n_trees, n_nodes) = (2, 5);
+        for (n_features, k_feats) in [(1, 1), (37, 37), (64, 64), (1000, 200)] {
+            let seeds = GpuTensor::<u32>::from_slice(&[11, 12], vec![n_trees], &client).unwrap();
+            let len = n_trees * n_nodes * k_feats;
+            let features = GpuTensor::<u32>::empty(vec![len], &client).unwrap();
+            launch_sample_features(
+                &client, &seeds, &features, n_trees, n_nodes, k_feats, n_features, 3,
+            )
+            .unwrap();
+            let drawn = features.read(&client).unwrap();
+            for node in drawn.chunks(k_feats) {
+                let mut sorted = node.to_vec();
+                sorted.sort_unstable();
+                sorted.dedup();
+                assert_eq!(sorted.len(), k_feats, "{n_features} features");
+                assert!(sorted.iter().all(|&f| (f as usize) < n_features));
+            }
+            if n_features == 1000 {
+                assert_ne!(drawn[..k_feats], drawn[k_feats..2 * k_feats]);
+            }
+        }
+    }
+
+    /// Block sums add up to the weighted column sums, with a partial last block.
+    #[test]
+    fn root_stats_match_the_host() {
+        let Some(client) = try_client() else { return };
+        let (n, k, trees) = (2 * ROOT_BLOCK as usize + 333, 3, 2);
+        let y: Vec<f32> = (0..n * k).map(|i| (i % 7) as f32).collect();
+        let mult: Vec<u32> = (0..n * trees).map(|i| (i % 3) as u32).collect();
+        let y_gpu = GpuTensor::<f32>::from_slice(&y, vec![n * k], &client).unwrap();
+        let mult_gpu = GpuTensor::<u32>::from_slice(&mult, vec![n * trees], &client).unwrap();
+        let partials = GpuTensor::<f32>::empty(vec![trees * 3 * k], &client).unwrap();
+        let counts = GpuTensor::<u32>::empty(vec![trees], &client).unwrap();
+        let sums = GpuTensor::<f32>::empty(vec![trees * k], &client).unwrap();
+        launch_init_root_stats(
+            &client, &y_gpu, &mult_gpu, &partials, &counts, &sums, 99, n, trees, 1, k,
+        )
+        .unwrap();
+        assert_eq!(counts.read(&client).unwrap(), [99, 99]);
+        // Small integers, so the f32 sums are exact.
+        let want: Vec<f32> = (0..trees * k)
+            .map(|i| {
+                (0..n)
+                    .map(|s| mult[i / k * n + s] as f32 * y[s * k + i % k])
+                    .sum()
+            })
+            .collect();
+        assert_eq!(sums.read(&client).unwrap(), want);
     }
 }
