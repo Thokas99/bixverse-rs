@@ -111,6 +111,11 @@ const SMEM_HIST_SLOTS: u32 = 2176;
 /// register footprint.
 const RF_UNROLL: u32 = 16;
 
+/// Samples per iteration when a thread walks a node's bins. Each bin takes two
+/// dependent loads, so several are kept in flight like in [`RF_UNROLL`]. Smaller
+/// than that one, as a thread sees only every 128th sample of a node.
+const GATHER_UNROLL: u32 = 8;
+
 /// Samples per workgroup when summing the root's Y. Small enough that a wave
 /// spreads over the device, large enough that adding the blocks up stays
 /// cheap. Not tuned.
@@ -356,7 +361,7 @@ fn argmax_takes_mate(cur_valid: u32, cur_score: f32, mate_valid: u32, mate_score
 ///
 /// * `feature_data` - Quantised bins `[n_features, n_samples]` (u8 as u32)
 /// * `y_dense` - Dense Y `[n_samples, n_targets]`, target contiguous
-/// * `node_sample_offsets` - Node slice bounds `[wave_size, n_active_nodes + 1]`
+/// * `node_slices` - Node slice bounds `[wave_size, n_active_nodes, 2]`
 /// * `node_sample_ids` - Gathered sample ids `[wave_size, n_samples]`
 /// * `node_sample_mults` - Gathered multiplicities, same layout
 /// * `split_feature` - Winning feature per node; `INVALID_NODE` means leaf
@@ -383,7 +388,7 @@ fn argmax_takes_mate(cur_valid: u32, cur_score: f32, mate_valid: u32, mate_score
 pub fn finalise_split_stats_rf(
     feature_data: &Tensor<u32>,
     y_dense: &Tensor<f32>,
-    node_sample_offsets: &Tensor<u32>,
+    node_slices: &Tensor<u32>,
     node_sample_ids: &Tensor<u32>,
     node_sample_mults: &Tensor<u32>,
     split_feature: &Tensor<u32>,
@@ -417,9 +422,9 @@ pub fn finalise_split_stats_rf(
     }
 
     let thr = split_threshold[node_flat];
-    let obase = (tree * (n_active_nodes + 1u32)) as usize;
-    let lo = node_sample_offsets[obase + node as usize];
-    let hi = node_sample_offsets[obase + (node + 1u32) as usize];
+    let slice = (2u32 * (tree * n_active_nodes + node)) as usize;
+    let lo = node_slices[slice];
+    let hi = node_slices[slice + 1];
     let gbase = (tree * n_samples) as usize;
 
     // Same staging and unrolling as build_score_rf_fused. The threshold test is
@@ -609,7 +614,7 @@ fn require_fused_rf(client: &Client) -> Result<(), ScGpuErrors> {
 ///
 /// * `feature_data` - Quantised bins `[n_features, n_samples]` (u8 as u32)
 /// * `y_dense` - Dense Y `[n_samples, n_targets]`, target contiguous
-/// * `node_sample_offsets` - Node slice bounds `[wave_size, n_active_nodes + 1]`
+/// * `node_slices` - Node slice bounds `[wave_size, n_active_nodes, 2]`
 /// * `node_sample_ids` - Gathered sample ids `[wave_size, n_samples]`
 /// * `node_sample_mults` - Gathered multiplicities, same layout
 /// * `node_features` - Selected feature ids per (tree, node, slot)
@@ -646,7 +651,7 @@ fn require_fused_rf(client: &Client) -> Result<(), ScGpuErrors> {
 pub fn build_score_rf_fused(
     feature_data: &Tensor<u32>,
     y_dense: &Tensor<f32>,
-    node_sample_offsets: &Tensor<u32>,
+    node_slices: &Tensor<u32>,
     node_sample_ids: &Tensor<u32>,
     node_sample_mults: &Tensor<u32>,
     node_features: &Tensor<u32>,
@@ -740,9 +745,9 @@ pub fn build_score_rf_fused(
     // from the node totals. The rest are compacted across tiles, so an id,
     // multiplicity and bin are loaded once for all threads. Only the y_dense
     // fetch is genuinely per-thread.
-    let obase = (tree * (n_active_nodes + 1u32)) as usize;
-    let lo = node_sample_offsets[obase + node as usize];
-    let hi = node_sample_offsets[obase + (node + 1u32) as usize];
+    let slice = (2u32 * (tree * n_active_nodes + node)) as usize;
+    let lo = node_slices[slice];
+    let hi = node_slices[slice + 1];
     let gbase = (tree * n_samples) as usize;
 
     let mut fill = 0u32;
@@ -1068,7 +1073,7 @@ pub fn reduce_slot_winners(
 /// ### Params
 ///
 /// * `feature_data` - Quantised bins `[n_features, n_samples]` (u8 as u32)
-/// * `node_sample_offsets` - Node slice bounds `[wave_size, n_active_nodes + 1]`
+/// * `node_slices` - Node slice bounds `[wave_size, n_active_nodes, 2]`
 /// * `node_sample_ids` - Gathered sample ids `[wave_size, n_samples]`
 /// * `node_features` - Selected feature ids `[wave_size, n_active_nodes, k_feats]`
 /// * `node_counts` - Per-node sample totals; nodes at 0 are skipped
@@ -1094,7 +1099,7 @@ pub fn reduce_slot_winners(
 #[allow(clippy::too_many_arguments, clippy::collapsible_if)]
 pub fn scan_slot_bin_range(
     feature_data: &Tensor<u32>,
-    node_sample_offsets: &Tensor<u32>,
+    node_slices: &Tensor<u32>,
     node_sample_ids: &Tensor<u32>,
     node_features: &Tensor<u32>,
     node_counts: &Tensor<u32>,
@@ -1131,8 +1136,8 @@ pub fn scan_slot_bin_range(
     }
 
     let feat = node_features[slot_flat];
-    let obase = (tree * (n_active_nodes + 1u32)) as usize;
-    let end = node_sample_offsets[obase + (node + 1u32) as usize];
+    let slice = (2u32 * (tree * n_active_nodes + node)) as usize;
+    let end = node_slices[slice + 1];
     let gbase = (tree * n_samples) as usize;
 
     // N_BINS is the "nothing seen" sentinel for the min. The max seeds at 0,
@@ -1143,7 +1148,25 @@ pub fn scan_slot_bin_range(
     let n_bins = N_BINS.runtime();
     let mut lo: u32 = n_bins;
     let mut hi = 0u32;
-    let mut idx: u32 = node_sample_offsets[obase + node as usize] + tx;
+    let mut idx: u32 = node_slices[slice] + tx;
+    let mut ids = Array::<u32>::new(GATHER_UNROLL as usize);
+    let mut bins = Array::<u32>::new(GATHER_UNROLL as usize);
+    while idx + (GATHER_UNROLL - 1u32) * wg_size < end {
+        #[unroll]
+        for u in 0..GATHER_UNROLL {
+            ids[u as usize] = node_sample_ids[gbase + (idx + u * wg_size) as usize];
+        }
+        #[unroll]
+        for u in 0..GATHER_UNROLL {
+            bins[u as usize] = feature_bin(feature_data, feat * n_samples + ids[u as usize]);
+        }
+        #[unroll]
+        for u in 0..GATHER_UNROLL {
+            lo = u32::min(lo, bins[u as usize]);
+            hi = u32::max(hi, bins[u as usize]);
+        }
+        idx += GATHER_UNROLL * wg_size;
+    }
     while idx < end {
         let s = node_sample_ids[gbase + idx as usize];
         let b = feature_bin(feature_data, feat * n_samples + s);
@@ -1208,7 +1231,7 @@ pub fn scan_slot_bin_range(
 ///
 /// * `feature_data` - Quantised bins `[n_features, n_samples]` (u8 as u32)
 /// * `y_dense` - Dense Y `[n_samples, n_targets]`
-/// * `node_sample_offsets` - Node slice bounds `[wave_size, n_active_nodes + 1]`
+/// * `node_slices` - Node slice bounds `[wave_size, n_active_nodes, 2]`
 /// * `node_sample_ids` - Gathered sample ids `[wave_size, n_samples]`
 /// * `node_sample_mults` - Gathered multiplicities, same layout
 /// * `node_features` - Selected feature ids `[wave_size, n_active_nodes, k_feats]`
@@ -1248,7 +1271,7 @@ pub fn scan_slot_bin_range(
 pub fn accumulate_split_stats_et(
     feature_data: &Tensor<u32>,
     y_dense: &Tensor<f32>,
-    node_sample_offsets: &Tensor<u32>,
+    node_slices: &Tensor<u32>,
     node_sample_ids: &Tensor<u32>,
     node_sample_mults: &Tensor<u32>,
     node_features: &Tensor<u32>,
@@ -1319,13 +1342,34 @@ pub fn accumulate_split_stats_et(
     let thr = min_bin + (seed_mix % (max_bin - min_bin));
 
     let feat = node_features[slot_flat];
-    let obase = (tree * (n_active_nodes + 1u32)) as usize;
-    let lo = node_sample_offsets[obase + node as usize];
-    let hi = node_sample_offsets[obase + (node + 1u32) as usize];
+    let slice = (2u32 * (tree * n_active_nodes + node)) as usize;
+    let lo = node_slices[slice];
+    let hi = node_slices[slice + 1];
     let gbase = (tree * n_samples) as usize;
 
     let mut acc_n = 0u32;
     let mut c: u32 = lo + tx;
+    let mut ids = Array::<u32>::new(GATHER_UNROLL as usize);
+    let mut bins = Array::<u32>::new(GATHER_UNROLL as usize);
+    while c + (GATHER_UNROLL - 1u32) * CUBE_DIM_X < hi {
+        #[unroll]
+        for u in 0..GATHER_UNROLL {
+            let at = gbase + (c + u * CUBE_DIM_X) as usize;
+            ids[u as usize] = node_sample_ids[at];
+            ms[u as usize] = node_sample_mults[at];
+        }
+        #[unroll]
+        for u in 0..GATHER_UNROLL {
+            bins[u as usize] = feature_bin(feature_data, feat * n_samples + ids[u as usize]);
+        }
+        #[unroll]
+        for u in 0..GATHER_UNROLL {
+            if bins[u as usize] <= thr {
+                acc_n += ms[u as usize];
+            }
+        }
+        c += GATHER_UNROLL * CUBE_DIM_X;
+    }
     while c < hi {
         let s = node_sample_ids[gbase + c as usize];
         if feature_bin(feature_data, feat * n_samples + s) <= thr {
@@ -2250,141 +2294,35 @@ pub fn init_sample_to_node(
     }
 }
 
-/////////////////////
-// Per-node gather //
-/////////////////////
-
-// Three kernels that turn `sample_to_node` into a per-node contiguous list, so
-// the RandomForest histogram build can walk a node's own samples instead of
-// testing all `n_samples` for membership. At depth that test is 158x wasteful:
-// a node holding ~63 samples is found by scanning 10,000, once per feature slot
-// per node per tree.
-//
-// The counter doubles as the scatter cursor. `scan_node_offsets` zeroes each
-// count as it folds it into the offsets, `scatter_node_samples` bumps it back
-// up to the total, and `zero_node_sample_counts` clears it again next level.
-
-/// Zero the per-node sample counters ahead of [`count_node_samples()`].
+/// Reserve each node's slice of the gathered samples, one thread per tree.
+///
+/// A slice is as long as the node's sample total. Under bootstrap that counts
+/// multiplicities, so it can be longer than the distinct samples that
+/// [`scatter_node_samples()`] writes, never shorter. The end starts out equal to
+/// the start and is the scatter's write cursor.
+///
+/// Serial over the nodes of a level and launched once per level, like the other
+/// node bookkeeping.
 ///
 /// ### Params
 ///
-/// * `node_sample_counts` - Counters to clear `[wave_size, n_active_nodes]`
-/// * `wave_size` - Trees in wave
-/// * `n_active_nodes` - Active nodes at level
-/// * `wg_size` - Workgroup width (comptime)
-///
-/// ### Grid mapping
-///
-/// * `CUBE_POS_X` -> tree_in_wave
-/// * `UNIT_POS_X` -> node stride offset
-///
-/// ### Returns
-///
-/// `node_sample_counts` zeroed over the `n_active_nodes` prefix.
-#[cube(launch_unchecked)]
-pub fn zero_node_sample_counts(
-    node_sample_counts: &mut Tensor<Atomic<u32>>,
-    wave_size: u32,
-    n_active_nodes: u32,
-    #[comptime] wg_size: u32,
-) {
-    let tree = CUBE_POS_X;
-    if tree >= wave_size {
-        terminate!();
-    }
-    let base = (tree * n_active_nodes) as usize;
-    let mut n: u32 = UNIT_POS_X;
-    while n < n_active_nodes {
-        Atomic::store(&node_sample_counts[base + n as usize], 0u32);
-        n += wg_size;
-    }
-}
-
-/// Count how many live samples each node holds.
-///
-/// A sample is live when its node is in range and its multiplicity is nonzero.
-/// `INVALID_NODE` is `u32::MAX`, so the single `node < n_active_nodes` test
-/// rejects unselected samples and out-of-range child ids together.
-///
-/// ### Params
-///
-/// * `sample_to_node` - Per-tree sample assignment `[wave_size, n_samples]`
-/// * `sample_multiplicity` - Per-tree sample multiplicity, same layout
-/// * `node_sample_counts` - Output counters `[wave_size, n_active_nodes]`
-/// * `n_samples` - Number of samples
-/// * `wave_size` - Trees in wave
-/// * `n_active_nodes` - Active nodes at level
-///
-/// ### Grid mapping
-///
-/// * `CUBE_POS_X * WORKGROUP_128 + UNIT_POS_X + CUBE_POS_Y * CUBE_COUNT_X *
-///   WORKGROUP_128` -> sample index
-/// * `CUBE_POS_Z` -> tree_in_wave
-///
-/// ### Returns
-///
-/// `node_sample_counts` atomically incremented once per live sample.
-#[cube(launch_unchecked)]
-#[allow(clippy::collapsible_if)]
-pub fn count_node_samples(
-    sample_to_node: &Tensor<u32>,
-    sample_multiplicity: &Tensor<u32>,
-    node_sample_counts: &mut Tensor<Atomic<u32>>,
-    n_samples: u32,
-    wave_size: u32,
-    n_active_nodes: u32,
-) {
-    let s = CUBE_POS_X * WORKGROUP_128 + UNIT_POS_X + CUBE_POS_Y * CUBE_COUNT_X * WORKGROUP_128;
-    let tree = CUBE_POS_Z;
-    if s >= n_samples {
-        terminate!();
-    }
-    if tree >= wave_size {
-        terminate!();
-    }
-    let idx = (tree * n_samples + s) as usize;
-    let node = sample_to_node[idx];
-    if node < n_active_nodes {
-        if sample_multiplicity[idx] > 0u32 {
-            Atomic::fetch_add(
-                &node_sample_counts[(tree * n_active_nodes + node) as usize],
-                1u32,
-            );
-        }
-    }
-}
-
-/// Exclusive prefix sum of the per-node counts, one thread per tree.
-///
-/// Also resets each count to zero on the way past, so
-/// [`scatter_node_samples()`] can use it as a per-node write cursor.
-///
-/// Serial over at most `max_active_nodes` (1024) entries and launched once per
-/// level, which puts it in the same class as the other node-bookkeeping
-/// kernels: collectively 0.1% of GPU time.
-///
-/// ### Params
-///
-/// * `node_sample_counts` - Per-node counts, zeroed in place `[wave_size,
-///   n_active_nodes]`
-/// * `node_sample_offsets` - Output exclusive prefix `[wave_size,
-///   n_active_nodes + 1]`
+/// * `node_counts` - Per-node sample totals `[wave_size, n_active_nodes]`
+/// * `node_slices` - Output `(start, end)` pairs `[wave_size, n_active_nodes, 2]`
 /// * `wave_size` - Trees in wave
 /// * `n_active_nodes` - Active nodes at level
 ///
 /// ### Grid mapping
 ///
 /// * `CUBE_POS_X` -> tree_in_wave
-/// * Single thread per workgroup (`UNIT_POS_X == 0`)
+/// * Single thread per workgroup
 ///
 /// ### Returns
 ///
-/// `node_sample_offsets` holds the node's slice bounds; `node_sample_counts`
-/// is left zeroed.
+/// `node_slices` holding empty slices at their final position.
 #[cube(launch_unchecked)]
-pub fn scan_node_offsets(
-    node_sample_counts: &mut Tensor<Atomic<u32>>,
-    node_sample_offsets: &mut Tensor<u32>,
+pub fn reserve_node_slices(
+    node_counts: &Tensor<u32>,
+    node_slices: &mut Tensor<u32>,
     wave_size: u32,
     n_active_nodes: u32,
 ) {
@@ -2392,19 +2330,13 @@ pub fn scan_node_offsets(
     if tree >= wave_size {
         terminate!();
     }
-    if UNIT_POS_X != 0u32 {
-        terminate!();
-    }
-    let cbase = (tree * n_active_nodes) as usize;
-    let obase = (tree * (n_active_nodes + 1u32)) as usize;
-    node_sample_offsets[obase] = 0u32;
-    let mut run = 0u32;
+    let base = tree * n_active_nodes;
+    let mut start = 0u32;
     let mut n = 0u32;
     while n < n_active_nodes {
-        let c = Atomic::load(&node_sample_counts[cbase + n as usize]);
-        Atomic::store(&node_sample_counts[cbase + n as usize], 0u32);
-        run += c;
-        node_sample_offsets[obase + (n + 1u32) as usize] = run;
+        node_slices[(2u32 * (base + n)) as usize] = start;
+        node_slices[(2u32 * (base + n) + 1u32) as usize] = start;
+        start += node_counts[(base + n) as usize];
         n += 1u32;
     }
 }
@@ -2420,8 +2352,8 @@ pub fn scan_node_offsets(
 ///
 /// * `sample_to_node` - Per-tree sample assignment `[wave_size, n_samples]`
 /// * `sample_multiplicity` - Per-tree sample multiplicity, same layout
-/// * `node_sample_offsets` - Node slice bounds from [`scan_node_offsets()`]
-/// * `node_sample_counts` - Per-node write cursor, zeroed on entry
+/// * `node_slices` - `(start, end)` pairs from [`reserve_node_slices()`]; the
+///   ends advance past the samples written
 /// * `node_sample_ids` - Output sample ids `[wave_size, n_samples]`
 /// * `node_sample_mults` - Output multiplicities, same layout
 /// * `n_samples` - Number of samples
@@ -2442,8 +2374,7 @@ pub fn scan_node_offsets(
 pub fn scatter_node_samples(
     sample_to_node: &Tensor<u32>,
     sample_multiplicity: &Tensor<u32>,
-    node_sample_offsets: &Tensor<u32>,
-    node_sample_counts: &mut Tensor<Atomic<u32>>,
+    node_slices: &mut Tensor<Atomic<u32>>,
     node_sample_ids: &mut Tensor<u32>,
     node_sample_mults: &mut Tensor<u32>,
     n_samples: u32,
@@ -2463,11 +2394,8 @@ pub fn scatter_node_samples(
     if node < n_active_nodes {
         let mult = sample_multiplicity[idx];
         if mult > 0u32 {
-            let slot = Atomic::fetch_add(
-                &node_sample_counts[(tree * n_active_nodes + node) as usize],
-                1u32,
-            );
-            let pos = node_sample_offsets[(tree * (n_active_nodes + 1u32) + node) as usize] + slot;
+            let cursor = 2u32 * (tree * n_active_nodes + node) + 1u32;
+            let pos = Atomic::fetch_add(&node_slices[cursor as usize], 1u32);
             let out = (tree * n_samples + pos) as usize;
             node_sample_ids[out] = s;
             node_sample_mults[out] = mult;
@@ -2546,24 +2474,15 @@ fn launch_sample_features(
     Ok(())
 }
 
-/// Dispatch the four per-node gather kernels in order.
-///
-/// They are always run as a unit and each depends on the previous, so they get
-/// one wrapper rather than four. Cheap by construction: two sample-wide passes
-/// and one serial scan over at most `max_active_nodes` entries per tree.
-///
-/// ### Workgroup
-///
-/// `WORKGROUP_128` for the zero and the two sample passes; the offset scan is
-/// one thread per tree, matching [`compute_child_ids()`].
+/// Dispatch [`reserve_node_slices()`] then [`scatter_node_samples()`].
 ///
 /// ### Params
 ///
 /// * `client` - CubeCL compute client
 /// * `sample_to_node` - Per-tree sample assignment `[wave_size, n_samples]`
 /// * `sample_multiplicity` - Per-tree sample multiplier, same layout
-/// * `node_sample_counts` - Scratch counters `[wave_size, n_active_nodes]`
-/// * `node_sample_offsets` - Output slice bounds `[wave_size, n_active_nodes + 1]`
+/// * `node_counts` - Per-node sample totals `[wave_size, n_active_nodes]`
+/// * `node_slices` - Output slice bounds `[wave_size, n_active_nodes, 2]`
 /// * `node_sample_ids` - Output sample ids `[wave_size, n_samples]`
 /// * `node_sample_mults` - Output multiplicities, same layout
 /// * `n_samples` - Number of samples
@@ -2581,8 +2500,8 @@ fn launch_gather_node_samples(
     client: &Client,
     sample_to_node: &GpuTensor<u32>,
     sample_multiplicity: &GpuTensor<u32>,
-    node_sample_counts: &GpuTensor<u32>,
-    node_sample_offsets: &GpuTensor<u32>,
+    node_counts: &GpuTensor<u32>,
+    node_slices: &GpuTensor<u32>,
     node_sample_ids: &GpuTensor<u32>,
     node_sample_mults: &GpuTensor<u32>,
     n_samples: usize,
@@ -2593,32 +2512,12 @@ fn launch_gather_node_samples(
     let n_wgs = (n_samples as u32).div_ceil(WORKGROUP_128);
     let (gx, gy) = grid_2d(n_wgs.max(1), &limits)?;
     unsafe {
-        zero_node_sample_counts::launch_unchecked(
-            client,
-            CubeCount::Static(wave_size as u32, 1, 1),
-            CubeDim::new_1d(WORKGROUP_128),
-            node_sample_counts.clone().into_tensor_arg(),
-            wave_size as u32,
-            n_active_nodes as u32,
-            WORKGROUP_128,
-        );
-        count_node_samples::launch_unchecked(
-            client,
-            CubeCount::Static(gx, gy, wave_size as u32),
-            CubeDim::new_1d(WORKGROUP_128),
-            sample_to_node.clone().into_tensor_arg(),
-            sample_multiplicity.clone().into_tensor_arg(),
-            node_sample_counts.clone().into_tensor_arg(),
-            n_samples as u32,
-            wave_size as u32,
-            n_active_nodes as u32,
-        );
-        scan_node_offsets::launch_unchecked(
+        reserve_node_slices::launch_unchecked(
             client,
             CubeCount::Static(wave_size as u32, 1, 1),
             CubeDim::new_1d(1),
-            node_sample_counts.clone().into_tensor_arg(),
-            node_sample_offsets.clone().into_tensor_arg(),
+            node_counts.clone().into_tensor_arg(),
+            node_slices.clone().into_tensor_arg(),
             wave_size as u32,
             n_active_nodes as u32,
         );
@@ -2628,8 +2527,7 @@ fn launch_gather_node_samples(
             CubeDim::new_1d(WORKGROUP_128),
             sample_to_node.clone().into_tensor_arg(),
             sample_multiplicity.clone().into_tensor_arg(),
-            node_sample_offsets.clone().into_tensor_arg(),
-            node_sample_counts.clone().into_tensor_arg(),
+            node_slices.clone().into_tensor_arg(),
             node_sample_ids.clone().into_tensor_arg(),
             node_sample_mults.clone().into_tensor_arg(),
             n_samples as u32,
@@ -2658,7 +2556,7 @@ fn launch_gather_node_samples(
 /// * `client` - CubeCL compute client
 /// * `feature_data` - Quantised bins `[n_features, n_samples]` (u8 as u32)
 /// * `y_dense` - Dense Y `[n_samples, n_targets]`
-/// * `node_sample_offsets` - Node slice bounds
+/// * `node_slices` - Node slice bounds
 /// * `node_sample_ids` - Gathered sample ids
 /// * `node_sample_mults` - Gathered multiplicities
 /// * `node_features` - Selected feature ids per (tree, node, slot)
@@ -2689,7 +2587,7 @@ fn launch_rf_fused(
     client: &Client,
     feature_data: &GpuTensor<u32>,
     y_dense: &GpuTensor<f32>,
-    node_sample_offsets: &GpuTensor<u32>,
+    node_slices: &GpuTensor<u32>,
     node_sample_ids: &GpuTensor<u32>,
     node_sample_mults: &GpuTensor<u32>,
     node_features: &GpuTensor<u32>,
@@ -2736,7 +2634,7 @@ fn launch_rf_fused(
             CubeDim::new_1d(WORKGROUP_128),
             feature_data.clone().into_tensor_arg(),
             y_dense.clone().into_tensor_arg(),
-            node_sample_offsets.clone().into_tensor_arg(),
+            node_slices.clone().into_tensor_arg(),
             node_sample_ids.clone().into_tensor_arg(),
             node_sample_mults.clone().into_tensor_arg(),
             node_features.clone().into_tensor_arg(),
@@ -2791,7 +2689,7 @@ fn launch_rf_fused(
 /// * `client` - CubeCL compute client
 /// * `feature_data` - Quantised bins `[n_features, n_samples]` (u8 as u32)
 /// * `y_dense` - Dense Y `[n_samples, n_targets]`
-/// * `node_sample_offsets` - Node slice bounds
+/// * `node_slices` - Node slice bounds
 /// * `node_sample_ids` - Gathered sample ids
 /// * `node_sample_mults` - Gathered multiplicities
 /// * `split_feature` - Winning feature per node
@@ -2813,7 +2711,7 @@ fn launch_finalise_split_stats_rf(
     client: &Client,
     feature_data: &GpuTensor<u32>,
     y_dense: &GpuTensor<f32>,
-    node_sample_offsets: &GpuTensor<u32>,
+    node_slices: &GpuTensor<u32>,
     node_sample_ids: &GpuTensor<u32>,
     node_sample_mults: &GpuTensor<u32>,
     split_feature: &GpuTensor<u32>,
@@ -2833,7 +2731,7 @@ fn launch_finalise_split_stats_rf(
             CubeDim::new_1d(WORKGROUP_128),
             feature_data.clone().into_tensor_arg(),
             y_dense.clone().into_tensor_arg(),
-            node_sample_offsets.clone().into_tensor_arg(),
+            node_slices.clone().into_tensor_arg(),
             node_sample_ids.clone().into_tensor_arg(),
             node_sample_mults.clone().into_tensor_arg(),
             split_feature.clone().into_tensor_arg(),
@@ -3095,7 +2993,7 @@ fn launch_compute_child_ids(
 fn launch_scan_slot_bin_range(
     client: &Client,
     feature_data: &GpuTensor<u32>,
-    node_sample_offsets: &GpuTensor<u32>,
+    node_slices: &GpuTensor<u32>,
     node_sample_ids: &GpuTensor<u32>,
     node_features: &GpuTensor<u32>,
     node_counts: &GpuTensor<u32>,
@@ -3120,7 +3018,7 @@ fn launch_scan_slot_bin_range(
             count,
             CubeDim::new_1d(WORKGROUP_128),
             feature_data.clone().into_tensor_arg(),
-            node_sample_offsets.clone().into_tensor_arg(),
+            node_slices.clone().into_tensor_arg(),
             node_sample_ids.clone().into_tensor_arg(),
             node_features.clone().into_tensor_arg(),
             node_counts.clone().into_tensor_arg(),
@@ -3156,7 +3054,7 @@ fn launch_accumulate_split_stats_et(
     client: &Client,
     feature_data: &GpuTensor<u32>,
     y_dense: &GpuTensor<f32>,
-    node_sample_offsets: &GpuTensor<u32>,
+    node_slices: &GpuTensor<u32>,
     node_sample_ids: &GpuTensor<u32>,
     node_sample_mults: &GpuTensor<u32>,
     node_features: &GpuTensor<u32>,
@@ -3193,7 +3091,7 @@ fn launch_accumulate_split_stats_et(
             CubeDim::new_1d(WORKGROUP_128),
             feature_data.clone().into_tensor_arg(),
             y_dense.clone().into_tensor_arg(),
-            node_sample_offsets.clone().into_tensor_arg(),
+            node_slices.clone().into_tensor_arg(),
             node_sample_ids.clone().into_tensor_arg(),
             node_sample_mults.clone().into_tensor_arg(),
             node_features.clone().into_tensor_arg(),
@@ -3547,12 +3445,9 @@ struct WaveState {
     slot_min_bin: GpuTensor<u32>,
     /// Last informative bin per slot, same layout as `slot_min_bin`.
     slot_max_bin: GpuTensor<u32>,
-    /// Scratch counters for the per-node gather `[wave_size,
-    /// max_active_nodes]`. Doubles as the scatter write cursor.
-    node_sample_counts: GpuTensor<u32>,
-    /// Per-node slice bounds into `node_sample_ids` `[wave_size,
-    /// max_active_nodes + 1]`.
-    node_sample_offsets: GpuTensor<u32>,
+    /// `(start, end)` of each node's slice of `node_sample_ids`
+    /// `[wave_size, max_active_nodes, 2]`.
+    node_slices: GpuTensor<u32>,
     /// Sample ids grouped by owning node `[wave_size, n_samples]`. Only the
     /// live prefix of each node's slice is meaningful.
     node_sample_ids: GpuTensor<u32>,
@@ -3677,11 +3572,7 @@ impl WaveState {
             node_features: GpuTensor::empty(vec![wave_size * max_active_nodes * k_feats], client)?,
             slot_min_bin: GpuTensor::empty(vec![wave_size * max_active_nodes * k_feats], client)?,
             slot_max_bin: GpuTensor::empty(vec![wave_size * max_active_nodes * k_feats], client)?,
-            node_sample_counts: GpuTensor::empty(vec![wave_size * max_active_nodes], client)?,
-            node_sample_offsets: GpuTensor::empty(
-                vec![wave_size * (max_active_nodes + 1)],
-                client,
-            )?,
+            node_slices: GpuTensor::empty(vec![wave_size * max_active_nodes * 2], client)?,
             node_sample_ids: GpuTensor::empty(vec![wave_size * n_samples], client)?,
             node_sample_mults: GpuTensor::empty(vec![wave_size * n_samples], client)?,
             slot_best_score: GpuTensor::empty(vec![slot_best_len], client)?,
@@ -4097,8 +3988,8 @@ fn run_wave_bfs(
             client,
             &state.sample_to_node,
             sample_multiplicity_gpu,
-            &state.node_sample_counts,
-            &state.node_sample_offsets,
+            cur_counts,
+            &state.node_slices,
             &state.node_sample_ids,
             &state.node_sample_mults,
             n_samples,
@@ -4110,7 +4001,7 @@ fn run_wave_bfs(
             launch_scan_slot_bin_range(
                 client,
                 feature_data_gpu,
-                &state.node_sample_offsets,
+                &state.node_slices,
                 &state.node_sample_ids,
                 &state.node_features,
                 cur_counts,
@@ -4126,7 +4017,7 @@ fn run_wave_bfs(
                 client,
                 feature_data_gpu,
                 y_dense_gpu,
-                &state.node_sample_offsets,
+                &state.node_slices,
                 &state.node_sample_ids,
                 &state.node_sample_mults,
                 &state.node_features,
@@ -4172,7 +4063,7 @@ fn run_wave_bfs(
                 client,
                 feature_data_gpu,
                 y_dense_gpu,
-                &state.node_sample_offsets,
+                &state.node_slices,
                 &state.node_sample_ids,
                 &state.node_sample_mults,
                 &state.node_features,
@@ -4197,7 +4088,7 @@ fn run_wave_bfs(
                 client,
                 feature_data_gpu,
                 y_dense_gpu,
-                &state.node_sample_offsets,
+                &state.node_slices,
                 &state.node_sample_ids,
                 &state.node_sample_mults,
                 &state.split_feature,

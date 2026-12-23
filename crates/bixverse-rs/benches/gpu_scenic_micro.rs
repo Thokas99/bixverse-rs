@@ -384,7 +384,7 @@ fn bench_cell(
     );
 
     println!(
-        "  {label:<18} cpu {cpu:>7.2}s  gpu {gpu:>7.2}s  ratio {:>6.2}x",
+        "  {label:<18} cpu {cpu:>7.3}s  gpu {gpu:>7.4}s  ratio {:>6.2}x",
         cpu / gpu
     );
 }
@@ -463,7 +463,7 @@ fn bench_multi_batch_cell(
     );
 
     println!(
-        "  {label:<18} cpu {cpu:>7.2}s  gpu {gpu:>7.2}s  ratio {:>6.2}x",
+        "  {label:<18} cpu {cpu:>7.3}s  gpu {gpu:>7.4}s  ratio {:>6.2}x",
         cpu / gpu
     );
 }
