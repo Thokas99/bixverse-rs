@@ -68,6 +68,21 @@ impl Default for RegressionLearner {
     }
 }
 
+impl RegressionLearner {
+    /// Minimum samples per leaf of the chosen learner.
+    ///
+    /// ### Returns
+    ///
+    /// The `min_samples_leaf` of its config.
+    pub fn min_samples_leaf(&self) -> usize {
+        match self {
+            Self::ExtraTrees(c) => c.min_samples_leaf,
+            Self::RandomForest(c) => c.min_samples_leaf,
+            Self::GradientBoosting(c) => c.min_samples_leaf,
+        }
+    }
+}
+
 /// Parse a regression learner from a string
 ///
 /// ### Params
@@ -2497,6 +2512,31 @@ fn build_gbm_node_sampled(
 // Core fitting //
 //////////////////
 
+/// Residuals before the first boosting round: the target minus its mean.
+///
+/// The mean is the starting prediction, as in arboreto. A constant offset never
+/// moves a split, but its slow shrinkage counts as out-of-bag improvement and
+/// delays early stopping.
+///
+/// ### Params
+///
+/// * `target` - Sparse target gene expression column.
+/// * `n_samples` - Number of cells.
+///
+/// ### Returns
+///
+/// One residual per cell.
+fn centred_target(target: &SparseAxis<u32, f32>, n_samples: usize) -> Result<Vec<f32>, ScErrors> {
+    let (indices, values) = target.get_indices_data_2()?;
+    let sum: f64 = values.iter().map(|&v| v as f64).sum();
+    let mean = (sum / n_samples as f64) as f32;
+    let mut residuals = vec![-mean; n_samples];
+    for (&idx, &v) in indices.iter().zip(values) {
+        residuals[idx] = v - mean;
+    }
+    Ok(residuals)
+}
+
 /// Fit a GRNBoost2-style gradient boosted ensemble for a single
 /// target gene using full-feature histogram subtraction.
 ///
@@ -2553,14 +2593,11 @@ fn gbm_full_hist(
     let n_features = feature_matrix.n_features;
     let pool_capacity = 2 * config.max_depth + 3;
 
-    let mut residuals = vec![0.0f32; n_samples];
-    let (indices, values) = target.get_indices_data_2()?;
-    for (i, &idx) in indices.iter().enumerate() {
-        residuals[idx] = values[i];
-    }
+    let mut residuals = centred_target(target, n_samples)?;
 
     let n_train = ((n_samples as f32 * config.subsample_rate).round() as usize)
-        .max(2 * config.min_samples_leaf);
+        .max(2 * config.min_samples_leaf)
+        .min(n_samples);
     let n_oob = n_samples - n_train;
 
     let mut sample_indices: Vec<u32> = (0..n_samples as u32).collect();
@@ -2679,14 +2716,11 @@ fn gbm_sampled(
     let n_candidates = n_features - usize::from(self_feature.is_some());
     let n_features_split = resolve_n_features_split(config.n_features_split, n_candidates);
 
-    let mut residuals = vec![0.0f32; n_samples];
-    let (indices, values) = target.get_indices_data_2()?;
-    for (i, &idx) in indices.iter().enumerate() {
-        residuals[idx] = values[i];
-    }
+    let mut residuals = centred_target(target, n_samples)?;
 
     let n_train = ((n_samples as f32 * config.subsample_rate).round() as usize)
-        .max(2 * config.min_samples_leaf);
+        .max(2 * config.min_samples_leaf)
+        .min(n_samples);
     let n_oob = n_samples - n_train;
 
     let mut sample_indices: Vec<u32> = (0..n_samples as u32).collect();
@@ -4205,15 +4239,18 @@ pub struct ScenicSetup<'a, S: SingleCellReading> {
 /// * `reader` - Reader over the sparse gene expression store.
 /// * `cell_indices` - Indices of the active cells.
 /// * `tf_indices` - Transcription-factor gene indices, without duplicates.
+/// * `scenic_params` - The SCENIC parameters.
 /// * `verbose` - `0` -> silent, `1` -> normal, `2` -> detailed.
 ///
 /// ### Returns
 ///
-/// A populated [`ScenicSetup`] on success.
+/// A populated [`ScenicSetup`], or [`ScErrors::ScenicTooFewCells`] when no
+/// tree could split.
 pub fn scenic_common_setup<'a, S: SingleCellReading>(
     reader: &'a S,
     cell_indices: &[usize],
     tf_indices: &[usize],
+    scenic_params: &ScenicParams,
     verbose: usize,
 ) -> Result<ScenicSetup<'a, S>, ScErrors> {
     let verbosity = parse_verbosity_level(verbose);
@@ -4221,6 +4258,14 @@ pub fn scenic_common_setup<'a, S: SingleCellReading>(
     let start_total = Instant::now();
     let cell_set: IndexSet<u32> = cell_indices.iter().map(|&x| x as u32).collect();
     let n_cells = cell_set.len();
+
+    let min_samples_leaf = scenic_params.regression_learner.min_samples_leaf();
+    if n_cells < 2 * min_samples_leaf {
+        return Err(ScErrors::ScenicTooFewCells {
+            n_cells,
+            min_samples_leaf,
+        });
+    }
 
     let start_reading = Instant::now();
 
@@ -4354,7 +4399,7 @@ pub fn run_scenic_grn<S: SingleCellReading>(
     seed: usize,
     verbose: usize,
 ) -> Result<Mat<f32>, ScErrors> {
-    let setup = scenic_common_setup(reader, cell_indices, tf_indices, verbose)?;
+    let setup = scenic_common_setup(reader, cell_indices, tf_indices, scenic_params, verbose)?;
     let n_genes = gene_indices.len();
 
     match &scenic_params.regression_learner {
@@ -4435,7 +4480,7 @@ pub fn run_scenic_grn_streaming<S: SingleCellReading>(
     seed: usize,
     verbose: usize,
 ) -> Result<Mat<f32>, ScErrors> {
-    let setup = scenic_common_setup(reader, cell_indices, tf_indices, verbose)?;
+    let setup = scenic_common_setup(reader, cell_indices, tf_indices, scenic_params, verbose)?;
     let n_genes = gene_indices.len();
 
     match &scenic_params.regression_learner {
@@ -5278,5 +5323,61 @@ mod tests {
         drop_self_importance(&mut imp, &[7, 3, 9], &tf_columns);
         let got: Vec<[f32; 2]> = (0..3).map(|i| [imp[(i, 0)], imp[(i, 1)]]).collect();
         assert_eq!(got, [[0.0, 1.0], [0.5, 0.5], [0.0, 0.0]]);
+    }
+
+    // ---- too few cells ----
+
+    /// Below `2 * min_samples_leaf` cells every learner errors, on both drivers.
+    #[test]
+    fn too_few_cells_is_an_error() {
+        let (counts, indices) = (vec![1u32; 60 * 2], [0u32, 1].repeat(60));
+        let matrix = InMemoryCounts::new(
+            &counts,
+            &indices,
+            (0..=60).map(|c| 2 * c).collect(),
+            true,
+            (60, 2),
+            NormLayer::Derived { target_size: 1e4 },
+            None,
+        )
+        .unwrap();
+        let cells: Vec<usize> = (0..60).collect();
+        for learner in ["randomforest", "extratrees", "grnboost2"] {
+            let params = ScenicParams {
+                regression_learner: parse_regression_learner(learner).unwrap(),
+                ..Default::default()
+            };
+            for run in [run_scenic_grn, run_scenic_grn_streaming] {
+                let res = run(&matrix.genes(), &cells, &[1], &[0], &params, 42, 0);
+                assert!(
+                    matches!(
+                        res,
+                        Err(ScErrors::ScenicTooFewCells {
+                            n_cells: 60,
+                            min_samples_leaf: 50
+                        })
+                    ),
+                    "{learner}"
+                );
+            }
+        }
+    }
+
+    /// The public fits clamp the training set to the cells there are.
+    #[test]
+    fn grnboost2_fits_survive_too_few_cells() {
+        let x = QuantisedStore::from_raw((0..60).collect(), 60, 1);
+        let cells: Vec<usize> = (0..60).collect();
+        let values: Vec<f32> = cells.iter().map(|&c| c as f32).collect();
+        let target = SparseAxis::<u32, f32>::new_csc(cells, Vec::new(), Some(values), 60);
+        let config = GradientBoostingConfig::default();
+        assert_eq!(
+            fit_grnboost2_sampled(&target, &x, 60, &config, 1).unwrap(),
+            [0.0]
+        );
+        assert_eq!(
+            fit_grnboost2_full_hist(&target, &x, 60, &config, 1).unwrap(),
+            [0.0]
+        );
     }
 }

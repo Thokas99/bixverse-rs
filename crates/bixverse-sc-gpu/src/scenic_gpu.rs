@@ -4948,7 +4948,7 @@ where
     }
 
     let verbosity = parse_verbosity_level(verbose);
-    let setup = scenic_common_setup(reader, cell_indices, tf_indices, verbose)?;
+    let setup = scenic_common_setup(reader, cell_indices, tf_indices, scenic_params, verbose)?;
     let n_genes = gene_indices.len();
 
     let n_multi_output = scenic_params
@@ -5114,7 +5114,7 @@ where
     }
 
     let verbosity = parse_verbosity_level(verbose);
-    let setup = scenic_common_setup(reader, cell_indices, tf_indices, verbose)?;
+    let setup = scenic_common_setup(reader, cell_indices, tf_indices, scenic_params, verbose)?;
     let n_genes = gene_indices.len();
 
     let n_multi_output = scenic_params
