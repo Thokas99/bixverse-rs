@@ -197,6 +197,7 @@ fn _bixverse(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(pathways::mc_vision_autocor, m)?,
         wrap_pyfunction!(pathways::lm_activity, m)?,
         wrap_pyfunction!(pathways::mc_lm_activity, m)?,
+        wrap_pyfunction!(pathways::lm_activity_mat, m)?,
         wrap_pyfunction!(pathways::hotspot_autocor, m)?,
         wrap_pyfunction!(pathways::hotspot_gene_cor, m)?,
         wrap_pyfunction!(pathways::mc_hotspot_autocor, m)?,

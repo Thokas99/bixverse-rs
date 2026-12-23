@@ -1115,6 +1115,11 @@ def lm_activity(
     params: dict[str, object],
     verbose: int = 1,
 ) -> dict[str, Any]: ...
+def lm_activity_mat(
+    mat: np.ndarray,
+    net: list[tuple[np.ndarray, np.ndarray]],
+    params: dict[str, object],
+) -> dict[str, Any]: ...
 def mc_lm_activity(
     raw: np.ndarray,
     norm: np.ndarray,
