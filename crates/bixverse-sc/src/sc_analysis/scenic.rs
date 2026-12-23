@@ -1704,8 +1704,7 @@ impl NodeHistograms {
     /// * `n_samples` - Number of training samples in this node.
     /// * `min_samples_leaf` - Minimum samples per child.
     /// * `n_features_split` - Features to evaluate; `0` means all.
-    /// * `feat_buf` - Scratch buffer for feature permutation (length >=
-    ///   n_features).
+    /// * `feat_buf` - Candidate feature columns, permuted in place.
     /// * `rng` - RNG for feature subsampling.
     ///
     /// ### Returns
@@ -1722,7 +1721,8 @@ impl NodeHistograms {
         feat_buf: &mut [usize],
         rng: &mut SmallRng,
     ) -> Option<GbmSplitInfo> {
-        let n_features = self.n_features;
+        // candidates are the entries of `feat_buf`, which may omit a column
+        let n_features = self.n_features.min(feat_buf.len());
         let k_feats = if n_features_split == 0 || n_features_split >= n_features {
             n_features
         } else {
@@ -2374,7 +2374,7 @@ fn build_gbm_node_sampled(
         return;
     }
 
-    let n_features = x.n_features;
+    let n_features = bufs.feat_buf.len();
     let k_feats = sample_features(&mut bufs.feat_buf, n_features, n_features_split, rng);
 
     let mut best_score = 0.0f32;
@@ -2525,6 +2525,31 @@ pub fn fit_grnboost2_full_hist(
     config: &GradientBoostingConfig,
     seed: usize,
 ) -> Result<Vec<f32>, ScErrors> {
+    gbm_full_hist(target, feature_matrix, n_samples, config, None, seed)
+}
+
+/// [`fit_grnboost2_full_hist`] without `self_feature` among the predictors.
+///
+/// ### Params
+///
+/// * `target` - Sparse target gene expression column.
+/// * `feature_matrix` - Quantised TF feature store.
+/// * `n_samples` - Number of cells.
+/// * `config` - GBM configuration.
+/// * `self_feature` - Column of the target itself, if it is a TF.
+/// * `seed` - Base seed for reproducibility.
+///
+/// ### Returns
+///
+/// Normalised importance vector over all feature columns; `self_feature` is 0.
+fn gbm_full_hist(
+    target: &SparseAxis<u32, f32>,
+    feature_matrix: &QuantisedStore,
+    n_samples: usize,
+    config: &GradientBoostingConfig,
+    self_feature: Option<usize>,
+    seed: usize,
+) -> Result<Vec<f32>, ScErrors> {
     let n_features = feature_matrix.n_features;
     let pool_capacity = 2 * config.max_depth + 3;
 
@@ -2542,6 +2567,7 @@ pub fn fit_grnboost2_full_hist(
     let mut importances = vec![0.0f32; n_features];
     let mut early_stop = EarlyStopMonitor::new(config.early_stop_window);
     let mut scratch = GbmScratch::new(n_features, n_samples);
+    scratch.feat_buf.retain(|&f| Some(f) != self_feature);
     let mut pool = HistogramPool::new(pool_capacity, n_features);
 
     for tree_idx in 0..config.n_trees_max {
@@ -2624,8 +2650,34 @@ pub fn fit_grnboost2_sampled(
     config: &GradientBoostingConfig,
     seed: usize,
 ) -> Result<Vec<f32>, ScErrors> {
+    gbm_sampled(target, feature_matrix, n_samples, config, None, seed)
+}
+
+/// [`fit_grnboost2_sampled`] without `self_feature` among the predictors.
+///
+/// ### Params
+///
+/// * `target` - Sparse target gene expression column.
+/// * `feature_matrix` - Quantised TF feature store.
+/// * `n_samples` - Number of cells.
+/// * `config` - GBM configuration.
+/// * `self_feature` - Column of the target itself, if it is a TF.
+/// * `seed` - Base seed for reproducibility.
+///
+/// ### Returns
+///
+/// Normalised importance vector over all feature columns; `self_feature` is 0.
+fn gbm_sampled(
+    target: &SparseAxis<u32, f32>,
+    feature_matrix: &QuantisedStore,
+    n_samples: usize,
+    config: &GradientBoostingConfig,
+    self_feature: Option<usize>,
+    seed: usize,
+) -> Result<Vec<f32>, ScErrors> {
     let n_features = feature_matrix.n_features;
-    let n_features_split = resolve_n_features_split(config.n_features_split, n_features);
+    let n_candidates = n_features - usize::from(self_feature.is_some());
+    let n_features_split = resolve_n_features_split(config.n_features_split, n_candidates);
 
     let mut residuals = vec![0.0f32; n_samples];
     let (indices, values) = target.get_indices_data_2()?;
@@ -2641,6 +2693,7 @@ pub fn fit_grnboost2_sampled(
     let mut importances = vec![0.0f32; n_features];
     let mut early_stop = EarlyStopMonitor::new(config.early_stop_window);
     let mut bufs = SampledGbmScratch::new(n_features, n_samples);
+    bufs.feat_buf.retain(|&f| Some(f) != self_feature);
 
     for tree_idx in 0..config.n_trees_max {
         let mut rng = SmallRng::seed_from_u64(tree_seed(seed, tree_idx));
@@ -2719,10 +2772,50 @@ pub fn fit_grnboost2_sparse(
     config: &GradientBoostingConfig,
     seed: usize,
 ) -> Result<Vec<f32>, ScErrors> {
+    gbm_fit(target, feature_matrix, n_samples, config, None, seed)
+}
+
+/// [`fit_grnboost2_sparse`] without `self_feature` among the predictors, for a
+/// target that is itself one of the TFs.
+///
+/// ### Params
+///
+/// * `target` - Sparse target gene expression column.
+/// * `feature_matrix` - Quantised TF feature store.
+/// * `n_samples` - Number of cells.
+/// * `config` - GBM configuration.
+/// * `self_feature` - Column of the target itself, if it is a TF.
+/// * `seed` - Base seed for reproducibility.
+///
+/// ### Returns
+///
+/// Normalised importance vector over all feature columns; `self_feature` is 0.
+fn gbm_fit(
+    target: &SparseAxis<u32, f32>,
+    feature_matrix: &QuantisedStore,
+    n_samples: usize,
+    config: &GradientBoostingConfig,
+    self_feature: Option<usize>,
+    seed: usize,
+) -> Result<Vec<f32>, ScErrors> {
     if n_samples >= GBM_SUBTRACTION_CELL_THRESHOLD {
-        fit_grnboost2_full_hist(target, feature_matrix, n_samples, config, seed)
+        gbm_full_hist(
+            target,
+            feature_matrix,
+            n_samples,
+            config,
+            self_feature,
+            seed,
+        )
     } else {
-        fit_grnboost2_sampled(target, feature_matrix, n_samples, config, seed)
+        gbm_sampled(
+            target,
+            feature_matrix,
+            n_samples,
+            config,
+            self_feature,
+            seed,
+        )
     }
 }
 
@@ -3059,6 +3152,38 @@ pub fn batch_genes<S: SingleCellReading>(
     }
 }
 
+/// Remove each TF's importance for itself and rescale its row to the old sum.
+///
+/// A batch of targets shares its trees, so a tree ensemble cannot leave one
+/// target's own column out at fit. A gene's expression predicts itself, so its
+/// score is dropped afterwards instead.
+///
+/// ### Params
+///
+/// * `importance` - `(n_genes, n_tfs)` importance matrix, changed in place.
+/// * `gene_indices` - Gene of each row.
+/// * `tf_columns` - Column of each TF gene.
+pub fn drop_self_importance(
+    importance: &mut Mat<f32>,
+    gene_indices: &[usize],
+    tf_columns: &FxHashMap<usize, usize>,
+) {
+    for (row, gene) in gene_indices.iter().enumerate() {
+        let Some(&col) = tf_columns.get(gene) else {
+            continue;
+        };
+        let own = importance[(row, col)];
+        importance[(row, col)] = 0.0;
+        let rest: f32 = (0..importance.ncols()).map(|c| importance[(row, c)]).sum();
+        if own > 0.0 && rest > 0.0 {
+            let scale = (own + rest) / rest;
+            for c in 0..importance.ncols() {
+                importance[(row, c)] *= scale;
+            }
+        }
+    }
+}
+
 /////////////////////
 // Fit type choice //
 /////////////////////
@@ -3307,6 +3432,7 @@ fn run_scenic_multi_output<S: SingleCellReading>(
 /// * `verbose` - If `0` -> silent or `1` for normal verbosity, `2` for detailed
 ///   verbosity.
 /// * `start_total` - Timer from the top-level call for elapsed reporting.
+/// * `tf_columns` - Feature column of each TF gene.
 ///
 /// ### Returns
 ///
@@ -3320,6 +3446,7 @@ fn run_scenic_gbm<S: SingleCellReading>(
     tf_data: &QuantisedStore,
     n_cells: usize,
     n_tfs: usize,
+    tf_columns: &FxHashMap<usize, usize>,
     n_genes: usize,
     config: &GradientBoostingConfig,
     seed: usize,
@@ -3376,7 +3503,8 @@ fn run_scenic_gbm<S: SingleCellReading>(
         .enumerate()
         .map(|(gene_idx, target)| {
             let gene_seed = seed.wrapping_add(gene_idx.wrapping_mul(2654435761));
-            let imp = fit_grnboost2_sparse(target, tf_data, n_cells, config, gene_seed)?;
+            let self_feature = tf_columns.get(&gene_indices[gene_idx]).copied();
+            let imp = gbm_fit(target, tf_data, n_cells, config, self_feature, gene_seed)?;
 
             if verbosity.normal_verbosity() {
                 let done = genes_done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -3617,6 +3745,7 @@ fn run_scenic_multi_output_streaming<S: SingleCellReading>(
 /// * `verbose` - If `0` -> silent or `1` for normal verbosity, `2` for detailed
 ///   verbosity.
 /// * `start_total` - Timer from the top-level call for elapsed reporting.
+/// * `tf_columns` - Feature column of each TF gene.
 ///
 /// ### Returns
 ///
@@ -3630,6 +3759,7 @@ fn run_scenic_gbm_streaming<S: SingleCellReading>(
     tf_data: &QuantisedStore,
     n_cells: usize,
     n_tfs: usize,
+    tf_columns: &FxHashMap<usize, usize>,
     n_genes: usize,
     config: &GradientBoostingConfig,
     seed: usize,
@@ -3681,7 +3811,8 @@ fn run_scenic_gbm_streaming<S: SingleCellReading>(
             .map(|(local_idx, target)| {
                 let gene_seed =
                     seed.wrapping_add((global_gene_offset + local_idx).wrapping_mul(2654435761));
-                let imp = fit_grnboost2_sparse(target, tf_data, n_cells, config, gene_seed)?;
+                let self_feature = tf_columns.get(&io_chunk[local_idx]).copied();
+                let imp = gbm_fit(target, tf_data, n_cells, config, self_feature, gene_seed)?;
 
                 if verbosity.detailed_verbosity() && n_genes_this_chunk >= 4 {
                     let done = genes_done.fetch_add(1, Ordering::Relaxed) + 1;
@@ -4046,6 +4177,7 @@ pub fn importance_threshold_links(
 /// * `tf_data` - Quantised TF feature store (`u8` columns, column-major).
 /// * `n_cells` - Number of active cells.
 /// * `n_tfs` - Number of TFs (features).
+/// * `tf_columns` - Column of each TF gene in `tf_data`.
 /// * `start_total` - Wall-clock timer started at the top of the call.
 pub struct ScenicSetup<'a, S: SingleCellReading> {
     /// Open reader over the sparse expression file.
@@ -4058,6 +4190,8 @@ pub struct ScenicSetup<'a, S: SingleCellReading> {
     pub n_cells: usize,
     /// Number of TFs (features).
     pub n_tfs: usize,
+    /// Column of each TF gene in `tf_data`, so a target can leave itself out.
+    pub tf_columns: FxHashMap<usize, usize>,
     /// Wall-clock timer started at the top of the call.
     pub start_total: Instant,
 }
@@ -4070,7 +4204,7 @@ pub struct ScenicSetup<'a, S: SingleCellReading> {
 ///
 /// * `reader` - Reader over the sparse gene expression store.
 /// * `cell_indices` - Indices of the active cells.
-/// * `tf_indices` - Transcription-factor gene indices.
+/// * `tf_indices` - Transcription-factor gene indices, without duplicates.
 /// * `verbose` - `0` -> silent, `1` -> normal, `2` -> detailed.
 ///
 /// ### Returns
@@ -4111,6 +4245,11 @@ pub fn scenic_common_setup<'a, S: SingleCellReading>(
         tf_data,
         n_cells,
         n_tfs,
+        tf_columns: tf_indices
+            .iter()
+            .enumerate()
+            .map(|(j, &g)| (g, j))
+            .collect(),
         start_total,
     })
 }
@@ -4180,7 +4319,7 @@ pub fn scenic_gene_filter<S: SingleCellReading>(
 /// * `reader` - Reader over the sparse gene expression store.
 /// * `cell_indices` - Indices of cells to use.
 /// * `gene_indices` - Target gene indices.
-/// * `tf_indices` - Transcription factor gene indices (predictors).
+/// * `tf_indices` - Transcription factor gene indices (predictors), no duplicates.
 /// * `scenic_params` - Reference to the SCENIC parameters.
 /// * `seed` - Base random seed for reproducibility.
 /// * `verbose` - If `0` -> silent or `1` for normal verbosity, `2` for detailed
@@ -4226,26 +4365,31 @@ pub fn run_scenic_grn<S: SingleCellReading>(
             &setup.tf_data,
             setup.n_cells,
             setup.n_tfs,
+            &setup.tf_columns,
             n_genes,
             gbm_config,
             seed,
             verbose,
             setup.start_total,
         ),
-        _ => run_scenic_multi_output(
-            setup.reader,
-            &setup.cell_set,
-            cell_indices,
-            gene_indices,
-            &setup.tf_data,
-            setup.n_cells,
-            setup.n_tfs,
-            n_genes,
-            scenic_params,
-            seed,
-            verbose,
-            setup.start_total,
-        ),
+        _ => {
+            let mut importance = run_scenic_multi_output(
+                setup.reader,
+                &setup.cell_set,
+                cell_indices,
+                gene_indices,
+                &setup.tf_data,
+                setup.n_cells,
+                setup.n_tfs,
+                n_genes,
+                scenic_params,
+                seed,
+                verbose,
+                setup.start_total,
+            )?;
+            drop_self_importance(&mut importance, gene_indices, &setup.tf_columns);
+            Ok(importance)
+        }
     }
 }
 
@@ -4257,7 +4401,7 @@ pub fn run_scenic_grn<S: SingleCellReading>(
 /// * `reader` - Reader over the sparse gene expression store.
 /// * `cell_indices` - Indices of cells to use.
 /// * `gene_indices` - Target gene indices.
-/// * `tf_indices` - Transcription factor gene indices (predictors).
+/// * `tf_indices` - Transcription factor gene indices (predictors), no duplicates.
 /// * `scenic_params` - Reference to the SCENIC parameters.
 /// * `seed` - Base random seed for reproducibility.
 /// * `verbose` - If `0` -> silent or `1` for normal verbosity, `2` for detailed
@@ -4302,26 +4446,31 @@ pub fn run_scenic_grn_streaming<S: SingleCellReading>(
             &setup.tf_data,
             setup.n_cells,
             setup.n_tfs,
+            &setup.tf_columns,
             n_genes,
             gbm_config,
             seed,
             verbose,
             setup.start_total,
         ),
-        _ => run_scenic_multi_output_streaming(
-            setup.reader,
-            &setup.cell_set,
-            cell_indices,
-            gene_indices,
-            &setup.tf_data,
-            setup.n_cells,
-            setup.n_tfs,
-            n_genes,
-            scenic_params,
-            seed,
-            verbose,
-            setup.start_total,
-        ),
+        _ => {
+            let mut importance = run_scenic_multi_output_streaming(
+                setup.reader,
+                &setup.cell_set,
+                cell_indices,
+                gene_indices,
+                &setup.tf_data,
+                setup.n_cells,
+                setup.n_tfs,
+                n_genes,
+                scenic_params,
+                seed,
+                verbose,
+                setup.start_total,
+            )?;
+            drop_self_importance(&mut importance, gene_indices, &setup.tf_columns);
+            Ok(importance)
+        }
     }
 }
 
@@ -4332,6 +4481,7 @@ pub fn run_scenic_grn_streaming<S: SingleCellReading>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bixverse_sc_data::store::in_memory::{InMemoryCounts, NormLayer};
 
     /// Variance is recovered from the running sum and sum of squares, with no second pass.
     #[test]
@@ -4972,5 +5122,161 @@ mod tests {
         let _ = pool.acquire();
         let _ = pool.acquire();
         let _ = pool.acquire(); // should panic
+    }
+
+    // ---- a TF never predicts itself ----
+
+    /// Genes 0..3 are TFs, listed out of order so that column and gene id differ.
+    /// Gene 1 and gene 3 follow gene 0, gene 4 follows gene 2.
+    const SELF_TFS: [usize; 3] = [2, 0, 1];
+
+    /// TF importances for `genes`, run through the public entry points.
+    fn run_self_fixture(
+        n_cells: usize,
+        learner: RegressionLearner,
+        streaming: bool,
+        genes: &[usize],
+        tfs: &[usize],
+    ) -> Mat<f32> {
+        let mut rng = SmallRng::seed_from_u64(1);
+        let (mut counts, mut indices, mut indptr) = (Vec::<u32>::new(), Vec::new(), vec![0]);
+        for _ in 0..n_cells {
+            let a = rng.random_range(0..20u32);
+            let b = rng.random_range(0..20u32);
+            let noisy_a = a + rng.random_range(0..4u32);
+            let row = [a, noisy_a, b, a + rng.random_range(0..4u32), b + 1];
+            for (g, &v) in row.iter().enumerate() {
+                if v > 0 {
+                    counts.push(v);
+                    indices.push(g as u32);
+                }
+            }
+            indptr.push(counts.len());
+        }
+        let norm: Vec<f32> = counts.iter().map(|&v| (v as f32).ln_1p()).collect();
+        let matrix = InMemoryCounts::new(
+            &counts,
+            &indices,
+            indptr,
+            true,
+            (n_cells, 5),
+            NormLayer::Stored(&norm),
+            None,
+        )
+        .unwrap();
+        let params = ScenicParams {
+            regression_learner: learner,
+            gene_batch_strategy: "random".to_string(),
+            ..ScenicParams::default()
+        };
+        let cells: Vec<usize> = (0..n_cells).collect();
+        let run = if streaming {
+            run_scenic_grn_streaming
+        } else {
+            run_scenic_grn
+        };
+        run(&matrix.genes(), &cells, genes, tfs, &params, 42, 0).unwrap()
+    }
+
+    /// Importance of a TF on itself is zero and the real driver comes first.
+    fn assert_no_self_prediction(imp: &Mat<f32>, label: &str) {
+        for (col, &tf) in SELF_TFS.iter().enumerate() {
+            assert_eq!(imp[(tf, col)], 0.0, "{label}: TF {tf} predicts itself");
+        }
+        assert!(
+            imp[(1, 1)] > imp[(1, 0)],
+            "{label}: driver of gene 1 is not on top"
+        );
+        assert!(imp[(3, 1)] > 0.0, "{label}: non-TF target lost its driver");
+    }
+
+    /// GRNBoost2 leaves the target out at fit, so a TF's row must match the row
+    /// of a run without that TF.
+    fn assert_as_if_absent(n_cells: usize, learner: &RegressionLearner, streaming: bool) {
+        for &tf in &SELF_TFS {
+            let rest: Vec<usize> = SELF_TFS.iter().copied().filter(|&g| g != tf).collect();
+            let run =
+                |tfs: &[usize]| run_self_fixture(n_cells, learner.clone(), streaming, &[tf], tfs);
+            let (with, without) = (run(&SELF_TFS), run(&rest));
+            let kept: Vec<f32> = (0..SELF_TFS.len())
+                .filter(|&c| SELF_TFS[c] != tf)
+                .map(|c| with[(0, c)])
+                .collect();
+            let expected: Vec<f32> = (0..rest.len()).map(|c| without[(0, c)]).collect();
+            assert_eq!(
+                kept, expected,
+                "TF {tf} still sees itself, streaming={streaming}"
+            );
+        }
+    }
+
+    /// Without its own score, a TF row still sums to one.
+    fn assert_rows_sum_to_one(imp: &Mat<f32>, label: &str) {
+        for &tf in &SELF_TFS {
+            let sum: f32 = (0..SELF_TFS.len()).map(|c| imp[(tf, c)]).sum();
+            assert!(
+                (sum - 1.0).abs() < 1e-4,
+                "{label}: TF {tf} row sums to {sum}"
+            );
+        }
+    }
+
+    /// No learner reports a TF as its own regulator; GRNBoost2 never sees it.
+    #[test]
+    fn tf_target_never_predicts_itself() {
+        let learners = [
+            RegressionLearner::RandomForest(RandomForestConfig {
+                n_trees: 50,
+                n_features_split: 3,
+                ..Default::default()
+            }),
+            RegressionLearner::ExtraTrees(ExtraTreesConfig {
+                n_trees: 50,
+                n_features_split: 3,
+                ..Default::default()
+            }),
+            RegressionLearner::GradientBoosting(GradientBoostingConfig {
+                n_trees_max: 50,
+                n_features_split: 3,
+                ..Default::default()
+            }),
+        ];
+        for learner in learners {
+            for streaming in [false, true] {
+                let genes = [0, 1, 2, 3, 4];
+                let imp = run_self_fixture(500, learner.clone(), streaming, &genes, &SELF_TFS);
+                let label = format!("{learner:?} streaming={streaming}");
+                assert_no_self_prediction(&imp, &label);
+                assert_rows_sum_to_one(&imp, &label);
+                if matches!(learner, RegressionLearner::GradientBoosting(_)) {
+                    assert_as_if_absent(500, &learner, streaming);
+                }
+            }
+        }
+    }
+
+    /// From 10,000 cells GRNBoost2 takes the full-histogram path.
+    #[test]
+    fn tf_target_never_predicts_itself_full_histogram() {
+        let learner = RegressionLearner::GradientBoosting(GradientBoostingConfig {
+            n_trees_max: 20,
+            ..Default::default()
+        });
+        let genes = [0, 1, 2, 3, 4];
+        let imp = run_self_fixture(10_000, learner.clone(), false, &genes, &SELF_TFS);
+        assert_no_self_prediction(&imp, "GRNBoost2 full histogram");
+        assert_as_if_absent(10_000, &learner, false);
+    }
+
+    /// Rows follow `gene_indices`, and a row with nothing else stays at zero.
+    #[test]
+    fn drop_self_importance_follows_row_order() {
+        let rows = [[0.75f32, 0.25], [0.5, 0.5], [0.0, 1.0]];
+        let mut imp = Mat::from_fn(3, 2, |i, j| rows[i][j]);
+        let tf_columns: FxHashMap<usize, usize> = [(7, 0), (9, 1)].into_iter().collect();
+        // gene 7 is the TF in column 0, gene 3 is no TF, gene 9 is the TF in column 1
+        drop_self_importance(&mut imp, &[7, 3, 9], &tf_columns);
+        let got: Vec<[f32; 2]> = (0..3).map(|i| [imp[(i, 0)], imp[(i, 1)]]).collect();
+        assert_eq!(got, [[0.0, 1.0], [0.5, 0.5], [0.0, 0.0]]);
     }
 }

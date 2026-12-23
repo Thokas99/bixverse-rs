@@ -5060,13 +5060,15 @@ where
         );
     }
 
-    Ok(Mat::from_fn(n_genes, setup.n_tfs, |i, j| {
+    let mut importance = Mat::from_fn(n_genes, setup.n_tfs, |i, j| {
         if j < importance_scores[i].len() {
             importance_scores[i][j]
         } else {
             0.0
         }
-    }))
+    });
+    drop_self_importance(&mut importance, gene_indices, &setup.tf_columns);
+    Ok(importance)
 }
 
 /// GPU equivalent of [`run_scenic_grn_streaming`]: reads target genes in I/O
@@ -5256,13 +5258,15 @@ where
         );
     }
 
-    Ok(Mat::from_fn(n_genes, setup.n_tfs, |i, j| {
+    let mut importance = Mat::from_fn(n_genes, setup.n_tfs, |i, j| {
         if j < importance_scores[i].len() {
             importance_scores[i][j]
         } else {
             0.0
         }
-    }))
+    });
+    drop_self_importance(&mut importance, gene_indices, &setup.tf_columns);
+    Ok(importance)
 }
 
 ///////////
