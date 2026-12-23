@@ -68,8 +68,11 @@ impl Default for ScenicGpuParams {
 /// Number of quantisation bins.
 const N_BINS: u32 = 256;
 
-/// Default wave size.
-const DEFAULT_WAVE_SIZE: usize = 32;
+/// Trees fitted side by side when memory allows. Every level costs a fixed
+/// number of launches per wave, so wide waves spread that over more trees. Held
+/// back from going wider still because it also sets how long one dispatch runs,
+/// and drivers kill dispatches that run for too long.
+const DEFAULT_WAVE_SIZE: usize = 64;
 
 /// Upper bound on planes per workgroup. Sizes the scan-offset scratch in
 /// [`accumulate_split_stats_et()`] and gates `plane_compact_viable`. Workgroups
@@ -120,6 +123,14 @@ const GATHER_UNROLL: u32 = 8;
 /// spreads over the device, large enough that adding the blocks up stays
 /// cheap. Not tuned.
 const ROOT_BLOCK: u32 = 1024;
+
+/// Samples each thread tests per compaction tile in
+/// [`accumulate_split_stats_et()`]. Every tile costs a plane scan and two
+/// barriers whatever its size.
+const ET_TILE: u32 = 2;
+
+/// Slots of the ExtraTrees compaction buffer: two tiles, like [`COMPACT_SLOTS`].
+const ET_COMPACT_SLOTS: u32 = 2 * ET_TILE * WORKGROUP_128;
 
 /// Sentinel for "no node" / "no valid split" / "no child" in the u32-typed
 /// device buffers (`split_feature`, `sample_to_node`, `left_child_id`,
@@ -1308,8 +1319,8 @@ pub fn accumulate_split_stats_et(
     }
 
     let mut s_cnt = Shared::<[u32]>::new_slice(WORKGROUP_128 as usize);
-    let mut s_id = Shared::<[u32]>::new_slice(COMPACT_SLOTS as usize);
-    let mut s_mult = Shared::<[u32]>::new_slice(COMPACT_SLOTS as usize);
+    let mut s_id = Shared::<[u32]>::new_slice(ET_COMPACT_SLOTS as usize);
+    let mut s_mult = Shared::<[u32]>::new_slice(ET_COMPACT_SLOTS as usize);
     let mut s_ptot = Shared::<[u32]>::new_slice(MAX_PLANES_PER_CUBE as usize);
     let mut ys = Array::<f32>::new(RF_UNROLL as usize);
     let mut ms = Array::<u32>::new(RF_UNROLL as usize);
@@ -1399,39 +1410,47 @@ pub fn accumulate_split_stats_et(
     }
     let sum_left = n_left <= n_right;
 
+    let mut t_id = Array::<u32>::new(ET_TILE as usize);
+    let mut t_mult = Array::<u32>::new(ET_TILE as usize);
+    let mut t_hit = Array::<u32>::new(ET_TILE as usize);
     let mut acc = 0f32;
     let mut fill = 0u32;
     let mut base: u32 = lo;
     while base < hi {
-        let idx = base + tx;
-        let mut sid = 0u32;
-        let mut mult = 0u32;
-        let mut hit = 0u32;
-        if idx < hi {
-            sid = node_sample_ids[gbase + idx as usize];
-            let is_left = feature_bin(feature_data, feat * n_samples + sid) <= thr;
-            if is_left == sum_left {
-                mult = node_sample_mults[gbase + idx as usize];
-                hit = 1u32;
+        let mut own_hits = 0u32;
+        #[unroll]
+        for u in 0..ET_TILE {
+            let idx = base + u * CUBE_DIM_X + tx;
+            t_id[u as usize] = 0u32;
+            t_mult[u as usize] = 0u32;
+            t_hit[u as usize] = 0u32;
+            if idx < hi {
+                let sid = node_sample_ids[gbase + idx as usize];
+                t_id[u as usize] = sid;
+                let is_left = feature_bin(feature_data, feat * n_samples + sid) <= thr;
+                if is_left == sum_left {
+                    t_mult[u as usize] = node_sample_mults[gbase + idx as usize];
+                    t_hit[u as usize] = 1u32;
+                }
             }
+            own_hits += t_hit[u as usize];
         }
 
-        let mut pos = tx;
         let mut cnt = hi - base;
-        if cnt > CUBE_DIM_X {
-            cnt = CUBE_DIM_X;
+        if cnt > ET_TILE * CUBE_DIM_X {
+            cnt = ET_TILE * CUBE_DIM_X;
         }
         if use_plane {
-            // Workgroup exclusive scan of `hit`: scan within the plane, then
-            // offset by the totals of the planes below.
+            // Workgroup exclusive scan of `own_hits`: scan within the plane,
+            // then offset by the totals of the planes below.
             let plane_id = UNIT_POS_X / PLANE_DIM;
-            let p_excl = plane_exclusive_sum(hit);
-            let p_tot = plane_sum(hit);
+            let p_excl = plane_exclusive_sum(own_hits);
+            let p_tot = plane_sum(own_hits);
             if UNIT_POS_PLANE == 0u32 {
                 s_ptot[plane_id as usize] = p_tot;
             }
             sync_cube();
-            pos = p_excl;
+            let mut pos = fill + p_excl;
             cnt = 0u32;
             let mut i = 0u32;
             while i < CUBE_DIM_X / PLANE_DIM {
@@ -1442,20 +1461,32 @@ pub fn accumulate_split_stats_et(
                 cnt += t;
                 i += 1u32;
             }
-        } else if idx < hi {
-            hit = 1u32;
-        }
-        if hit == 1u32 {
-            s_id[(fill + pos) as usize] = sid;
-            s_mult[(fill + pos) as usize] = mult;
+            #[unroll]
+            for u in 0..ET_TILE {
+                if t_hit[u as usize] == 1u32 {
+                    s_id[pos as usize] = t_id[u as usize];
+                    s_mult[pos as usize] = t_mult[u as usize];
+                    pos += 1u32;
+                }
+            }
+        } else {
+            // Without a scan every sample is kept, misses at multiplicity 0.
+            #[unroll]
+            for u in 0..ET_TILE {
+                let at = u * CUBE_DIM_X + tx;
+                if base + at < hi {
+                    s_id[(fill + at) as usize] = t_id[u as usize];
+                    s_mult[(fill + at) as usize] = t_mult[u as usize];
+                }
+            }
         }
         sync_cube();
         fill += cnt;
-        base += CUBE_DIM_X;
+        base += ET_TILE * CUBE_DIM_X;
 
         // Drained only once a whole tile might no longer fit, which keeps the
         // unrolled body busy when few samples match.
-        if fill >= CUBE_DIM_X || base >= hi {
+        if fill >= ET_TILE * CUBE_DIM_X || base >= hi {
             if tx < n_targets {
                 let mut i = 0u32;
                 while i + (RF_UNROLL - 1u32) < fill {
