@@ -1374,6 +1374,25 @@ def spectra_score_mc(
     gene_block: int = 1024,
     refit: bool = True,
 ) -> dict[str, Any]: ...
+def nmf_usage_test(
+    usage: np.ndarray,
+    sample: np.ndarray,
+    sample_group: np.ndarray,
+    sample_pair: np.ndarray | None,
+    n_perm: int,
+    clr: bool,
+    seed: int,
+) -> dict[str, Any]: ...
+def nmf_match_programs(a: np.ndarray, b: np.ndarray) -> dict[str, Any]: ...
+def nmf_meta_programs(
+    scores: list[np.ndarray],
+    top_genes: int,
+    intra_min: int,
+    intra_max: int,
+    inter_min: int,
+    min_overlap: int,
+    min_group_size: int,
+) -> dict[str, Any]: ...
 def adt_clr(counts: np.ndarray, seurat_clr: bool) -> np.ndarray: ...
 def dsb(
     raw: np.ndarray,

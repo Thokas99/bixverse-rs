@@ -18,6 +18,7 @@ use faer::{Mat, MatRef, Side};
 use crate::prelude::*;
 use bixverse_core::core::math::linear_algebra::nnls_gram;
 use bixverse_core::core::math::sparse::{RowBlock, accumulate_rows};
+use bixverse_methods::methods::nmf_programs::top_n;
 use bixverse_sc_data::store::chunk::{INDEX_DROPPED, gene_subset_map};
 
 /// Scale of the TPM layer: counts divided by the library size, times a million.
@@ -174,28 +175,6 @@ fn symmetric_pinv(gram: MatRef<f64>) -> Result<(Mat<f64>, usize), ScErrors> {
         }
     }
     Ok((pinv, rank))
-}
-
-/// Indices of the `n` largest values, best first.
-///
-/// ### Params
-///
-/// * `values` - Scores.
-/// * `n` - How many to keep, clamped to the length.
-///
-/// ### Returns
-///
-/// Indices into `values`; ties break towards the lower index.
-fn top_n(values: &[f64], n: usize) -> Vec<usize> {
-    let n = n.min(values.len());
-    let by_value = |a: &usize, b: &usize| values[*b].total_cmp(&values[*a]).then(a.cmp(b));
-    let mut idx: Vec<usize> = (0..values.len()).collect();
-    if n > 0 && n < idx.len() {
-        idx.select_nth_unstable_by(n - 1, by_value);
-    }
-    idx.truncate(n);
-    idx.sort_by(by_value);
-    idx
 }
 
 /// Gram matrix `A' A` of `k` neighbouring columns of a row-major buffer.

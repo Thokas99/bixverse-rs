@@ -38,6 +38,17 @@ scores = bv.nmf.spectra_score(sc, res)
 bv.nmf.get_top_genes(scores, n=10)
 ```
 
+**Comparing programmes.** `usage_test(sc, res, sample_col, group_col)` asks
+whether a programme is used more in one group of samples than in another, with
+the sample as the replicate. `match_programs(a, b)` pairs the programmes of two
+`spectra_score` results, and `meta_programs` finds the programmes that recur
+across samples that were factorised one by one.
+
+```python
+test = bv.nmf.usage_test(sc, res, "donor", "condition")
+test.table
+```
+
 **Gotchas.** The factorisation uses the normalised counts; pass
 `use_second_layer=False` for the raw ones. The consensus step needs `k` and
 `n_runs` of at least 2 and raises when the restarts do not agree, with a
@@ -50,10 +61,13 @@ cell space and gets expensive past 20,000 cells. Indices are 0-based, the
 
 from bixverse._core.nmf import (
     ConsensusNmfResult,
+    MetaProgramsResult,
     NmfKSweepResult,
     NmfResult,
+    ProgramMatchResult,
     SpectraScoreResult,
     StabilisedNmfResult,
+    UsageTestResult,
     consensus_nmf,
     get_best_run,
     get_data,
@@ -63,18 +77,24 @@ from bixverse._core.nmf import (
     get_stability,
     get_top_genes,
     get_w,
+    match_programs,
+    meta_programs,
     nmf,
     nmf_k_sweep,
     spectra_score,
     stabilised_nmf,
+    usage_test,
 )
 
 __all__ = [
     "ConsensusNmfResult",
+    "MetaProgramsResult",
     "NmfKSweepResult",
     "NmfResult",
+    "ProgramMatchResult",
     "SpectraScoreResult",
     "StabilisedNmfResult",
+    "UsageTestResult",
     "consensus_nmf",
     "get_best_run",
     "get_data",
@@ -84,8 +104,11 @@ __all__ = [
     "get_stability",
     "get_top_genes",
     "get_w",
+    "match_programs",
+    "meta_programs",
     "nmf",
     "nmf_k_sweep",
     "spectra_score",
     "stabilised_nmf",
+    "usage_test",
 ]

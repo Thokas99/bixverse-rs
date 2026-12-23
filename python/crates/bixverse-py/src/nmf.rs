@@ -8,7 +8,9 @@
 //! the Python side flips them, as R's constructors do. A meta cell matrix
 //! crosses as its CSR parts.
 
-use bixverse_sc::prelude::CompressedSparseData2;
+use bixverse_methods::methods::nmf_programs::{MetaProgramParams, match_programs, meta_programs};
+use bixverse_methods::methods::nmf_usage_test::{UsageTestParams, usage_test};
+use bixverse_sc::prelude::{CompressedSparseData2, ScErrors};
 use bixverse_sc::sc_analysis::nmf_sc::{
     nmf_consensus_run_sc, nmf_consensus_run_sparse, nmf_k_sweep_run_sc, nmf_k_sweep_run_sparse,
     nmf_multiple_run_sc, nmf_multiple_run_sparse, nmf_single_run_sc, nmf_single_run_sparse,
@@ -18,8 +20,8 @@ use bixverse_sc::sc_analysis::nmf_scores::{
 };
 use bixverse_sc_data::store::reader::{ParallelSparseReader, SingleCellReading};
 use faer::{Mat, MatRef};
-use numpy::{PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use py_common::convert::{CSlice, csr_from_parts, index_vec, mc_counts};
+use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
+use py_common::convert::{CSlice, csr_from_parts, flat_array, index_vec, mat_f64, mc_counts};
 use py_common::error::BvErr;
 use py_common::results::{
     consensus_params, hals_opts, nmf_consensus_dict, nmf_multi_dict, nmf_single_dict,
@@ -719,4 +721,149 @@ pub fn spectra_score_mc<'py>(
         })
         .map_err(BvErr::from)?;
     program_scores_dict(py, &scores, refitted.as_ref())
+}
+
+/////////////////////////////////
+// Count-free programme steps //
+/////////////////////////////////
+
+/// Test programme usage between two groups of samples
+///
+/// ### Params
+///
+/// * `usage` - `(k, n_cells)` raw usages
+/// * `sample` - 0-based sample of every cell
+/// * `sample_group` - 0 or 1 per sample
+/// * `sample_pair` - 0-based pair of every sample, or `None` if unpaired
+/// * `n_perm` - Largest number of relabellings, 1 to 1,000,000
+/// * `clr` - Test centred log-ratios
+/// * `seed` - Seed of the random relabellings
+///
+/// ### Returns
+///
+/// Dict with `sample_usage` `(samples, k)` and, per programme, `mean_a`,
+/// `mean_b`, `pval`, `qval`, `pval_perm` and `qval_perm`.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn nmf_usage_test<'py>(
+    py: Python<'py>,
+    usage: PyReadonlyArray2<'py, f64>,
+    sample: PyReadonlyArray1<'py, u32>,
+    sample_group: PyReadonlyArray1<'py, u32>,
+    sample_pair: Option<PyReadonlyArray1<'py, u32>>,
+    n_perm: usize,
+    clr: bool,
+    seed: u64,
+) -> PyResult<Bound<'py, PyDict>> {
+    let view = usage_view(&usage)?;
+    let (sample, group) = (index_vec(&sample)?, index_vec(&sample_group)?);
+    let pair = sample_pair.as_ref().map(index_vec).transpose()?;
+    let params = UsageTestParams::new(n_perm, clr, seed);
+    let res = py
+        .detach(|| usage_test(view, &sample, &group, pair.as_deref(), Some(params)))
+        .map_err(|e| BvErr::from(ScErrors::from(e)))?;
+
+    let out = PyDict::new(py);
+    out.set_item("sample_usage", mat_f64(py, &res.sample_usage)?)?;
+    for (name, values) in [
+        ("mean_a", res.mean_a),
+        ("mean_b", res.mean_b),
+        ("pval", res.pval),
+        ("qval", res.qval),
+        ("pval_perm", res.pval_perm),
+        ("qval_perm", res.qval_perm),
+    ] {
+        out.set_item(name, values.into_pyarray(py))?;
+    }
+    Ok(out)
+}
+
+/// Match the programmes of two fits
+///
+/// ### Params
+///
+/// * `a` - `(genes, k_a)` scores
+/// * `b` - `(genes, k_b)` scores on the same genes
+///
+/// ### Returns
+///
+/// Dict with `similarity` `(k_a, k_b)` and `pairs` `(n_pairs, 2)`, 0-based
+/// columns of `a` and `b`.
+#[pyfunction]
+pub fn nmf_match_programs<'py>(
+    py: Python<'py>,
+    a: PyReadonlyArray2<'py, f64>,
+    b: PyReadonlyArray2<'py, f64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (a, b) = (usage_view(&a)?, usage_view(&b)?);
+    let res = py
+        .detach(|| match_programs(a, b))
+        .map_err(|e| BvErr::from(ScErrors::from(e)))?;
+
+    let out = PyDict::new(py);
+    out.set_item("similarity", mat_f64(py, &res.similarity)?)?;
+    let n = res.pairs.len();
+    let flat: Vec<u32> = res
+        .pairs
+        .iter()
+        .flat_map(|&(i, j)| [i as u32, j as u32])
+        .collect();
+    out.set_item("pairs", flat_array(py, flat, n, 2)?)?;
+    Ok(out)
+}
+
+/// Meta-programmes across samples
+///
+/// ### Params
+///
+/// * `scores` - One `(genes, programmes)` array per sample, on the same genes
+/// * `top_genes` - Genes per programme
+/// * `intra_min` - Recurrence within a sample
+/// * `intra_max` - Redundancy within a sample
+/// * `inter_min` - Recurrence in another sample
+/// * `min_overlap` - Overlap that links two programmes
+/// * `min_group_size` - Links a seed must exceed
+///
+/// ### Returns
+///
+/// Dict with, per programme over all samples, `selected` and `label` (-1 for
+/// none), and `genes`, the gene positions of every meta-programme.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn nmf_meta_programs<'py>(
+    py: Python<'py>,
+    scores: Vec<PyReadonlyArray2<'py, f64>>,
+    top_genes: usize,
+    intra_min: usize,
+    intra_max: usize,
+    inter_min: usize,
+    min_overlap: usize,
+    min_group_size: usize,
+) -> PyResult<Bound<'py, PyDict>> {
+    let views = scores
+        .iter()
+        .map(usage_view)
+        .collect::<PyResult<Vec<_>>>()?;
+    let params = MetaProgramParams::new(
+        top_genes,
+        intra_min,
+        intra_max,
+        inter_min,
+        min_overlap,
+        min_group_size,
+    );
+    let res = py
+        .detach(|| meta_programs(&views, Some(params)))
+        .map_err(|e| BvErr::from(ScErrors::from(e)))?;
+
+    let out = PyDict::new(py);
+    out.set_item("selected", res.selected)?;
+    let label: Vec<i64> = res
+        .label
+        .iter()
+        .map(|l| l.map_or(-1, |l| l as i64))
+        .collect();
+    out.set_item("label", label)?;
+    out.set_item("genes", res.genes)?;
+    Ok(out)
 }

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import warnings
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Literal
@@ -28,7 +28,9 @@ import polars as pl
 from beartype import beartype
 
 from bixverse import _bixverse
+from bixverse._core.doublets import _as_character
 from bixverse._core.metacells import MetaCells, csr_args, mc_args
+from bixverse._core.pp import _factor_codes
 from bixverse._core.repr import compact_repr
 from bixverse._core.single_cells import check_rna_counts
 from bixverse._core.subset import ScOrMc
@@ -317,6 +319,90 @@ class SpectraScoreResult:
         )
 
 
+@beartype
+@dataclass(frozen=True, repr=False)
+class UsageTestResult:
+    """Programme usage compared between two groups of samples.
+
+    Attributes:
+        table: One row per programme: `component`, `mean_a`, `mean_b`,
+            `difference` (`mean_b - mean_a`), the Mann-Whitney `pval` and its
+            Benjamini-Hochberg `fdr`, and `pval_perm` and `fdr_perm` for the
+            permutation test of the difference of the means.
+        sample_usage: The values tested: `sample`, `group` and one `comp_XX`
+            column per programme.
+        groups: `(a, b)`, the two groups compared.
+    """
+
+    table: pl.DataFrame
+    sample_usage: pl.DataFrame
+    groups: tuple[str, str]
+
+    def __repr__(self) -> str:
+        """A summary of the test."""
+        return compact_repr(
+            "UsageTestResult",
+            groups=self.groups,
+            n_samples=self.sample_usage.height,
+            k=self.table.height,
+            n_fdr_below_0_05=int((self.table["fdr"] < 0.05).sum()),
+        )
+
+
+@beartype
+@dataclass(frozen=True, repr=False)
+class ProgramMatchResult:
+    """The programmes of two fits matched to each other.
+
+    Attributes:
+        pairs: Reciprocal best hits with a positive correlation:
+            `component_a`, `component_b` and `similarity`.
+        similarity: `(k_a, k_b)` Pearson correlation of the gene scores.
+        n_shared_genes: Genes the correlation is computed on.
+    """
+
+    pairs: pl.DataFrame
+    similarity: np.ndarray
+    n_shared_genes: int
+
+    def __repr__(self) -> str:
+        """A summary of the matching."""
+        return compact_repr(
+            "ProgramMatchResult",
+            k_a=self.similarity.shape[0],
+            k_b=self.similarity.shape[1],
+            n_pairs=self.pairs.height,
+            n_shared_genes=self.n_shared_genes,
+        )
+
+
+@beartype
+@dataclass(frozen=True, repr=False)
+class MetaProgramsResult:
+    """Gene programmes that recur across samples.
+
+    Attributes:
+        genes: One row per gene of a meta-programme: `meta_program`
+            (`mp_XX`), 1-based `rank` and `gene_id`.
+        programs: One row per input programme: `sample`, `k`, `component`,
+            whether it passed the filters (`selected`) and its `meta_program`,
+            null if it joined none.
+    """
+
+    genes: pl.DataFrame
+    programs: pl.DataFrame
+
+    def __repr__(self) -> str:
+        """A summary of the meta-programmes."""
+        return compact_repr(
+            "MetaProgramsResult",
+            n_meta_programs=self.genes["meta_program"].n_unique(),
+            n_samples=self.programs["sample"].n_unique(),
+            n_programs=self.programs.height,
+            n_selected=int(self.programs["selected"].sum()),
+        )
+
+
 ###########
 # Helpers #
 ###########
@@ -384,7 +470,9 @@ def _source(sc: ScOrMc) -> str:
 
 
 @beartype
-def _check_fitted_on(sc: ScOrMc, res: NmfResult | ConsensusNmfResult) -> None:
+def _check_fitted_on(
+    sc: ScOrMc, res: NmfResult | ConsensusNmfResult | SpectraScoreResult
+) -> None:
     """Raises:
     ValueError: If `res` came from another kind of counts, or its cells are
         not those of `sc`.
@@ -1263,3 +1351,335 @@ def get_top_genes(x: SpectraScoreResult, n: int | None = None) -> pl.DataFrame:
             "score": [float(x.score[g, j]) for j, _, g in rows],
         }
     )
+
+
+@beartype
+def usage_test(
+    sc: ScOrMc,
+    res: NmfResult | ConsensusNmfResult | SpectraScoreResult,
+    sample_col: str,
+    group_col: str,
+    *,
+    groups: tuple[str, str] | None = None,
+    paired: bool = False,
+    n_perm: int = 20_000,
+    clr: bool = False,
+    seed: int = 42,
+) -> UsageTestResult:
+    """Test whether the usage of each programme differs between two groups of
+    samples.
+
+    The replicate is the sample, never the cell. Usages are turned into shares
+    per cell, averaged per sample, and the two groups of samples are compared
+    by relabelling the samples: the two-sided Mann-Whitney test on the ranks,
+    and the difference of the means. All relabellings are enumerated when
+    there are at most `n_perm`, otherwise `n_perm` are drawn at random. Both
+    sets of p-values are Benjamini-Hochberg corrected over the programmes.
+
+    With `paired`, each donor is compared with itself: the labels only swap
+    within a donor, and the rank test is Wilcoxon's signed-rank test.
+
+    Few samples limit what can pass: with four against four the smallest p is
+    0.029, so one changed programme alone cannot reach an `fdr` of 0.05.
+
+    The shares of a cell sum to one, so a programme going up pushes the others
+    down; `clr` tests centred log-ratios, which eases this without removing it.
+
+    Args:
+        sc: The object the NMF was fitted on, with both columns in obs.
+        res: An NMF result, or the result of `spectra_score` to test its
+            refitted usages.
+        sample_col: The obs column naming the sample (donor) of each cell.
+        group_col: The obs column naming the condition, one per sample.
+        groups: `(a, b)`, the two groups to compare; cells of other groups, or
+            of none, are left out. Needed when `group_col` holds more than two.
+        paired: `sample_col` names donors measured in both groups. Donors seen
+            in one group only are left out with a warning.
+        n_perm: Largest number of relabellings, 1 to 1,000,000.
+        clr: Test centred log-ratios of the sample mean shares.
+        seed: Seed of the random relabellings.
+
+    Returns:
+        The `UsageTestResult`.
+
+    Raises:
+        ValueError: If the cells of `res` are not those of `sc`, with a sample
+            in both groups of an unpaired test, or a missing group or usage.
+        KeyError: If a column is not in obs.
+        BixverseError: With fewer than four samples in a group, fewer than six
+            pairs, or `n_perm` outside 1 to 1,000,000.
+
+    Examples:
+        >>> res = consensus_nmf(sc, k=5, n_runs=10)
+        >>> test = usage_test(sc, res, "donor", "condition")
+        >>> test.table
+    """
+    _check_fitted_on(sc, res)
+    if isinstance(res, SpectraScoreResult):
+        if res.usage is None:
+            raise ValueError(
+                "No refitted usages: run spectra_score with refit_usage=True."
+            )
+        usage = res.usage
+    else:
+        # cNMF's scale, spectra summing to one, so that shares are comparable
+        usage = res.h * res.w.sum(axis=0)[:, None]
+
+    cols = [sample_col, group_col]
+    if isinstance(sc, MetaCells):
+        obs = sc.obs(indices=res.cell_indices, cols=cols)
+    else:
+        obs = sc.obs(cols=list(dict.fromkeys(["cell_idx", *cols])))
+        keys = pl.DataFrame({"cell_idx": res.cell_indices}).cast(
+            {"cell_idx": obs["cell_idx"].dtype}
+        )
+        obs = keys.join(obs, on="cell_idx", how="inner", maintain_order="left")
+    if obs.height != usage.shape[1]:
+        raise ValueError("Some cells of the NMF result are not in the obs table.")
+
+    text = _as_character(obs[group_col])
+    if groups is None:
+        levels = _as_character(obs[group_col].drop_nulls().unique().sort())
+        if len(levels) != 2:
+            raise ValueError(
+                f"'{group_col}' holds {len(levels)} groups; name the two groups "
+                "to compare with `groups`."
+            )
+        groups = (levels[0], levels[1])
+    if groups[0] == groups[1] or any(g not in text for g in groups):
+        raise ValueError(
+            f"`groups` needs two different values of '{group_col}', got {groups}."
+        )
+    cells = np.flatnonzero(text.is_in(list(groups)).fill_null(False).to_numpy())
+    donor, donors = _factor_codes(obs[sample_col][cells], sample_col)
+    # one value is tested per (sample, group) seen
+    seen = 2 * donor.astype(np.int64) + (text[cells] == groups[1]).to_numpy()
+    n_groups = np.bincount(np.unique(seen) // 2, minlength=len(donors))
+    if not paired and (n_groups > 1).any():
+        raise ValueError(
+            f"Some samples of '{sample_col}' are in more than one group; set "
+            "paired=True if each was measured in both."
+        )
+    if paired:
+        lone = [donors[d] for d in np.flatnonzero(n_groups == 1)]
+        if lone:
+            warnings.warn(
+                f"Left out, seen in one group only: {', '.join(lone)}.", stacklevel=2
+            )
+        both = n_groups[donor] == 2
+        cells, seen = cells[both], seen[both]
+    units, codes = np.unique(seen, return_inverse=True)
+    sample_group = (units % 2).astype(np.uint32)
+    pair = np.unique(units // 2, return_inverse=True)[1] if paired else None
+
+    out = _bixverse.nmf_usage_test(
+        np.ascontiguousarray(usage[:, cells], dtype=np.float64),
+        codes.astype(np.uint32),
+        sample_group,
+        None if pair is None else pair.astype(np.uint32),
+        n_perm,
+        clr,
+        seed,
+    )
+    names = [f"comp_{j + 1:02d}" for j in range(usage.shape[0])]
+    table = pl.DataFrame(
+        {
+            "component": names,
+            "mean_a": out["mean_a"],
+            "mean_b": out["mean_b"],
+            "difference": out["mean_b"] - out["mean_a"],
+            "pval": out["pval"],
+            "fdr": out["qval"],
+            "pval_perm": out["pval_perm"],
+            "fdr_perm": out["qval_perm"],
+        }
+    )
+    sample_usage = pl.DataFrame(
+        {
+            "sample": [donors[u // 2] for u in units],
+            "group": [groups[g] for g in sample_group],
+            **{name: out["sample_usage"][:, j] for j, name in enumerate(names)},
+        }
+    )
+    return UsageTestResult(table=table, sample_usage=sample_usage, groups=groups)
+
+
+@beartype
+def _shared_scores(
+    fits: Sequence[SpectraScoreResult],
+) -> tuple[list[str], list[np.ndarray]]:
+    """The genes every fit holds, sorted by name, and each fit's gene scores on
+    them.
+
+    Raises:
+        ValueError: With fewer than two shared genes.
+    """
+    # fits of one dataset hold the same genes, so look them up once per gene list
+    distinct = dict.fromkeys(f.gene_ids for f in fits)
+    genes = sorted(set(fits[0].gene_ids).intersection(*distinct))
+    if len(genes) < 2:
+        raise ValueError("The results share fewer than two genes.")
+    rows = {}
+    for gene_ids in distinct:
+        row = {g: i for i, g in enumerate(gene_ids)}
+        rows[gene_ids] = np.array([row[g] for g in genes])
+    return genes, [
+        np.ascontiguousarray(f.score.take(rows[f.gene_ids], axis=0)) for f in fits
+    ]
+
+
+@beartype
+def match_programs(a: SpectraScoreResult, b: SpectraScoreResult) -> ProgramMatchResult:
+    """Match the programmes of two NMF fits, such as two datasets, two
+    conditions or two values of k.
+
+    The gene scores of the two results are correlated (Pearson) on the genes
+    both hold, and a pair is reported when each programme is the other's best
+    hit and the correlation is positive.
+
+    A pair is the closest partner, not proof of a shared programme: two
+    unrelated fits still pair some of their programmes, at a similarity near
+    zero, so read `similarity`.
+
+    Args:
+        a: The result of `spectra_score` for the first fit.
+        b: The result of `spectra_score` for the second fit.
+
+    Returns:
+        The `ProgramMatchResult`.
+
+    Raises:
+        ValueError: If the two share fewer than two genes.
+
+    Examples:
+        >>> match = match_programs(scores_a, scores_b)
+        >>> match.pairs
+    """
+    genes, (score_a, score_b) = _shared_scores([a, b])
+    out = _bixverse.nmf_match_programs(score_a, score_b)
+    i, j = out["pairs"][:, 0], out["pairs"][:, 1]
+    pairs = pl.DataFrame(
+        {
+            "component_a": [f"comp_{x + 1:02d}" for x in i],
+            "component_b": [f"comp_{x + 1:02d}" for x in j],
+            "similarity": out["similarity"][i, j],
+        },
+        schema={
+            "component_a": pl.String,
+            "component_b": pl.String,
+            "similarity": pl.Float64,
+        },
+    )
+    return ProgramMatchResult(
+        pairs=pairs, similarity=out["similarity"], n_shared_genes=len(genes)
+    )
+
+
+@beartype
+def meta_programs(
+    results: Mapping[str, SpectraScoreResult | Sequence[SpectraScoreResult]],
+    *,
+    top_genes: int = 50,
+    intra_min: int = 35,
+    intra_max: int = 10,
+    inter_min: int = 10,
+    min_overlap: int = 10,
+    min_group_size: int = 5,
+) -> MetaProgramsResult:
+    """Build meta-programmes, the gene programmes that recur across samples,
+    after Gavish et al. (2023).
+
+    Factorise every sample on its own, ideally at several values of k, and
+    score each fit with `spectra_score`. A programme is its `top_genes` highest
+    scoring genes, and programmes are compared by how many genes they share. A
+    programme is kept if it recurs within its sample, is not redundant there
+    and resembles a programme of another sample; the kept ones are clustered
+    greedily into meta-programmes.
+
+    Genes are ranked by the gene scores of `spectra_score`, where the paper
+    ranks NMF coefficients on centred counts, so the meta-programmes are not
+    comparable with the published ones. Ribosomal or doublet-like ones are
+    not removed.
+
+    Args:
+        results: Per sample, one `spectra_score` result or a list of them.
+        top_genes: Genes that define a programme and a meta-programme.
+        intra_min: Genes a programme shares with another one of its sample to
+            be kept. With one fit per sample nothing recurs, so pass 0.
+        intra_max: Within a sample, a programme sharing more than this with an
+            already kept one is dropped.
+        inter_min: Genes it shares with a programme of another sample.
+        min_overlap: Shared genes that link two programmes when clustering.
+        min_group_size: Links a programme needs to exceed to seed a cluster,
+            so smaller studies need a smaller value.
+
+    Returns:
+        The `MetaProgramsResult`.
+
+    Raises:
+        ValueError: With fewer than two samples, or a sample without results.
+        BixverseError: With `top_genes` above the number of shared genes.
+
+    Examples:
+        >>> fits = {d: [spectra_score(s, nmf(s, k)) for k in range(4, 10)]
+        ...         for d, s in per_donor.items()}
+        >>> mps = meta_programs(fits)
+        >>> mps.genes
+    """
+    if len(results) < 2:
+        raise ValueError("meta_programs needs at least two samples.")
+    by_sample = {
+        sample: [value] if isinstance(value, SpectraScoreResult) else list(value)
+        for sample, value in results.items()
+    }
+    if not all(by_sample.values()):
+        raise ValueError("Every sample needs at least one result.")
+    fits = [(sample, fit) for sample, group in by_sample.items() for fit in group]
+    genes, scores = _shared_scores([fit for _, fit in fits])
+    ordered = iter(scores)
+    per_sample = [
+        np.ascontiguousarray(np.hstack([next(ordered) for _ in group]))
+        for group in by_sample.values()
+    ]
+    out = _bixverse.nmf_meta_programs(
+        per_sample,
+        top_genes,
+        intra_min,
+        intra_max,
+        inter_min,
+        min_overlap,
+        min_group_size,
+    )
+    if not out["genes"]:
+        warnings.warn(
+            f"No meta-programmes: {sum(out['selected'])} programmes of "
+            f"{len(by_sample)} samples passed the filters, and a seed needs links to "
+            f"more than min_group_size={min_group_size} of them.",
+            stacklevel=2,
+        )
+    programs = pl.DataFrame(
+        [
+            (sample, fit.score.shape[1], f"comp_{j + 1:02d}")
+            for sample, fit in fits
+            for j in range(fit.score.shape[1])
+        ],
+        schema={"sample": pl.String, "k": pl.Int64, "component": pl.String},
+        orient="row",
+    ).with_columns(
+        pl.Series("selected", out["selected"], dtype=pl.Boolean),
+        pl.Series(
+            "meta_program",
+            [f"mp_{m + 1:02d}" if m >= 0 else None for m in out["label"]],
+            dtype=pl.String,
+        ),
+    )
+    members = pl.DataFrame(
+        [
+            (f"mp_{m + 1:02d}", r + 1, genes[g])
+            for m, rows in enumerate(out["genes"])
+            for r, g in enumerate(rows)
+        ],
+        schema={"meta_program": pl.String, "rank": pl.Int64, "gene_id": pl.String},
+        orient="row",
+    )
+    return MetaProgramsResult(genes=members, programs=programs)

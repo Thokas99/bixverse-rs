@@ -240,6 +240,251 @@ def test_spectra_score_on_meta_cells_matches_the_store_route(mc):
     assert "meta_cell_idx" in bvnmf.get_data(scores).columns
 
 
+def _fit(sc, h, w):
+    """An NmfResult with chosen usages over the kept cells of `sc`."""
+    cells = sc.cells_to_keep
+    return bvnmf.NmfResult(
+        w=w,
+        h=h,
+        gene_ids=tuple(sc.gene_ids()[: w.shape[0]].tolist()),
+        cell_ids=tuple(sc.cell_ids()[cells].tolist()),
+        cell_indices=cells,
+        final_loss=0.0,
+        n_iter=1,
+        converged=True,
+        source_class="SingleCells",
+        params={},
+    )
+
+
+@pytest.fixture(scope="module")
+def donors(sc):
+    """Eight samples, four per condition, and usages shifted in one programme."""
+    cells = sc.cells_to_keep
+    sample = np.arange(len(cells)) % 8
+    sc.add_obs(
+        pl.DataFrame(
+            {
+                "cell_idx": cells.astype(np.uint32),
+                "donor": [f"s{s}" for s in sample],
+                "condition": ["ctrl" if s < 4 else "stim" for s in sample],
+                "batch": [f"b{s % 3}" for s in sample],
+                "mixed": [f"m{i // 8 % 2}" for i in range(len(cells))],
+            }
+        )
+    )
+    h = np.random.default_rng(1).uniform(0.1, 1.0, (3, len(cells)))
+    h[0, sample >= 4] *= 3
+    w = np.random.default_rng(2).uniform(0.1, 1.0, (10, 3))
+    return _fit(sc, h, w), sample
+
+
+def test_usage_test_matches_scipy_reference(sc, donors):
+    from scipy.stats import false_discovery_control, mannwhitneyu
+
+    res, sample = donors
+    out = bvnmf.usage_test(sc, res, "donor", "condition")
+    assert out.groups == ("ctrl", "stim")
+    share = res.h * res.w.sum(axis=0)[:, None]
+    share = share / share.sum(axis=0)
+    per_sample = np.array([share[:, sample == s].mean(axis=1) for s in range(8)])
+    assert out.sample_usage.columns == [
+        "sample",
+        "group",
+        "comp_01",
+        "comp_02",
+        "comp_03",
+    ]
+    assert out.sample_usage["sample"].to_list() == [f"s{s}" for s in range(8)]
+    np.testing.assert_allclose(
+        out.sample_usage[:, 2:].to_numpy(), per_sample, rtol=1e-12
+    )
+    pval = [
+        mannwhitneyu(per_sample[4:, j], per_sample[:4, j], method="exact").pvalue
+        for j in range(3)
+    ]
+    table = out.table
+    assert table["component"].to_list() == ["comp_01", "comp_02", "comp_03"]
+    np.testing.assert_allclose(table["pval"], pval, rtol=1e-12)
+    np.testing.assert_allclose(table["fdr"], false_discovery_control(pval), rtol=1e-12)
+    np.testing.assert_allclose(table["mean_a"], per_sample[:4].mean(axis=0))
+    np.testing.assert_allclose(table["difference"], table["mean_b"] - table["mean_a"])
+    assert table["difference"][0] > 0
+    swapped = bvnmf.usage_test(sc, res, "donor", "condition", groups=("stim", "ctrl"))
+    np.testing.assert_allclose(swapped.table["difference"], -table["difference"])
+    assert repr(out).startswith("UsageTestResult(")
+
+
+def test_usage_test_guards(sc, mc, donors):
+    res, _ = donors
+    with pytest.raises(ValueError, match="more than one"):
+        bvnmf.usage_test(sc, res, "donor", "mixed")
+    with pytest.raises(ValueError, match="two groups"):
+        bvnmf.usage_test(sc, res, "donor", "batch")
+    with pytest.raises(ValueError, match="nope"):
+        bvnmf.usage_test(sc, res, "donor", "condition", groups=("ctrl", "nope"))
+    with pytest.raises(KeyError, match="nope"):
+        bvnmf.usage_test(sc, res, "nope", "condition")
+    with pytest.raises(ValueError, match="fitted on SingleCells"):
+        bvnmf.usage_test(mc, res, "donor", "condition")
+    renamed = replace(res, cell_ids=("nobody", *res.cell_ids[1:]))
+    with pytest.raises(ValueError, match="not the cells"):
+        bvnmf.usage_test(sc, renamed, "donor", "condition")
+    scores = bvnmf.spectra_score(sc, res, refit_usage=False)
+    with pytest.raises(ValueError, match="refit_usage"):
+        bvnmf.usage_test(sc, scores, "donor", "condition")
+
+
+def test_usage_test_paired_matches_scipy_wilcoxon(sc, donors):
+    from scipy.stats import wilcoxon
+
+    res, _ = donors
+    cells = sc.cells_to_keep
+    # donors 0 to 5 are seen in both conditions, donor 6 only in "a"
+    slot = np.arange(len(cells)) % 13
+    donor = np.where(slot == 12, 6, slot % 6)
+    second = (slot >= 6) & (slot < 12)
+    sc.add_obs(
+        pl.DataFrame(
+            {
+                "cell_idx": cells.astype(np.uint32),
+                "person": [f"d{d}" for d in donor],
+                "arm": np.where(second, "b", "a"),
+            }
+        )
+    )
+    with pytest.warns(UserWarning, match="one group only: d6"):
+        out = bvnmf.usage_test(sc, res, "person", "arm", paired=True)
+    assert out.sample_usage.height == 12
+    share = res.h * res.w.sum(axis=0)[:, None]
+    share = share / share.sum(axis=0)
+    a, b = (
+        np.array(
+            [share[:, (donor == d) & (second == s)].mean(axis=1) for d in range(6)]
+        )
+        for s in (False, True)
+    )
+    pval = [wilcoxon(b[:, j], a[:, j], method="exact").pvalue for j in range(3)]
+    np.testing.assert_allclose(out.table["pval"], pval, rtol=1e-12)
+    np.testing.assert_allclose(out.table["difference"], (b - a).mean(axis=0))
+    with pytest.raises(ValueError, match="paired=True"):
+        bvnmf.usage_test(sc, res, "person", "arm")
+
+
+def test_usage_test_boolean_groups_and_too_few_samples(sc, donors):
+    res, sample = donors
+    sc.add_obs(
+        pl.DataFrame(
+            {
+                "cell_idx": sc.cells_to_keep.astype(np.uint32),
+                "treated": sample >= 4,
+                "six": [f"s{min(s, 5)}" for s in sample],
+                "half": ["x" if s < 3 else "y" for s in np.minimum(sample, 5)],
+            }
+        )
+    )
+    out = bvnmf.usage_test(sc, res, "donor", "treated")
+    assert out.groups == ("false", "true")
+    named = bvnmf.usage_test(sc, res, "donor", "condition")
+    np.testing.assert_array_equal(out.table["pval"], named.table["pval"])
+    with pytest.raises(bv.BixverseError, match="four samples"):
+        bvnmf.usage_test(sc, res, "six", "half")
+
+
+def _scored(genes, tops):
+    """A SpectraScoreResult whose programmes score high on the genes of `tops`."""
+    score = np.zeros((len(genes), len(tops)))
+    for j, top in enumerate(tops):
+        for rank, g in enumerate(top):
+            score[list(genes).index(g), j] = 100.0 - rank
+    return bvnmf.SpectraScoreResult(
+        score=score,
+        tpm=score,
+        gene_ids=tuple(genes),
+        gene_mean=np.zeros(len(genes)),
+        gene_sd=np.ones(len(genes)),
+        top_genes=np.zeros((len(tops), 1), dtype=np.int64),
+        usage=None,
+        cell_ids=(),
+        cell_indices=np.zeros(0, dtype=np.int64),
+        n_low_sd_genes=0,
+        usage_rank=len(tops),
+        source_class="SingleCells",
+        params={},
+    )
+
+
+GENES = [f"g{i:02d}" for i in range(60)]
+SET_A, SET_B = GENES[:10], GENES[20:30]
+
+
+def test_match_programs_on_shared_genes():
+    rng = np.random.default_rng(3)
+    a = _scored(GENES, [SET_A, SET_B])
+    a = replace(a, score=a.score + rng.uniform(0, 1, a.score.shape))
+    # the same programmes, swapped, on reordered genes with five missing
+    order = rng.permutation(55)
+    b = replace(
+        a,
+        score=a.score[:55][order][:, ::-1],
+        gene_ids=tuple(GENES[i] for i in order),
+    )
+    out = bvnmf.match_programs(a, b)
+    assert out.n_shared_genes == 55
+    assert out.pairs.columns == ["component_a", "component_b", "similarity"]
+    assert out.pairs["component_a"].to_list() == ["comp_01", "comp_02"]
+    assert out.pairs["component_b"].to_list() == ["comp_02", "comp_01"]
+    np.testing.assert_allclose(out.pairs["similarity"], 1.0)
+    ref = np.corrcoef(a.score[:55].T, a.score[:55][:, ::-1].T)[:2, 2:]
+    np.testing.assert_allclose(out.similarity, ref, atol=1e-12)
+    other = _scored([f"x{i}" for i in range(60)], [["x1"]])
+    with pytest.raises(ValueError, match="share"):
+        bvnmf.match_programs(a, other)
+
+
+def test_meta_programs_across_samples():
+    params = {
+        "top_genes": 10,
+        "intra_min": 7,
+        "intra_max": 4,
+        "inter_min": 4,
+        "min_overlap": 4,
+        "min_group_size": 1,
+    }
+    reordered = GENES[::-1][1:]
+    results = {
+        "s1": [_scored(GENES, [SET_A, SET_B]), _scored(GENES, [SET_A, SET_B])],
+        "s2": [_scored(reordered, [SET_B, SET_A]), _scored(GENES, [SET_A, SET_B])],
+        "s3": [_scored(GENES, [SET_A, SET_B]), _scored(GENES, [SET_B, SET_A])],
+    }
+    out = bvnmf.meta_programs(results, **params)
+    assert out.genes.columns == ["meta_program", "rank", "gene_id"]
+    found = {
+        frozenset(frame["gene_id"].to_list())
+        for _, frame in out.genes.group_by("meta_program")
+    }
+    assert found == {frozenset(SET_A), frozenset(SET_B)}
+    programs = out.programs
+    assert programs.columns == ["sample", "k", "component", "selected", "meta_program"]
+    assert programs.height == 12
+    assert programs["selected"].sum() == 6
+    assert programs["meta_program"].drop_nulls().n_unique() == 2
+    assert programs.filter(~programs["selected"])["meta_program"].null_count() == 6
+    assert repr(out).startswith("MetaProgramsResult(")
+    with pytest.raises(ValueError, match="two samples"):
+        bvnmf.meta_programs({"s1": results["s1"]}, **params)
+    # one fit per sample has nothing to recur in, unless intra_min is 0
+    single = {name: fits[0] for name, fits in results.items()}
+    with pytest.warns(UserWarning, match="0 programmes of 3 samples"):
+        assert bvnmf.meta_programs(single, **params).programs["selected"].sum() == 0
+    out = bvnmf.meta_programs(single, **{**params, "intra_min": 0})
+    assert out.programs["selected"].sum() == 6
+    # three samples cannot give a seed its five links
+    few = {**params, "intra_min": 0, "min_group_size": 5}
+    with pytest.warns(UserWarning, match="min_group_size"):
+        assert bvnmf.meta_programs(single, **few).genes.height == 0
+
+
 def test_nmf_on_a_subset_keeps_the_right_cells(sc):
     cells = sc.cells_to_keep.astype(np.uint32)
     half = ["a" if i % 2 else "b" for i in range(len(cells))]

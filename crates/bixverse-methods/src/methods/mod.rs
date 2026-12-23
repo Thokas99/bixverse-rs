@@ -14,5 +14,7 @@ pub mod lda;
 pub mod multi_cca;
 pub mod nmf_bulk;
 pub mod nmf_hals;
+pub mod nmf_programs;
+pub mod nmf_usage_test;
 pub mod rbh;
 pub mod snf;
