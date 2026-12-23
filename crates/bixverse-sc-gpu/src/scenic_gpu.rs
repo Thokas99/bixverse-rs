@@ -140,6 +140,11 @@ const MULT_BITS: u32 = 8;
 /// Mask for the multiplicity of a gathered sample.
 const MULT_MASK: u32 = (1 << MULT_BITS) - 1;
 
+/// Most nodes at a level for which [`scatter_node_samples()`] reserves slots per
+/// plane. With few nodes all samples queue for the same counters; with many the
+/// counters are free and a round per node costs more than it saves.
+const PLANE_SCATTER_NODES: usize = 8;
+
 /// Sentinel for "no node" / "no valid split" / "no child" in the u32-typed
 /// device buffers (`split_feature`, `sample_to_node`, `left_child_id`,
 /// `right_child_id`).
@@ -2396,6 +2401,8 @@ pub fn reserve_node_slices(
 /// * `n_samples` - Number of samples
 /// * `wave_size` - Trees in wave
 /// * `n_active_nodes` - Active nodes at level
+/// * `by_plane` - Reserve slots once per plane and node, see
+///   [`PLANE_SCATTER_NODES`] (comptime)
 ///
 /// ### Grid mapping
 ///
@@ -2416,25 +2423,54 @@ pub fn scatter_node_samples(
     n_samples: u32,
     wave_size: u32,
     n_active_nodes: u32,
+    #[comptime] by_plane: bool,
 ) {
     let s = CUBE_POS_X * WORKGROUP_128 + UNIT_POS_X + CUBE_POS_Y * CUBE_COUNT_X * WORKGROUP_128;
     let tree = CUBE_POS_Z;
-    if s >= n_samples {
-        terminate!();
-    }
     if tree >= wave_size {
         terminate!();
     }
-    let idx = (tree * n_samples + s) as usize;
-    let node = sample_to_node[idx];
-    if node < n_active_nodes {
-        let mult = sample_multiplicity[idx];
-        if mult > 0u32 {
-            let cursor = 2u32 * (tree * n_active_nodes + node) + 1u32;
-            let pos = Atomic::fetch_add(&node_slices[cursor as usize], 1u32);
-            let out = (tree * n_samples + pos) as usize;
-            node_samples[out] = (s << MULT_BITS) | mult;
+
+    // Threads without a sample stay in, the plane scans need all of them.
+    let mut node = INVALID_NODE.runtime();
+    let mut mult = 0u32;
+    if s < n_samples {
+        let idx = (tree * n_samples + s) as usize;
+        mult = sample_multiplicity[idx];
+        if mult > 0u32 && sample_to_node[idx] < n_active_nodes {
+            node = sample_to_node[idx];
         }
+    }
+
+    let mut pos = 0u32;
+    if by_plane {
+        // One node per round: its samples line up behind a single atomic.
+        let mut round = 0u32;
+        while round < n_active_nodes {
+            let mine = node == round;
+            let mut hit = 0u32;
+            if mine {
+                hit = 1u32;
+            }
+            let before = plane_exclusive_sum(hit);
+            let total = plane_sum(hit);
+            let mut start = 0u32;
+            if mine && before == 0u32 {
+                let cursor = 2u32 * (tree * n_active_nodes + round) + 1u32;
+                start = Atomic::fetch_add(&node_slices[cursor as usize], total);
+            }
+            start = plane_max(start);
+            if mine {
+                pos = start + before;
+            }
+            round += 1u32;
+        }
+    } else if node != INVALID_NODE {
+        let cursor = 2u32 * (tree * n_active_nodes + node) + 1u32;
+        pos = Atomic::fetch_add(&node_slices[cursor as usize], 1u32);
+    }
+    if node != INVALID_NODE {
+        node_samples[(tree * n_samples + pos) as usize] = (s << MULT_BITS) | mult;
     }
 }
 
@@ -2565,6 +2601,8 @@ fn launch_gather_node_samples(
             n_samples as u32,
             wave_size as u32,
             n_active_nodes as u32,
+            n_active_nodes <= PLANE_SCATTER_NODES
+                && plane_partitions(WORKGROUP_128, &limits).is_some(),
         );
     }
 
