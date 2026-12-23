@@ -451,14 +451,14 @@ pub fn nmf_single_dict<'py>(py: Python<'py>, res: NmfResult<f32>) -> PyResult<Bo
 /// `usage` (`None` without the refit).
 pub fn program_scores_dict<'py>(
     py: Python<'py>,
-    res: &ProgramScores,
-    usage: Option<&Mat<f64>>,
+    res: ProgramScores,
+    usage: Option<Mat<f64>>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("score", mat_f64(py, &res.score)?)?;
     out.set_item("tpm", mat_f64(py, &res.tpm)?)?;
-    out.set_item("gene_mean", res.gene_mean.clone().into_pyarray(py))?;
-    out.set_item("gene_sd", res.gene_sd.clone().into_pyarray(py))?;
+    out.set_item("gene_mean", res.gene_mean.into_pyarray(py))?;
+    out.set_item("gene_sd", res.gene_sd.into_pyarray(py))?;
     let n_top = res.top_genes.first().map_or(0, Vec::len);
     let flat: Vec<u32> = res
         .top_genes
@@ -471,10 +471,7 @@ pub fn program_scores_dict<'py>(
     )?;
     out.set_item("n_low_sd_genes", res.n_low_sd_genes)?;
     out.set_item("usage_rank", res.usage_rank)?;
-    match usage {
-        Some(u) => out.set_item("usage", mat_f64(py, u)?)?,
-        None => out.set_item("usage", py.None())?,
-    }
+    out.set_item("usage", usage.map(|u| mat_f64(py, &u)).transpose()?)?;
     Ok(out)
 }
 

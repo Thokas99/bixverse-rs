@@ -10,6 +10,7 @@ use faer::{Mat, MatRef};
 use rand::prelude::*;
 use rayon::prelude::*;
 
+use super::nmf_programs::invalid;
 use crate::prelude::*;
 use bixverse_core::core::math::stats::p_adjust_fdr;
 use bixverse_core::core::math::vector_helpers::rank_vector;
@@ -23,6 +24,10 @@ const MIN_PAIRS: usize = 6;
 
 /// Added to a mean share before the logarithm of the centred log-ratio.
 const CLR_PSEUDO_COUNT: f64 = 1e-6;
+
+/// Values are ranked after rounding to a multiple of `1 / TIE_SCALE`: the mean of
+/// identical shares over different numbers of cells differs in the last bits.
+const TIE_SCALE: f64 = 1e12;
 
 /// Largest `n_perm`. The relabellings are held in memory all at once.
 const MAX_N_PERM: usize = 1_000_000;
@@ -96,12 +101,11 @@ pub struct UsageTest {
     pub qval_perm: Vec<f64>,
 }
 
-///////////////////
-// Helpers       //
-///////////////////
+/////////////
+// Helpers //
+/////////////
 
-/// Ranks in which values equal up to rounding are tied: the mean of identical
-/// shares over different numbers of cells differs in the last bits.
+/// Ranks in which values equal up to [TIE_SCALE] are tied.
 ///
 /// ### Params
 ///
@@ -111,8 +115,66 @@ pub struct UsageTest {
 ///
 /// The mid ranks.
 fn tied_ranks(values: &[f64]) -> Vec<f64> {
-    let rounded: Vec<f64> = values.iter().map(|v| (v * 1e12).round()).collect();
+    let rounded: Vec<f64> = values.iter().map(|v| (v * TIE_SCALE).round()).collect();
     rank_vector(&rounded)
+}
+
+/// Mean usage share of every programme per sample.
+///
+/// ### Params
+///
+/// * `usage` - Raw usages, `k x n_cells`.
+/// * `sample` - Sample of every cell, below `n`.
+/// * `n` - Number of samples.
+/// * `clr` - Return the centred log-ratios of the mean shares instead.
+///
+/// ### Returns
+///
+/// The `n x k` values, or an error for a negative or non-finite usage or a
+/// sample without any. Cells without usage carry no share and are left out.
+fn sample_shares(
+    usage: MatRef<f64>,
+    sample: &[usize],
+    n: usize,
+    clr: bool,
+) -> Result<Mat<f64>, MethodsErrors> {
+    let k = usage.nrows();
+    let mut sample_usage = Mat::<f64>::zeros(n, k);
+    let mut n_used = vec![0_usize; n];
+    for (i, &s) in sample.iter().enumerate() {
+        let mut total = 0.0;
+        for j in 0..k {
+            let u = usage[(j, i)];
+            if !(u >= 0.0 && u.is_finite()) {
+                return Err(invalid("usage must be finite and non-negative"));
+            }
+            total += u;
+        }
+        if total > 0.0 {
+            n_used[s] += 1;
+            for j in 0..k {
+                sample_usage[(s, j)] += usage[(j, i)] / total;
+            }
+        }
+    }
+    if n_used.contains(&0) {
+        return Err(invalid("every sample needs at least one cell with usage"));
+    }
+    for s in 0..n {
+        for j in 0..k {
+            sample_usage[(s, j)] /= n_used[s] as f64;
+        }
+        if clr {
+            let logs: Vec<f64> = (0..k)
+                .map(|j| (sample_usage[(s, j)] + CLR_PSEUDO_COUNT).ln())
+                .collect();
+            let centre = logs.iter().sum::<f64>() / k as f64;
+            for j in 0..k {
+                sample_usage[(s, j)] = logs[j] - centre;
+            }
+        }
+    }
+    Ok(sample_usage)
 }
 
 /// Every subset of size `size` of `0..n`, or `n_perm` random ones when there
@@ -191,9 +253,9 @@ fn paired_relabellings(pairs: &[(usize, usize)], params: &UsageTestParams) -> (V
     (sets, exact)
 }
 
-///////////////////
-// usage_test    //
-///////////////////
+////////////////
+// usage_test //
+////////////////
 
 /// Compare programme usage between two groups of samples.
 ///
@@ -221,7 +283,6 @@ pub fn usage_test(
     let (k, n_cells) = (usage.nrows(), usage.ncols());
     let n = sample_group.len();
     let params = params.unwrap_or_default();
-    let invalid = |msg: &str| MethodsErrors::from(CoreErrors::InvalidArgument(msg.into()));
 
     if sample.len() != n_cells {
         return Err(invalid("sample needs one entry per cell of usage"));
@@ -263,42 +324,7 @@ pub fn usage_test(
         }
     };
 
-    // mean share per sample; cells without any usage carry no share
-    let mut sample_usage = Mat::<f64>::zeros(n, k);
-    let mut n_used = vec![0_usize; n];
-    for (i, &s) in sample.iter().enumerate() {
-        let mut total = 0.0;
-        for j in 0..k {
-            let u = usage[(j, i)];
-            if !(u >= 0.0 && u.is_finite()) {
-                return Err(invalid("usage must be finite and non-negative"));
-            }
-            total += u;
-        }
-        if total > 0.0 {
-            n_used[s] += 1;
-            for j in 0..k {
-                sample_usage[(s, j)] += usage[(j, i)] / total;
-            }
-        }
-    }
-    if n_used.contains(&0) {
-        return Err(invalid("every sample needs at least one cell with usage"));
-    }
-    for s in 0..n {
-        for j in 0..k {
-            sample_usage[(s, j)] /= n_used[s] as f64;
-        }
-        if params.clr {
-            let logs: Vec<f64> = (0..k)
-                .map(|j| (sample_usage[(s, j)] + CLR_PSEUDO_COUNT).ln())
-                .collect();
-            let centre = logs.iter().sum::<f64>() / k as f64;
-            for j in 0..k {
-                sample_usage[(s, j)] = logs[j] - centre;
-            }
-        }
-    }
+    let sample_usage = sample_shares(usage, sample, n, params.clr)?;
 
     let (sets, exact) = match &pairs {
         Some(pairs) => paired_relabellings(pairs, &params),
@@ -327,7 +353,7 @@ pub fn usage_test(
                     let size = tied_ranks(&d.iter().map(|d| d.abs()).collect::<Vec<_>>());
                     let mut ranks = vec![0.0; n];
                     for ((&(a, b), d), r) in pairs.iter().zip(d).zip(size) {
-                        if (d * 1e12).round() != 0.0 {
+                        if (d * TIE_SCALE).round() != 0.0 {
                             ranks[b] = d.signum() * r / 2.0;
                             ranks[a] = -ranks[b];
                         }
@@ -344,7 +370,7 @@ pub fn usage_test(
             let diff = |b: f64| b / n_b as f64 - (total - b) / n_a as f64;
             // ties with the observed value count, up to rounding; never finer
             // than the resolution of [tied_ranks], or a dead programme differs
-            let slack = 1e-12 * x.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
+            let slack = TIE_SCALE.recip() * x.iter().fold(1.0_f64, |m, v| m.max(v.abs()));
             let observed_rank = (rank_b - centre).abs() - 1e-9;
             let observed_diff = diff(sum_b).abs() - slack;
 
@@ -406,6 +432,7 @@ mod tests {
         (usage, sample, vec![0, 0, 0, 0, 1, 1, 1, 1])
     }
 
+    /// Every cell weighs the same whatever its total usage, and the exact p-value is a count.
     #[test]
     fn sample_values_are_mean_shares_and_exact_p_counts_relabellings() {
         let (usage, sample, group) = separated();
@@ -422,6 +449,7 @@ mod tests {
         }
     }
 
+    /// Above `n_perm` the relabellings are drawn, reproducibly, with the add-one estimate.
     #[test]
     fn random_relabellings_are_seeded_and_close_to_exact() {
         let (usage, sample, group) = separated();
@@ -434,6 +462,7 @@ mod tests {
         assert!(a.pval[0] > 0.0 && a.pval[0] < 0.2, "{}", a.pval[0]);
     }
 
+    /// With `clr` the tested value is the centred log-ratio of the mean share.
     #[test]
     fn clr_compares_log_ratios() {
         let (usage, sample, group) = separated();
@@ -443,6 +472,7 @@ mod tests {
         assert_relative_eq!(res.sample_usage[(0, 0)], (x - y) / 2.0, epsilon = 1e-12);
     }
 
+    /// Small groups, unknown groups, misaligned cells and empty samples are errors.
     #[test]
     fn bad_inputs_are_refused() {
         let (usage, sample, group) = separated();
@@ -457,6 +487,7 @@ mod tests {
         assert!(run(&sample, &group[..7]).is_err());
     }
 
+    /// Shares at the level of rounding noise are all tied.
     #[test]
     fn a_dead_programme_does_not_differ() {
         let (usage, sample, group) = separated();
@@ -469,6 +500,7 @@ mod tests {
         assert_eq!((res.pval[2], res.pval_perm[2]), (1.0, 1.0));
     }
 
+    /// `n_perm` is capped, as the relabellings are held in memory.
     #[test]
     fn too_many_relabellings_are_refused() {
         let (usage, sample, group) = separated();
@@ -495,6 +527,7 @@ mod tests {
         (usage, sample, group, pair)
     }
 
+    /// Pairing finds a small consistent shift that the unpaired test misses.
     #[test]
     fn pairs_are_compared_within_themselves() {
         let (usage, sample, group, pair) = paired();
@@ -509,6 +542,7 @@ mod tests {
         assert!(run(None).pval[0] > 0.5);
     }
 
+    /// Incomplete, crossed and too few pairs are errors.
     #[test]
     fn bad_pairs_are_refused() {
         let (usage, sample, group, pair) = paired();
@@ -531,6 +565,7 @@ mod tests {
         );
     }
 
+    /// Means that differ only in the last bits rank as ties.
     #[test]
     fn identical_samples_are_tied_whatever_their_cell_numbers() {
         // every cell holds the same usage, group 1 has more cells per sample

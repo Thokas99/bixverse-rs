@@ -1141,9 +1141,8 @@ mod tests {
         assert_kkt(xtx.as_ref(), &xty, &got);
     }
 
-    /// A gene of PBMC3k against seven NMF programmes. The alpha step leaves
-    /// variable 3 at a subnormal instead of zero, its ratio then underflows to
-    /// 0 and the inner loop never dropped it. A regression hangs here.
+    /// The alpha step leaves variable 3 at a subnormal instead of zero, and its
+    /// next ratio underflows to 0. A regression hangs here.
     #[test]
     #[rustfmt::skip]
     fn test_nnls_gram_drops_a_blocking_variable_left_subnormal() {

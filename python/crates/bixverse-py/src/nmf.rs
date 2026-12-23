@@ -20,8 +20,8 @@ use bixverse_sc::sc_analysis::nmf_scores::{
 };
 use bixverse_sc_data::store::reader::{ParallelSparseReader, SingleCellReading};
 use faer::{Mat, MatRef};
-use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2, PyUntypedArrayMethods};
-use py_common::convert::{CSlice, csr_from_parts, flat_array, index_vec, mat_f64, mc_counts};
+use numpy::{IntoPyArray, PyReadonlyArray1, PyReadonlyArray2};
+use py_common::convert::{csr_from_parts, index_vec, mat_f64, mat_view, mc_counts};
 use py_common::error::BvErr;
 use py_common::results::{
     consensus_params, hals_opts, nmf_consensus_dict, nmf_multi_dict, nmf_single_dict,
@@ -549,9 +549,9 @@ pub fn nmf_k_sweep_mc<'py>(
     nmf_sweep_dict(py, res)
 }
 
-///////////////////////////////
-// Gene scores and spectra   //
-///////////////////////////////
+/////////////////////////////
+// Gene scores and spectra //
+/////////////////////////////
 
 /// Gene scores and TPM spectra, then the optional usage refit
 ///
@@ -562,52 +562,26 @@ pub fn nmf_k_sweep_mc<'py>(
 /// * `cell_indices` - 0-based cells, the columns of `usage`
 /// * `usage` - `(k, n_cells)` raw usages
 /// * `hvg_indices` - 0-based genes the NMF was fitted on, for the refit
-/// * `n_top_genes` - Top genes per programme
-/// * `gene_block` - Genes per block
+/// * `params` - Top genes per programme and genes per block
 /// * `refit` - Refit the usages on the standardised TPM, as cNMF does
 ///
 /// ### Returns
 ///
 /// The scores and the refitted usages, if asked for.
-#[allow(clippy::too_many_arguments)]
 fn scores_and_refit<G: SingleCellReading, C: SingleCellReading>(
     gene_reader: &G,
     cell_reader: &C,
     cell_indices: &[usize],
     usage: MatRef<f64>,
     hvg_indices: &[usize],
-    n_top_genes: usize,
-    gene_block: usize,
+    params: SpectraScoreParams,
     refit: bool,
-) -> Result<(ProgramScores, Option<Mat<f64>>), bixverse_sc::prelude::ScErrors> {
-    let params = SpectraScoreParams::new(n_top_genes, gene_block);
+) -> Result<(ProgramScores, Option<Mat<f64>>), ScErrors> {
     let scores = spectra_score(gene_reader, cell_reader, cell_indices, usage, Some(params))?;
-    let refitted = if refit {
-        Some(refit_usage_tpm(
-            gene_reader,
-            cell_reader,
-            cell_indices,
-            hvg_indices,
-            &scores,
-        )?)
-    } else {
-        None
-    };
+    let refitted = refit
+        .then(|| refit_usage_tpm(gene_reader, cell_reader, cell_indices, hvg_indices, &scores))
+        .transpose()?;
     Ok((scores, refitted))
-}
-
-/// The usages as a faer view
-///
-/// ### Params
-///
-/// * `usage` - `(k, n_cells)` `float64`, C-contiguous
-///
-/// ### Returns
-///
-/// The view, or an error if the array is not contiguous.
-fn usage_view<'a>(usage: &'a PyReadonlyArray2<'_, f64>) -> PyResult<MatRef<'a, f64>> {
-    let (k, n) = (usage.shape()[0], usage.shape()[1]);
-    Ok(MatRef::from_row_major_slice(usage.c_slice()?, k, n))
 }
 
 /// Gene scores and TPM spectra of NMF programmes over the store
@@ -627,10 +601,6 @@ fn usage_view<'a>(usage: &'a PyReadonlyArray2<'_, f64>) -> PyResult<MatRef<'a, f
 ///
 /// See [program_scores_dict].
 #[pyfunction]
-#[pyo3(signature = (
-    f_path_gene, f_path_cell, cell_indices, usage, hvg_indices, n_top_genes = 100,
-    gene_block = 1024, refit = true
-))]
 #[allow(clippy::too_many_arguments)]
 pub fn spectra_score_sc<'py>(
     py: Python<'py>,
@@ -644,7 +614,8 @@ pub fn spectra_score_sc<'py>(
     refit: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let (cells, hvg) = (index_vec(&cell_indices)?, index_vec(&hvg_indices)?);
-    let view = usage_view(&usage)?;
+    let view = mat_view(&usage)?;
+    let params = SpectraScoreParams::new(n_top_genes, gene_block);
     let gene_reader = ParallelSparseReader::new(f_path_gene).map_err(BvErr::from)?;
     let cell_reader = ParallelSparseReader::new(f_path_cell).map_err(BvErr::from)?;
     let (scores, refitted) = py
@@ -655,13 +626,12 @@ pub fn spectra_score_sc<'py>(
                 &cells,
                 view,
                 &hvg,
-                n_top_genes,
-                gene_block,
+                params,
                 refit,
             )
         })
         .map_err(BvErr::from)?;
-    program_scores_dict(py, &scores, refitted.as_ref())
+    program_scores_dict(py, scores, refitted)
 }
 
 /// Gene scores and TPM spectra of NMF programmes over meta cells
@@ -684,10 +654,6 @@ pub fn spectra_score_sc<'py>(
 ///
 /// See [program_scores_dict].
 #[pyfunction]
-#[pyo3(signature = (
-    raw, norm, indices, indptr, shape, cell_indices, usage, hvg_indices,
-    n_top_genes = 100, gene_block = 1024, refit = true
-))]
 #[allow(clippy::too_many_arguments)]
 pub fn spectra_score_mc<'py>(
     py: Python<'py>,
@@ -705,7 +671,8 @@ pub fn spectra_score_mc<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let counts = mc_counts((&raw, &norm, &indices, &indptr, shape))?;
     let (cells, hvg) = (index_vec(&cell_indices)?, index_vec(&hvg_indices)?);
-    let view = usage_view(&usage)?;
+    let view = mat_view(&usage)?;
+    let params = SpectraScoreParams::new(n_top_genes, gene_block);
     let (scores, refitted) = py
         .detach(|| {
             scores_and_refit(
@@ -714,18 +681,17 @@ pub fn spectra_score_mc<'py>(
                 &cells,
                 view,
                 &hvg,
-                n_top_genes,
-                gene_block,
+                params,
                 refit,
             )
         })
         .map_err(BvErr::from)?;
-    program_scores_dict(py, &scores, refitted.as_ref())
+    program_scores_dict(py, scores, refitted)
 }
 
-/////////////////////////////////
-// Count-free programme steps //
-/////////////////////////////////
+//////////////////////////
+// Comparing programmes //
+//////////////////////////
 
 /// Test programme usage between two groups of samples
 ///
@@ -755,7 +721,7 @@ pub fn nmf_usage_test<'py>(
     clr: bool,
     seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let view = usage_view(&usage)?;
+    let view = mat_view(&usage)?;
     let (sample, group) = (index_vec(&sample)?, index_vec(&sample_group)?);
     let pair = sample_pair.as_ref().map(index_vec).transpose()?;
     let params = UsageTestParams::new(n_perm, clr, seed);
@@ -787,28 +753,22 @@ pub fn nmf_usage_test<'py>(
 ///
 /// ### Returns
 ///
-/// Dict with `similarity` `(k_a, k_b)` and `pairs` `(n_pairs, 2)`, 0-based
-/// columns of `a` and `b`.
+/// Dict with `similarity` `(k_a, k_b)` and `pairs`, a list of 0-based columns
+/// `(a, b)`.
 #[pyfunction]
 pub fn nmf_match_programs<'py>(
     py: Python<'py>,
     a: PyReadonlyArray2<'py, f64>,
     b: PyReadonlyArray2<'py, f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let (a, b) = (usage_view(&a)?, usage_view(&b)?);
+    let (a, b) = (mat_view(&a)?, mat_view(&b)?);
     let res = py
         .detach(|| match_programs(a, b))
         .map_err(|e| BvErr::from(ScErrors::from(e)))?;
 
     let out = PyDict::new(py);
     out.set_item("similarity", mat_f64(py, &res.similarity)?)?;
-    let n = res.pairs.len();
-    let flat: Vec<u32> = res
-        .pairs
-        .iter()
-        .flat_map(|&(i, j)| [i as u32, j as u32])
-        .collect();
-    out.set_item("pairs", flat_array(py, flat, n, 2)?)?;
+    out.set_item("pairs", res.pairs)?;
     Ok(out)
 }
 
@@ -817,7 +777,7 @@ pub fn nmf_match_programs<'py>(
 /// ### Params
 ///
 /// * `scores` - One `(genes, programmes)` array per sample, on the same genes
-/// * `top_genes` - Genes per programme
+/// * `n_top_genes` - Genes per programme
 /// * `intra_min` - Recurrence within a sample
 /// * `intra_max` - Redundancy within a sample
 /// * `inter_min` - Recurrence in another sample
@@ -826,26 +786,23 @@ pub fn nmf_match_programs<'py>(
 ///
 /// ### Returns
 ///
-/// Dict with, per programme over all samples, `selected` and `label` (-1 for
-/// none), and `genes`, the gene positions of every meta-programme.
+/// Dict with, per programme over all samples, `selected` and `label` (`None`
+/// without one), and `genes`, the gene positions of every meta-programme.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn nmf_meta_programs<'py>(
     py: Python<'py>,
     scores: Vec<PyReadonlyArray2<'py, f64>>,
-    top_genes: usize,
+    n_top_genes: usize,
     intra_min: usize,
     intra_max: usize,
     inter_min: usize,
     min_overlap: usize,
     min_group_size: usize,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let views = scores
-        .iter()
-        .map(usage_view)
-        .collect::<PyResult<Vec<_>>>()?;
+    let views = scores.iter().map(mat_view).collect::<PyResult<Vec<_>>>()?;
     let params = MetaProgramParams::new(
-        top_genes,
+        n_top_genes,
         intra_min,
         intra_max,
         inter_min,
@@ -858,12 +815,7 @@ pub fn nmf_meta_programs<'py>(
 
     let out = PyDict::new(py);
     out.set_item("selected", res.selected)?;
-    let label: Vec<i64> = res
-        .label
-        .iter()
-        .map(|l| l.map_or(-1, |l| l as i64))
-        .collect();
-    out.set_item("label", label)?;
+    out.set_item("label", res.label)?;
     out.set_item("genes", res.genes)?;
     Ok(out)
 }

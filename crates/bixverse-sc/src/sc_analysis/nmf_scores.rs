@@ -6,10 +6,6 @@
 //! spectra on TPM (the TPM spectra). [spectra_score] does both in one streamed
 //! pass over the genes of a gene-major store, without ever densifying the counts
 //! or assembling a sparse matrix.
-//!
-//! Everything that already existed is reused: the exact non-negative solver
-//! [nnls_gram], the sparse kernel [accumulate_rows], the readers of the store and
-//! faer for the small `k x k` algebra.
 
 use rayon::prelude::*;
 
@@ -18,7 +14,7 @@ use faer::{Mat, MatRef, Side};
 use crate::prelude::*;
 use bixverse_core::core::math::linear_algebra::nnls_gram;
 use bixverse_core::core::math::sparse::{RowBlock, accumulate_rows};
-use bixverse_methods::methods::nmf_programs::top_n;
+use bixverse_core::core::math::vector_helpers::top_n;
 use bixverse_sc_data::store::chunk::{INDEX_DROPPED, gene_subset_map};
 
 /// Scale of the TPM layer: counts divided by the library size, times a million.
@@ -36,6 +32,10 @@ const SD_FLOOR: f64 = 1e-6;
 /// memory of the scoring pass. It does not bound the usage refit.
 const DEFAULT_GENE_BLOCK: usize = 1024;
 
+/// Cell ranges per thread in [refit_usage_tpm]. More than one, as the counts are
+/// not spread evenly over the cells. Not tuned.
+const CELL_RANGES_PER_THREAD: usize = 4;
+
 /// Default number of top genes kept per programme.
 const DEFAULT_N_TOP_GENES: usize = 100;
 
@@ -44,17 +44,12 @@ const DEFAULT_N_TOP_GENES: usize = 100;
 ////////////
 
 /// Parameters of [spectra_score].
-///
-/// ### Fields
-///
-/// * `n_top_genes` - Number of top-scoring genes returned per programme.
-/// * `gene_block` - Genes read per block from the gene-major store. Bounds the
-///   scoring pass, not [refit_usage_tpm].
 #[derive(Clone, Copy, Debug)]
 pub struct SpectraScoreParams {
     /// Number of top-scoring genes returned per programme.
     pub n_top_genes: usize,
-    /// Genes read per block from the gene-major store.
+    /// Genes read per block from the gene-major store. Bounds the memory of the
+    /// scoring pass, not of [refit_usage_tpm].
     pub gene_block: usize,
 }
 
@@ -141,8 +136,8 @@ struct GeneFit {
 ///
 /// Eigenvalues at or below `eps * k * largest` count as zero. This is not the
 /// cutoff of `numpy.linalg.lstsq`, which acts on the singular values of the
-/// usage matrix, not on the eigenvalues of its Gram matrix. faer has no
-/// pseudo-inverse.
+/// usage matrix, not on the eigenvalues of its Gram matrix. Written out rather
+/// than taken from faer, so that the reported rank is the one inverted.
 ///
 /// ### Params
 ///
@@ -194,25 +189,36 @@ fn gram_of_rows(rows: &[f64], n: usize, k: usize, width: usize) -> Mat<f64> {
     a.transpose() * a
 }
 
-/// The usage column of every cell of the store.
+/// The usage column of every cell of the store, and the library sizes.
 ///
 /// ### Params
 ///
+/// * `cell_reader` - Reader over the cell-major file.
 /// * `cell_indices` - Store cells, in the order of the usage columns.
 /// * `n_cells` - Cells in the store.
 ///
 /// ### Returns
 ///
-/// `column[cell]`, [INDEX_DROPPED] for cells not listed, or an error for a
-/// repeated or out-of-range cell, either of which would misalign the usages.
-fn usage_columns(cell_indices: &[usize], n_cells: usize) -> Result<Vec<u32>, ScErrors> {
+/// `column[cell]`, [INDEX_DROPPED] for cells not listed, and the library size of
+/// every usage column, or an error for a repeated or out-of-range cell, either of
+/// which would misalign the usages.
+fn kept_cells<C: SingleCellReading>(
+    cell_reader: &C,
+    cell_indices: &[usize],
+    n_cells: usize,
+) -> Result<(Vec<u32>, Vec<f64>), ScErrors> {
     // the checked dense map of a gene selection works for any axis
-    gene_subset_map(cell_indices, n_cells).map_err(|_| {
+    let column = gene_subset_map(cell_indices, n_cells).map_err(|_| {
         CoreErrors::InvalidArgument(format!(
             "cell indices must be unique and below the {n_cells} cells of the store"
         ))
-        .into()
-    })
+    })?;
+    let library = cell_reader
+        .read_cell_library_sizes(cell_indices)?
+        .into_iter()
+        .map(|l| l as f64)
+        .collect();
+    Ok((column, library))
 }
 
 ///////////////////
@@ -296,7 +302,7 @@ where
     }
 
     let n_cells = gene_reader.dims().total_cells;
-    let column = usage_columns(cell_indices, n_cells)?;
+    let (column, library) = kept_cells(cell_reader, cell_indices, n_cells)?;
 
     // one row per cell: raw usages, normalised usages and a 1.0, whose sum over
     // the stored entries of a gene is its TPM sum; zero padded for the kernel
@@ -320,11 +326,6 @@ where
     let (pinv, usage_rank) = symmetric_pinv(gram_of_rows(rows, n, k, width).as_ref())?;
     let gram_norm = gram_of_rows(&rows[k..], n, k, width);
 
-    let library: Vec<f64> = cell_reader
-        .read_cell_library_sizes(cell_indices)?
-        .into_iter()
-        .map(|l| l as f64)
-        .collect();
     let n_genes = gene_reader.dims().total_genes;
     let all_genes: Vec<usize> = (0..n_genes).collect();
 
@@ -426,9 +427,9 @@ where
     })
 }
 
-//////////////////////
-// refit_usage_tpm  //
-//////////////////////
+/////////////////////
+// refit_usage_tpm //
+/////////////////////
 
 /// Refit the usages on the standardised TPM of the NMF genes, as cNMF's last step.
 ///
@@ -482,12 +483,7 @@ where
     }
 
     let n_cells = gene_reader.dims().total_cells;
-    let column = usage_columns(cell_indices, n_cells)?;
-    let library: Vec<f64> = cell_reader
-        .read_cell_library_sizes(cell_indices)?
-        .into_iter()
-        .map(|l| l as f64)
-        .collect();
+    let (column, library) = kept_cells(cell_reader, cell_indices, n_cells)?;
 
     // spectra over the usable genes, divided by the population SD
     let usable: Vec<usize> = hvg_indices
@@ -506,7 +502,7 @@ where
     // data divided by the sample SD (ddof 1), added up cell range by cell range
     let chunks = gene_reader.read_gene_parallel_raw(&usable)?;
     let scale = (n as f64 / (n as f64 - 1.0)).sqrt();
-    let step = n_cells.div_ceil(rayon::current_num_threads() * 4);
+    let step = n_cells.div_ceil(rayon::current_num_threads() * CELL_RANGES_PER_THREAD);
     let fits: Vec<_> = (0..n_cells.div_ceil(step))
         .into_par_iter()
         .map(|range| {
@@ -584,6 +580,7 @@ mod tests {
         }
     }
 
+    /// Draw the counts from a seeded generator, see [Fixture].
     fn fixture(n_cells: usize, n_genes: usize) -> Fixture {
         let mut state = 12345_u64;
         let mut next = move || {
@@ -686,6 +683,7 @@ mod tests {
         (score, means, sds)
     }
 
+    /// [spectra_score] on the in-memory fixture, five top genes per programme.
     fn run(fx: &Fixture, cells: &[usize], usage: &Mat<f64>, block: usize) -> ProgramScores {
         let genes = InMemoryCounts::from_sparse(&fx.csc, None).unwrap();
         let cells_rd = InMemoryCounts::from_sparse(&fx.csr, None).unwrap();

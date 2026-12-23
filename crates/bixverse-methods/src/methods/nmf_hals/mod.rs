@@ -816,9 +816,8 @@ pub fn check_solver_args(
 /// An [`NmfResult`] containing W, H, the final reconstruction loss, the iter
 /// count, and whether the loss change between two consecutive checks (every
 /// `check_every` iterations), divided by `max(||V||_F^2, 1)`, fell below `tol`.
-/// [`CoreErrors::InvalidArgument`]
-/// (wrapped in [`MethodsErrors::Core`]) if `k` is 0 or above `min(m, n)`, or if
-/// `max_iter` or `check_every` is 0.
+/// [`CoreErrors::InvalidArgument`] (wrapped in [`MethodsErrors::Core`]) if `k`
+/// is 0 or above `min(m, n)`, or if `max_iter` or `check_every` is 0.
 pub fn nmf_hals<F, In>(
     v: &In,
     k: usize,

@@ -178,7 +178,7 @@ def test_spectra_score_getters(sc):
     frame = bvnmf.get_scores(scores)
     assert frame.columns == ["gene_id", "comp_01", "comp_02", "comp_03"]
     assert frame.height == sc.n_genes
-    assert bvnmf.get_scores(scores, "tpm").drop("gene_id").to_numpy().min() >= 0
+    assert bvnmf.get_scores(scores, what="tpm").drop("gene_id").to_numpy().min() >= 0
     top = bvnmf.get_top_genes(scores, n=2)
     assert top.columns == ["component", "rank", "gene_id", "score"]
     assert top.height == 6
@@ -206,6 +206,8 @@ def test_spectra_score_without_refit_and_guards(sc, mc):
         bvnmf.spectra_score(mc, res)
     with pytest.raises(ValueError, match="at least 1"):
         bvnmf.spectra_score(sc, res, n_top_genes=0)
+    with pytest.raises(ValueError, match="at least 1"):
+        bvnmf.get_top_genes(scores, n=0)
 
 
 def test_spectra_score_refuses_cells_that_are_not_the_fitted_ones(sc, mc):
@@ -305,7 +307,7 @@ def test_usage_test_matches_scipy_reference(sc, donors):
     ]
     table = out.table
     assert table["component"].to_list() == ["comp_01", "comp_02", "comp_03"]
-    np.testing.assert_allclose(table["pval"], pval, rtol=1e-12)
+    np.testing.assert_allclose(table["p_value"], pval, rtol=1e-12)
     np.testing.assert_allclose(table["fdr"], false_discovery_control(pval), rtol=1e-12)
     np.testing.assert_allclose(table["mean_a"], per_sample[:4].mean(axis=0))
     np.testing.assert_allclose(table["difference"], table["mean_b"] - table["mean_a"])
@@ -365,7 +367,7 @@ def test_usage_test_paired_matches_scipy_wilcoxon(sc, donors):
         for s in (False, True)
     )
     pval = [wilcoxon(b[:, j], a[:, j], method="exact").pvalue for j in range(3)]
-    np.testing.assert_allclose(out.table["pval"], pval, rtol=1e-12)
+    np.testing.assert_allclose(out.table["p_value"], pval, rtol=1e-12)
     np.testing.assert_allclose(out.table["difference"], (b - a).mean(axis=0))
     with pytest.raises(ValueError, match="paired=True"):
         bvnmf.usage_test(sc, res, "person", "arm")
@@ -386,9 +388,86 @@ def test_usage_test_boolean_groups_and_too_few_samples(sc, donors):
     out = bvnmf.usage_test(sc, res, "donor", "treated")
     assert out.groups == ("false", "true")
     named = bvnmf.usage_test(sc, res, "donor", "condition")
-    np.testing.assert_array_equal(out.table["pval"], named.table["pval"])
+    np.testing.assert_array_equal(out.table["p_value"], named.table["p_value"])
     with pytest.raises(bv.BixverseError, match="four samples"):
         bvnmf.usage_test(sc, res, "six", "half")
+
+
+def test_usage_test_on_subsets_meta_cells_and_refitted_usages(sc, mc, donors):
+    res, sample = donors
+    clr = bvnmf.usage_test(sc, res, "donor", "condition", clr=True).sample_usage
+    share = res.h * res.w.sum(axis=0)[:, None]
+    share = share / share.sum(axis=0)
+    mean = np.array([share[:, sample == s].mean(axis=1) for s in range(8)])
+    logs = np.log(mean + 1e-6)
+    np.testing.assert_allclose(
+        clr[:, 2:].to_numpy(), logs - logs.mean(axis=1, keepdims=True), rtol=1e-9
+    )
+
+    scores = bvnmf.spectra_score(sc, res)
+    refit = bvnmf.usage_test(sc, scores, "donor", "condition").sample_usage
+    assert scores.usage is not None
+    share = scores.usage / scores.usage.sum(axis=0)
+    mean = [np.nanmean(share[:, sample == s], axis=1) for s in range(8)]
+    np.testing.assert_allclose(refit[:, 2:].to_numpy(), mean, rtol=1e-9)
+
+    # the usages of the subset's cells, out of store order
+    n = len(sample)
+    sc.add_obs(
+        pl.DataFrame(
+            {
+                "cell_idx": res.cell_indices.astype(np.uint32),
+                "part": ["x" if i < n - 30 else "y" for i in range(n)],
+            }
+        )
+    )
+    sub = bv.SingleCellsSubset(sc, "part", "x")
+    order = np.arange(n - 30)[::-1]
+    part = replace(
+        res,
+        h=res.h[:, order],
+        cell_ids=tuple(res.cell_ids[i] for i in order),
+        cell_indices=res.cell_indices[order],
+    )
+    out = bvnmf.usage_test(sub, part, "donor", "condition")
+    same = bvnmf.usage_test(sc, part, "donor", "condition")
+    assert out.table.equals(same.table)
+    with pytest.raises(ValueError, match="not in the obs table"):
+        bvnmf.usage_test(sub, res, "donor", "condition")
+
+    fit = bvnmf.nmf(mc, 2, nmf_hals_params=HALS)
+    unit = np.arange(mc.n_cells) % 8
+    mc.add_obs(
+        pl.DataFrame(
+            {
+                "meta_cell_idx": np.arange(mc.n_cells, dtype=np.uint32),
+                "donor": [f"s{s}" for s in unit],
+                "condition": np.where(unit < 4, "a", "b"),
+            }
+        )
+    )
+    out = bvnmf.usage_test(mc, fit, "donor", "condition").sample_usage
+    share = fit.h * fit.w.sum(axis=0)[:, None]
+    share = share / share.sum(axis=0)
+    mean = [share[:, unit == s].mean(axis=1) for s in range(8)]
+    np.testing.assert_allclose(out[:, 2:].to_numpy(), mean, rtol=1e-9)
+
+
+def test_spectra_score_refuses_to_refit_on_an_ambiguous_gene(tmp_path):
+    data = bv.io.generate_single_cell_test_data(
+        SyntheticDataParams(n_cells=300, n_genes=60), seed=5
+    )
+    ids = data.var["gene_id"].to_list()
+    var = data.var.with_columns(pl.Series("gene_id", [ids[1], *ids[1:]]))
+    sc = bv.io.load_csr(tmp_path / "sc", data.counts, data.obs, var, qc=QC)
+    # both copies fitted, then one of them
+    for genes in (ids[1:4] + ids[1:2], ids[1:4]):
+        res = bvnmf.nmf(sc, 2, gene_ids=genes, nmf_hals_params=HALS)
+        with pytest.raises(ValueError, match="share their id"):
+            bvnmf.spectra_score(sc, res)
+        assert bvnmf.spectra_score(sc, res, refit_usage=False).usage is None
+    res = bvnmf.nmf(sc, 2, gene_ids=ids[2:6], nmf_hals_params=HALS)
+    assert bvnmf.spectra_score(sc, res).usage is not None
 
 
 def _scored(genes, tops):
@@ -444,7 +523,7 @@ def test_match_programs_on_shared_genes():
 
 def test_meta_programs_across_samples():
     params = {
-        "top_genes": 10,
+        "n_top_genes": 10,
         "intra_min": 7,
         "intra_max": 4,
         "inter_min": 4,

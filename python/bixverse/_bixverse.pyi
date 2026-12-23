@@ -1361,9 +1361,9 @@ def spectra_score_sc(
     cell_indices: np.ndarray,
     usage: np.ndarray,
     hvg_indices: np.ndarray,
-    n_top_genes: int = 100,
-    gene_block: int = 1024,
-    refit: bool = True,
+    n_top_genes: int,
+    gene_block: int,
+    refit: bool,
 ) -> dict[str, Any]: ...
 def spectra_score_mc(
     raw: np.ndarray,
@@ -1374,9 +1374,9 @@ def spectra_score_mc(
     cell_indices: np.ndarray,
     usage: np.ndarray,
     hvg_indices: np.ndarray,
-    n_top_genes: int = 100,
-    gene_block: int = 1024,
-    refit: bool = True,
+    n_top_genes: int,
+    gene_block: int,
+    refit: bool,
 ) -> dict[str, Any]: ...
 def nmf_usage_test(
     usage: np.ndarray,
@@ -1390,7 +1390,7 @@ def nmf_usage_test(
 def nmf_match_programs(a: np.ndarray, b: np.ndarray) -> dict[str, Any]: ...
 def nmf_meta_programs(
     scores: list[np.ndarray],
-    top_genes: int,
+    n_top_genes: int,
     intra_min: int,
     intra_max: int,
     inter_min: int,

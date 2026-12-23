@@ -495,7 +495,7 @@ mod tests {
         }
     }
 
-    /// A CSC source takes the other arm of `build_pair`, and must still yield the same products.
+    /// A CSC source yields the same products as a CSR one.
     #[test]
     fn csc_input_produces_same_products() {
         // Same logical matrix but constructed as CSC.

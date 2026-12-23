@@ -1,8 +1,8 @@
 """HALS NMF over single cells and meta cells: one run, stabilised restarts,
-consensus NMF and the consensus k sweep.
+consensus NMF and the consensus k sweep, then the gene scores of the programmes
+and their comparison across samples and fits.
 
-The work runs in Rust; the result classes are `NmfResult`,
-`StabilisedNmfResult`, `ConsensusNmfResult` and `NmfKSweepResult`.
+The work runs in Rust.
 
     >>> sweep = nmf_k_sweep(sc, k_range=range(3, 9))
     >>> res = consensus_nmf(sc, k=5)
@@ -261,8 +261,7 @@ class NmfKSweepResult:
 @beartype
 @dataclass(frozen=True, repr=False)
 class SpectraScoreResult:
-    """Gene scores and TPM spectra of the programmes of one NMF fit, as cNMF
-    reports them.
+    """Gene scores and TPM spectra of the programmes of one NMF fit.
 
     Attributes:
         score: `(n_genes, k)` gene scores over every gene of the store: the
@@ -326,8 +325,8 @@ class UsageTestResult:
 
     Attributes:
         table: One row per programme: `component`, `mean_a`, `mean_b`,
-            `difference` (`mean_b - mean_a`), the Mann-Whitney `pval` and its
-            Benjamini-Hochberg `fdr`, and `pval_perm` and `fdr_perm` for the
+            `difference` (`mean_b - mean_a`), the rank test's `p_value` and its
+            Benjamini-Hochberg `fdr`, and `p_value_perm` and `fdr_perm` for the
             permutation test of the difference of the means.
         sample_usage: The values tested: `sample`, `group` and one `comp_XX`
             column per programme.
@@ -485,6 +484,30 @@ def _check_fitted_on(
     rows = np.asarray(res.cell_indices, dtype=np.int64)
     if (rows >= len(ids)).any() or ids[rows].tolist() != list(res.cell_ids):
         raise ValueError("The cells of the NMF result are not the cells of `sc`.")
+
+
+@beartype
+def _comp_names(k: int) -> list[str]:
+    """`comp_01`, ..., the names of `k` components."""
+    return [f"comp_{j + 1:02d}" for j in range(k)]
+
+
+@beartype
+def _unit_usage(res: NmfResult | ConsensusNmfResult) -> np.ndarray:
+    """The usages on cNMF's scale, where every spectrum sums to one."""
+    return res.h * res.w.sum(axis=0)[:, None]
+
+
+@beartype
+def _refitted_usage(x: SpectraScoreResult) -> np.ndarray:
+    """The usages refitted on the standardised TPM.
+
+    Raises:
+        ValueError: If the refit did not run.
+    """
+    if x.usage is None:
+        raise ValueError("No refitted usages: run spectra_score with refit_usage=True.")
+    return x.usage
 
 
 @beartype
@@ -1123,7 +1146,7 @@ def get_w(x: NmfResult | StabilisedNmfResult | ConsensusNmfResult) -> pl.DataFra
     if isinstance(x, StabilisedNmfResult):
         w, cols = x.w_all, list(x.w_all_columns)
     else:
-        w, cols = x.w, [f"comp_{j + 1:02d}" for j in range(x.w.shape[1])]
+        w, cols = x.w, _comp_names(x.w.shape[1])
     return pl.DataFrame(
         {"gene_id": list(x.gene_ids), **dict(zip(cols, w.T, strict=True))}
     )
@@ -1188,12 +1211,17 @@ def get_stability(x: ConsensusNmfResult) -> dict[str, object]:
 
 @beartype
 def get_params(
-    x: NmfResult | StabilisedNmfResult | ConsensusNmfResult | NmfKSweepResult,
+    x: NmfResult
+    | StabilisedNmfResult
+    | ConsensusNmfResult
+    | NmfKSweepResult
+    | SpectraScoreResult,
 ) -> dict[str, object]:
     """The parameters of the run.
 
     Args:
-        x: Any NMF result, including a k sweep.
+        x: Any NMF result, including a k sweep, or the result of
+            `spectra_score`.
     """
     return dict(x.params)
 
@@ -1213,12 +1241,10 @@ def get_data(x: NmfResult | ConsensusNmfResult | SpectraScoreResult) -> pl.DataF
         ValueError: For a `SpectraScoreResult` without refitted usages.
     """
     idx_col = "meta_cell_idx" if x.source_class == "MetaCells" else "cell_idx"
-    h = x.usage if isinstance(x, SpectraScoreResult) else x.h
-    if h is None:
-        raise ValueError("No refitted usages: run spectra_score with refit_usage=True.")
+    h = _refitted_usage(x) if isinstance(x, SpectraScoreResult) else x.h
     return pl.DataFrame(
         {
-            **{f"comp_{j + 1:02d}": h[j] for j in range(h.shape[0])},
+            **dict(zip(_comp_names(h.shape[0]), h, strict=True)),
             idx_col: x.cell_indices.astype(np.uint32),
         }
     )
@@ -1233,16 +1259,16 @@ def spectra_score(
     refit_usage: bool = True,
     gene_block: int = 1024,
 ) -> SpectraScoreResult:
-    """Score every gene of the store against the programmes of an NMF fit,
-    as cNMF's `gene_spectra_score` and `gene_spectra_tpm` do.
+    """Score every gene against the programmes of an NMF fit, as cNMF does.
 
     The NMF only sees the genes it was fitted on. This reads the TPM of all
     genes, a block at a time and without densifying, and gives each programme
     a gene score (OLS of the z-scored TPM on the usages, all programmes
     jointly) and a TPM spectrum (exact NNLS of the TPM on the row-normalised
-    usages). `refit_usage` finishes as cNMF does, refitting the usages on the
-    standardised TPM of the NMF genes. Use `get_scores` and `get_top_genes` to
-    read the result and `get_data` for the refitted usages.
+    usages), cNMF's `gene_spectra_score` and `gene_spectra_tpm`. `refit_usage`
+    finishes as cNMF does, refitting the usages on the standardised TPM of the
+    NMF genes. Use `get_scores` and `get_top_genes` to read the result and
+    `get_data` for the refitted usages.
 
     The usages are rescaled so that each programme's spectrum sums to one over
     the NMF genes, which is cNMF's convention and what the gene scores are
@@ -1260,14 +1286,15 @@ def spectra_score(
         The `SpectraScoreResult`.
 
     Raises:
-        ValueError: If `res` came from another kind of counts, or a gene or
-            cell of `res` is not in `sc`.
+        ValueError: If `res` came from another kind of counts, a gene or cell
+            of `res` is not in `sc`, a gene to refit on shares its id with
+            another one, or `n_top_genes` or `gene_block` is below 1.
         BixverseError: If `res` lists a cell twice.
 
     Examples:
-        >>> res = consensus_nmf(sc, k=5, n_runs=10)
-        >>> scores = spectra_score(sc, res)
-        >>> get_top_genes(scores, n=10)
+        >>> res = bv.nmf.consensus_nmf(sc, k=5, n_runs=10)
+        >>> scores = bv.nmf.spectra_score(sc, res)
+        >>> bv.nmf.get_top_genes(scores, n=10)
     """
     check_rna_counts(sc, "spectra_score", refuse=False)
     _check_fitted_on(sc, res)
@@ -1276,7 +1303,15 @@ def spectra_score(
     hvg = sc.gene_indices(list(res.gene_ids))
     if len(hvg) != len(res.gene_ids):
         raise ValueError("Some genes of the NMF result are not in the counts.")
-    usage = np.ascontiguousarray(res.h * res.w.sum(axis=0)[:, None], dtype=np.float64)
+    gene_ids = sc.gene_ids()
+    fitted = set(res.gene_ids)
+    if refit_usage and sum(g in fitted for g in gene_ids) != len(fitted):
+        # an id names its last copy, which need not be the gene that was fitted
+        raise ValueError(
+            "Some genes of the NMF result share their id with another gene, so the "
+            "usages cannot be refitted: use refit_usage=False."
+        )
+    usage = np.ascontiguousarray(_unit_usage(res), dtype=np.float64)
     cells = np.ascontiguousarray(res.cell_indices, dtype=np.uint32)
     hvg = np.ascontiguousarray(hvg, dtype=np.uint32)
     if isinstance(sc, MetaCells):
@@ -1297,7 +1332,7 @@ def spectra_score(
     return SpectraScoreResult(
         score=out["score"],
         tpm=out["tpm"],
-        gene_ids=tuple(sc.gene_ids().tolist()),
+        gene_ids=tuple(gene_ids.tolist()),
         gene_mean=out["gene_mean"],
         gene_sd=out["gene_sd"],
         top_genes=out["top_genes"],
@@ -1313,42 +1348,52 @@ def spectra_score(
 
 @beartype
 def get_scores(
-    x: SpectraScoreResult, what: Literal["score", "tpm"] = "score"
+    x: SpectraScoreResult, *, what: Literal["score", "tpm"] = "score"
 ) -> pl.DataFrame:
-    """The gene scores or the TPM spectra as a frame: `gene_id` and one
-    `comp_XX` column per programme.
+    """The gene scores or the TPM spectra, one column per programme.
 
     Args:
         x: The result of `spectra_score`.
         what: `"score"` for the gene scores, `"tpm"` for the TPM spectra.
+
+    Returns:
+        `gene_id` and one `comp_XX` column per programme, one row per gene.
     """
     m = x.score if what == "score" else x.tpm
     return pl.DataFrame(
         {
             "gene_id": list(x.gene_ids),
-            **{f"comp_{j + 1:02d}": m[:, j] for j in range(m.shape[1])},
+            **dict(zip(_comp_names(m.shape[1]), m.T, strict=True)),
         }
     )
 
 
 @beartype
-def get_top_genes(x: SpectraScoreResult, n: int | None = None) -> pl.DataFrame:
-    """The top scoring genes of every programme as a long frame: `component`
-    (`comp_XX`), 1-based `rank`, `gene_id` and `score`.
+def get_top_genes(x: SpectraScoreResult, *, n: int | None = None) -> pl.DataFrame:
+    """The top scoring genes of every programme, best first.
 
     Args:
         x: The result of `spectra_score`.
-        n: Genes per programme, at most the `n_top_genes` the call kept.
+        n: Genes per programme, at most the `n_top_genes` the call kept. `None`
+            for all of them.
+
+    Returns:
+        `component` (`comp_XX`), 1-based `rank`, `gene_id` and `score`, one row
+        per programme and gene.
+
+    Raises:
+        ValueError: If `n` is below 1.
     """
-    k, n_kept = x.top_genes.shape
-    n = n_kept if n is None else min(n, n_kept)
-    rows = [(j, r, int(x.top_genes[j, r])) for j in range(k) for r in range(n)]
+    if n is not None and n < 1:
+        raise ValueError("n must be at least 1.")
+    top = x.top_genes[:, :n]
+    k, n_top = top.shape
     return pl.DataFrame(
         {
-            "component": [f"comp_{j + 1:02d}" for j, _, _ in rows],
-            "rank": [r + 1 for _, r, _ in rows],
-            "gene_id": [x.gene_ids[g] for _, _, g in rows],
-            "score": [float(x.score[g, j]) for j, _, g in rows],
+            "component": np.repeat(_comp_names(k), n_top),
+            "rank": np.tile(np.arange(1, n_top + 1), k),
+            "gene_id": [x.gene_ids[g] for g in top.ravel()],
+            "score": x.score[top.ravel(), np.repeat(np.arange(k), n_top)],
         }
     )
 
@@ -1366,8 +1411,7 @@ def usage_test(
     clr: bool = False,
     seed: int = 42,
 ) -> UsageTestResult:
-    """Test whether the usage of each programme differs between two groups of
-    samples.
+    """Test each programme for a usage difference between two groups of samples.
 
     The replicate is the sample, never the cell. Usages are turned into shares
     per cell, averaged per sample, and the two groups of samples are compared
@@ -1410,20 +1454,16 @@ def usage_test(
             pairs, or `n_perm` outside 1 to 1,000,000.
 
     Examples:
-        >>> res = consensus_nmf(sc, k=5, n_runs=10)
-        >>> test = usage_test(sc, res, "donor", "condition")
+        >>> res = bv.nmf.consensus_nmf(sc, k=5, n_runs=10)
+        >>> test = bv.nmf.usage_test(sc, res, "donor", "condition")
         >>> test.table
     """
     _check_fitted_on(sc, res)
-    if isinstance(res, SpectraScoreResult):
-        if res.usage is None:
-            raise ValueError(
-                "No refitted usages: run spectra_score with refit_usage=True."
-            )
-        usage = res.usage
-    else:
-        # cNMF's scale, spectra summing to one, so that shares are comparable
-        usage = res.h * res.w.sum(axis=0)[:, None]
+    usage = (
+        _refitted_usage(res)
+        if isinstance(res, SpectraScoreResult)
+        else _unit_usage(res)
+    )
 
     cols = [sample_col, group_col]
     if isinstance(sc, MetaCells):
@@ -1470,27 +1510,28 @@ def usage_test(
         cells, seen = cells[both], seen[both]
     units, codes = np.unique(seen, return_inverse=True)
     sample_group = (units % 2).astype(np.uint32)
-    pair = np.unique(units // 2, return_inverse=True)[1] if paired else None
+    # sorted, and every donor left holds both groups
+    pair = np.arange(len(units), dtype=np.uint32) // 2 if paired else None
 
     out = _bixverse.nmf_usage_test(
         np.ascontiguousarray(usage[:, cells], dtype=np.float64),
         codes.astype(np.uint32),
         sample_group,
-        None if pair is None else pair.astype(np.uint32),
+        pair,
         n_perm,
         clr,
         seed,
     )
-    names = [f"comp_{j + 1:02d}" for j in range(usage.shape[0])]
+    names = _comp_names(usage.shape[0])
     table = pl.DataFrame(
         {
             "component": names,
             "mean_a": out["mean_a"],
             "mean_b": out["mean_b"],
             "difference": out["mean_b"] - out["mean_a"],
-            "pval": out["pval"],
+            "p_value": out["pval"],
             "fdr": out["qval"],
-            "pval_perm": out["pval_perm"],
+            "p_value_perm": out["pval_perm"],
             "fdr_perm": out["qval_perm"],
         }
     )
@@ -1498,7 +1539,7 @@ def usage_test(
         {
             "sample": [donors[u // 2] for u in units],
             "group": [groups[g] for g in sample_group],
-            **{name: out["sample_usage"][:, j] for j, name in enumerate(names)},
+            **dict(zip(names, out["sample_usage"].T, strict=True)),
         }
     )
     return UsageTestResult(table=table, sample_usage=sample_usage, groups=groups)
@@ -1523,19 +1564,17 @@ def _shared_scores(
     for gene_ids in distinct:
         row = {g: i for i, g in enumerate(gene_ids)}
         rows[gene_ids] = np.array([row[g] for g in genes])
-    return genes, [
-        np.ascontiguousarray(f.score.take(rows[f.gene_ids], axis=0)) for f in fits
-    ]
+    return genes, [f.score.take(rows[f.gene_ids], axis=0) for f in fits]
 
 
 @beartype
 def match_programs(a: SpectraScoreResult, b: SpectraScoreResult) -> ProgramMatchResult:
-    """Match the programmes of two NMF fits, such as two datasets, two
-    conditions or two values of k.
+    """Match the programmes of two NMF fits by their gene scores.
 
-    The gene scores of the two results are correlated (Pearson) on the genes
-    both hold, and a pair is reported when each programme is the other's best
-    hit and the correlation is positive.
+    The fits can come from two datasets, two conditions or two values of k. The
+    gene scores of the two results are correlated (Pearson) on the genes both
+    hold, and a pair is reported when each programme is the other's best hit and
+    the correlation is positive.
 
     A pair is the closest partner, not proof of a shared programme: two
     unrelated fits still pair some of their programmes, at a similarity near
@@ -1552,23 +1591,24 @@ def match_programs(a: SpectraScoreResult, b: SpectraScoreResult) -> ProgramMatch
         ValueError: If the two share fewer than two genes.
 
     Examples:
-        >>> match = match_programs(scores_a, scores_b)
+        >>> a, b = (bv.nmf.spectra_score(sc, bv.nmf.nmf(sc, k)) for k in (5, 8))
+        >>> match = bv.nmf.match_programs(a, b)
         >>> match.pairs
     """
     genes, (score_a, score_b) = _shared_scores([a, b])
     out = _bixverse.nmf_match_programs(score_a, score_b)
-    i, j = out["pairs"][:, 0], out["pairs"][:, 1]
+    names_a, names_b = _comp_names(a.score.shape[1]), _comp_names(b.score.shape[1])
     pairs = pl.DataFrame(
-        {
-            "component_a": [f"comp_{x + 1:02d}" for x in i],
-            "component_b": [f"comp_{x + 1:02d}" for x in j],
-            "similarity": out["similarity"][i, j],
-        },
+        [
+            (names_a[i], names_b[j], float(out["similarity"][i, j]))
+            for i, j in out["pairs"]
+        ],
         schema={
             "component_a": pl.String,
             "component_b": pl.String,
             "similarity": pl.Float64,
         },
+        orient="row",
     )
     return ProgramMatchResult(
         pairs=pairs, similarity=out["similarity"], n_shared_genes=len(genes)
@@ -1579,22 +1619,21 @@ def match_programs(a: SpectraScoreResult, b: SpectraScoreResult) -> ProgramMatch
 def meta_programs(
     results: Mapping[str, SpectraScoreResult | Sequence[SpectraScoreResult]],
     *,
-    top_genes: int = 50,
+    n_top_genes: int = 50,
     intra_min: int = 35,
     intra_max: int = 10,
     inter_min: int = 10,
     min_overlap: int = 10,
     min_group_size: int = 5,
 ) -> MetaProgramsResult:
-    """Build meta-programmes, the gene programmes that recur across samples,
-    after Gavish et al. (2023).
+    """Build meta-programmes, the gene programmes that recur across samples.
 
-    Factorise every sample on its own, ideally at several values of k, and
-    score each fit with `spectra_score`. A programme is its `top_genes` highest
-    scoring genes, and programmes are compared by how many genes they share. A
-    programme is kept if it recurs within its sample, is not redundant there
-    and resembles a programme of another sample; the kept ones are clustered
-    greedily into meta-programmes.
+    After Gavish et al. (2023). Factorise every sample on its own, ideally at
+    several values of k, and score each fit with `spectra_score`. A programme
+    is its `n_top_genes` highest scoring genes, and programmes are compared by
+    how many genes they share. A programme is kept if it recurs within its
+    sample, is not redundant there and resembles a programme of another sample;
+    the kept ones are clustered greedily into meta-programmes.
 
     Genes are ranked by the gene scores of `spectra_score`, where the paper
     ranks NMF coefficients on centred counts, so the meta-programmes are not
@@ -1603,7 +1642,7 @@ def meta_programs(
 
     Args:
         results: Per sample, one `spectra_score` result or a list of them.
-        top_genes: Genes that define a programme and a meta-programme.
+        n_top_genes: Genes that define a programme and a meta-programme.
         intra_min: Genes a programme shares with another one of its sample to
             be kept. With one fit per sample nothing recurs, so pass 0.
         intra_max: Within a sample, a programme sharing more than this with an
@@ -1618,12 +1657,17 @@ def meta_programs(
 
     Raises:
         ValueError: With fewer than two samples, or a sample without results.
-        BixverseError: With `top_genes` above the number of shared genes.
+        BixverseError: With `n_top_genes` below 1 or above the number of shared
+            genes.
 
     Examples:
-        >>> fits = {d: [spectra_score(s, nmf(s, k)) for k in range(4, 10)]
-        ...         for d, s in per_donor.items()}
-        >>> mps = meta_programs(fits)
+        >>> fits = {}
+        >>> for donor in sc.obs(cols=["donor"], filtered=True)["donor"].unique():
+        ...     sub = bv.SingleCellsSubset(sc, "donor", donor)
+        ...     bv.pp.find_hvg(sub)
+        ...     runs = [bv.nmf.nmf(sub, k) for k in range(4, 10)]
+        ...     fits[donor] = [bv.nmf.spectra_score(sub, r) for r in runs]
+        >>> mps = bv.nmf.meta_programs(fits)
         >>> mps.genes
     """
     if len(results) < 2:
@@ -1638,12 +1682,11 @@ def meta_programs(
     genes, scores = _shared_scores([fit for _, fit in fits])
     ordered = iter(scores)
     per_sample = [
-        np.ascontiguousarray(np.hstack([next(ordered) for _ in group]))
-        for group in by_sample.values()
+        np.hstack([next(ordered) for _ in group]) for group in by_sample.values()
     ]
     out = _bixverse.nmf_meta_programs(
         per_sample,
-        top_genes,
+        n_top_genes,
         intra_min,
         intra_max,
         inter_min,
@@ -1659,9 +1702,9 @@ def meta_programs(
         )
     programs = pl.DataFrame(
         [
-            (sample, fit.score.shape[1], f"comp_{j + 1:02d}")
+            (sample, fit.score.shape[1], name)
             for sample, fit in fits
-            for j in range(fit.score.shape[1])
+            for name in _comp_names(fit.score.shape[1])
         ],
         schema={"sample": pl.String, "k": pl.Int64, "component": pl.String},
         orient="row",
@@ -1669,7 +1712,7 @@ def meta_programs(
         pl.Series("selected", out["selected"], dtype=pl.Boolean),
         pl.Series(
             "meta_program",
-            [f"mp_{m + 1:02d}" if m >= 0 else None for m in out["label"]],
+            [f"mp_{m + 1:02d}" if m is not None else None for m in out["label"]],
             dtype=pl.String,
         ),
     )

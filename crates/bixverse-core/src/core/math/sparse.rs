@@ -2,7 +2,7 @@
 //! formats into each other.
 
 use crate::utils::gemm::gemm;
-use faer::traits::pulp;
+use crate::utils::simd::{SimdLevel, detect_simd_level};
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 use num_traits::ToPrimitive;
 use rand::rngs::StdRng;
@@ -298,60 +298,85 @@ impl<F: BixverseFloat> RowBlock<F> {
 
 /// One pass of [`accumulate_rows`] over the entries, `W` lanes wide.
 ///
-/// A struct rather than a function, as that is what `pulp` can compile for the
-/// vectors of the CPU it runs on.
-///
 /// `LONG` tells whether a row has several pieces. Known at compile time, as it
 /// saves a multiplication per entry in the common short case.
-struct AccumulateLanes<'a, const W: usize, const LONG: bool, S, F> {
-    /// Row of the block of each entry
-    indices: &'a [u32],
-    /// Value of each entry
-    values: &'a [S],
-    /// The block, cut into pieces of `W` elements
-    pieces: &'a [[F; W]],
-    /// Pieces per row
+///
+/// ### Params
+///
+/// * `indices` - Row of the block of each entry
+/// * `values` - Value of each entry
+/// * `pieces` - The block, cut into pieces of `W` elements
+/// * `per_row` - Pieces per row
+/// * `piece` - The piece of each row to sum
+///
+/// ### Returns
+///
+/// The sums of the `W` lanes.
+#[inline(always)]
+fn accumulate_lanes<const W: usize, const LONG: bool, S, F>(
+    indices: &[u32],
+    values: &[S],
+    pieces: &[[F; W]],
     per_row: usize,
-    /// The piece of each row this pass sums
     piece: usize,
-}
-
-impl<const W: usize, const LONG: bool, S, F> pulp::NullaryFnOnce
-    for AccumulateLanes<'_, W, LONG, S, F>
+) -> [F; W]
 where
     S: Copy + Into<F>,
     F: BixverseFloat,
 {
-    type Output = [F; W];
-
-    #[inline(always)]
-    fn call(self) -> [F; W] {
-        let mut acc = [F::zero(); W];
-        for (&i, &v) in self.indices.iter().zip(self.values) {
-            let row = if LONG {
-                &self.pieces[i as usize * self.per_row + self.piece]
-            } else {
-                &self.pieces[i as usize]
-            };
-            let v: F = v.into();
-            for l in 0..W {
-                acc[l] += v * row[l];
-            }
+    let mut acc = [F::zero(); W];
+    for (&i, &v) in indices.iter().zip(values) {
+        let row = if LONG {
+            &pieces[i as usize * per_row + piece]
+        } else {
+            &pieces[i as usize]
+        };
+        let v: F = v.into();
+        for l in 0..W {
+            acc[l] += v * row[l];
         }
-        acc
     }
+    acc
 }
 
-/// Run [`AccumulateLanes`] for every `W` lanes of the rows.
+/// [`accumulate_lanes`] compiled for AVX2.
+///
+/// One function per width: compiled into a single function for all of them, the
+/// loops are markedly slower.
 ///
 /// ### Params
 ///
-/// * `arch` - Instruction set to compile the loop for.
+/// As for [`accumulate_lanes`].
+///
+/// ### Returns
+///
+/// The sums of the `W` lanes.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn accumulate_lanes_avx2<const W: usize, const LONG: bool, S, F>(
+    indices: &[u32],
+    values: &[S],
+    pieces: &[[F; W]],
+    per_row: usize,
+    piece: usize,
+) -> [F; W]
+where
+    S: Copy + Into<F>,
+    F: BixverseFloat,
+{
+    accumulate_lanes::<W, LONG, S, F>(indices, values, pieces, per_row, piece)
+}
+
+/// Run [`accumulate_lanes`] for every `W` lanes of the rows.
+///
+/// ### Params
+///
+/// * `level` - SIMD level to run on, at most what the CPU supports
 ///
 /// The rest as for [`accumulate_rows`]. The width is `W`, or a multiple of it if
 /// `LONG`.
 fn accumulate_pieces<const W: usize, const LONG: bool, S, F>(
-    arch: pulp::Arch,
+    level: SimdLevel,
     indices: &[u32],
     values: &[S],
     rows: &RowBlock<F>,
@@ -364,13 +389,14 @@ fn accumulate_pieces<const W: usize, const LONG: bool, S, F>(
     let (out, _) = out.as_chunks_mut::<W>();
     let per_row = out.len();
     for (piece, sums) in out.iter_mut().enumerate() {
-        *sums = arch.dispatch(AccumulateLanes::<W, LONG, S, F> {
-            indices,
-            values,
-            pieces,
-            per_row,
-            piece,
-        });
+        *sums = match level {
+            // SAFETY: `detect_simd_level` reports both only on a CPU with AVX2.
+            #[cfg(target_arch = "x86_64")]
+            SimdLevel::Avx2 | SimdLevel::Avx512 => unsafe {
+                accumulate_lanes_avx2::<W, LONG, S, F>(indices, values, pieces, per_row, piece)
+            },
+            _ => accumulate_lanes::<W, LONG, S, F>(indices, values, pieces, per_row, piece),
+        };
     }
 }
 
@@ -378,11 +404,10 @@ fn accumulate_pieces<const W: usize, const LONG: bool, S, F>(
 /// values
 ///
 /// `out[l] = sum over p of values[p] * rows[indices[p]][l]`, added in entry
-/// order, so the bits are those of the plain loop. Every pass over the entries has
-/// a width known at compile time, because an accumulator of fixed size stays in registers
-/// where one of run time length does not. The loop is compiled for AVX2 as well
-/// and picked at run time. No fused multiply-add, which would change the
-/// rounding, so the bits do not depend on the CPU.
+/// order, so the bits are those of the plain loop. Every pass over the entries
+/// has a width known at compile time, because an accumulator of fixed size stays
+/// in registers where one of run time length does not. No fused multiply-add,
+/// which would change the rounding, so the bits do not depend on the CPU.
 ///
 /// ### Params
 ///
@@ -400,19 +425,19 @@ where
     S: Copy + Into<F>,
     F: BixverseFloat,
 {
-    accumulate_rows_on(pulp::Arch::new(), indices, values, rows, out);
+    accumulate_rows_on(detect_simd_level(), indices, values, rows, out);
 }
 
-/// [`accumulate_rows`] on a given instruction set, so that the tests can run the
+/// [`accumulate_rows`] on a given SIMD level, so that the tests can run the
 /// portable version a CPU without AVX2 gets.
 ///
 /// ### Params
 ///
-/// * `arch` - Instruction set to compile the loop for.
+/// * `level` - SIMD level to run on, at most what the CPU supports
 /// * `indices`, `values`, `rows`, `out` - As for [`accumulate_rows`].
 #[inline(always)]
 fn accumulate_rows_on<S, F>(
-    arch: pulp::Arch,
+    level: SimdLevel,
     indices: &[u32],
     values: &[S],
     rows: &RowBlock<F>,
@@ -433,7 +458,7 @@ fn accumulate_rows_on<S, F>(
         32 => accumulate_pieces::<32, false, S, F>,
         _ => accumulate_pieces::<ROW_PASS, true, S, F>,
     };
-    sum(arch, indices, values, rows, out);
+    sum(level, indices, values, rows, out);
 }
 
 ///////////////////////
@@ -2563,7 +2588,7 @@ mod tests {
                 assert_eq!(got, want, "n_cols={n_cols}");
 
                 let mut portable = vec![F::one(); width];
-                accumulate_rows_on(pulp::Arch::Scalar, indices, values, &block, &mut portable);
+                accumulate_rows_on(SimdLevel::Scalar, indices, values, &block, &mut portable);
                 assert_eq!(portable, want, "portable, n_cols={n_cols}");
             }
         }

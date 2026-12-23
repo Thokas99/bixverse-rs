@@ -15,21 +15,26 @@ use rustc_hash::FxHashMap;
 use crate::methods::coremo::intersection_size_sorted;
 use crate::prelude::*;
 use bixverse_core::core::base::cors_similarity::cor_two_matrices;
+use bixverse_core::core::math::vector_helpers::top_n;
 
 /// Smallest correlation at which two programmes are paired. A constant column
 /// keeps only the rounding noise of its mean, which correlates this close to 0.
 const MIN_PAIR_SIMILARITY: f64 = 1e-12;
+
+/// Largest score of a dead programme relative to the largest one of its sample.
+/// An unused programme scores zero up to rounding.
+const DEAD_SCORE_RATIO: f64 = 1e-12;
 
 ////////////
 // Params //
 ////////////
 
 /// Parameters of [meta_programs]. The overlaps are numbers of shared genes and
-/// only make sense relative to `top_genes`.
+/// only make sense relative to `n_top_genes`.
 #[derive(Clone, Copy, Debug)]
 pub struct MetaProgramParams {
     /// Genes that define a programme and a meta-programme.
-    pub top_genes: usize,
+    pub n_top_genes: usize,
     /// A programme is kept if another one of the same sample shares at least
     /// this many genes (it recurs across ranks).
     pub intra_min: usize,
@@ -50,7 +55,7 @@ impl MetaProgramParams {
     ///
     /// ### Params
     ///
-    /// * `top_genes` - Genes per programme.
+    /// * `n_top_genes` - Genes per programme.
     /// * `intra_min` - Recurrence within the sample.
     /// * `intra_max` - Redundancy within the sample.
     /// * `inter_min` - Recurrence in another sample.
@@ -61,7 +66,7 @@ impl MetaProgramParams {
     ///
     /// The parameter set.
     pub fn new(
-        top_genes: usize,
+        n_top_genes: usize,
         intra_min: usize,
         intra_max: usize,
         inter_min: usize,
@@ -69,7 +74,7 @@ impl MetaProgramParams {
         min_group_size: usize,
     ) -> Self {
         Self {
-            top_genes,
+            n_top_genes,
             intra_min,
             intra_max,
             inter_min,
@@ -120,28 +125,6 @@ pub struct MetaPrograms {
 // Helpers //
 /////////////
 
-/// Indices of the `n` largest values, best first.
-///
-/// ### Params
-///
-/// * `values` - Scores.
-/// * `n` - How many to keep, clamped to the length.
-///
-/// ### Returns
-///
-/// Indices into `values`; ties break towards the lower index.
-pub fn top_n(values: &[f64], n: usize) -> Vec<usize> {
-    let n = n.min(values.len());
-    let by_value = |a: &usize, b: &usize| values[*b].total_cmp(&values[*a]).then(a.cmp(b));
-    let mut idx: Vec<usize> = (0..values.len()).collect();
-    if n > 0 && n < idx.len() {
-        idx.select_nth_unstable_by(n - 1, by_value);
-    }
-    idx.truncate(n);
-    idx.sort_by(by_value);
-    idx
-}
-
 /// Position of the largest value, the first one on a tie.
 ///
 /// ### Params
@@ -170,7 +153,7 @@ fn first_max<T: PartialOrd + Copy>(values: impl Iterator<Item = T>) -> Option<us
 /// ### Returns
 ///
 /// The error.
-fn invalid(msg: &str) -> MethodsErrors {
+pub(super) fn invalid(msg: &str) -> MethodsErrors {
     CoreErrors::InvalidArgument(msg.into()).into()
 }
 
@@ -255,7 +238,7 @@ pub fn match_programs(a: MatRef<f64>, b: MatRef<f64>) -> Result<ProgramMatches, 
 /// Meta-programmes across samples, after Gavish et al.
 ///
 /// Every sample brings the programmes of one or several ranks as columns of one
-/// matrix. A programme is its `top_genes` highest scoring genes. Programmes are
+/// matrix. A programme is its `n_top_genes` highest scoring genes. Programmes are
 /// filtered (recurring within the sample, not redundant there, seen in another
 /// sample) and the survivors clustered greedily: the seed with most links
 /// starts a cluster, which takes in the best overlapping programme while the
@@ -269,7 +252,7 @@ pub fn match_programs(a: MatRef<f64>, b: MatRef<f64>) -> Result<ProgramMatches, 
 /// ### Returns
 ///
 /// The [MetaPrograms], or an error for fewer than two samples, gene numbers
-/// that differ, fewer genes than `top_genes` or a non-finite score.
+/// that differ, fewer genes than `n_top_genes` or a non-finite score.
 ///
 /// ### References
 ///
@@ -283,9 +266,9 @@ pub fn meta_programs(
         return Err(invalid("meta_programs needs at least two samples"));
     }
     let n_genes = scores[0].nrows();
-    if p.top_genes == 0 || p.top_genes > n_genes {
+    if p.n_top_genes == 0 || p.n_top_genes > n_genes {
         return Err(invalid(
-            "top_genes must be between 1 and the number of genes",
+            "n_top_genes must be between 1 and the number of genes",
         ));
     }
     if scores
@@ -310,11 +293,14 @@ pub fn meta_programs(
         .par_iter()
         .map(|&(s, c)| {
             let column: Vec<f64> = (0..n_genes).map(|g| scores[s][(g, c)]).collect();
-            // an unused programme scores zero up to rounding: it has no genes
-            if column.iter().all(|v| v.abs() <= 1e-12 * scale[s]) {
+            // a dead programme has no genes
+            if column
+                .iter()
+                .all(|v| v.abs() <= DEAD_SCORE_RATIO * scale[s])
+            {
                 return Vec::new();
             }
-            let mut top = top_n(&column, p.top_genes);
+            let mut top = top_n(&column, p.n_top_genes);
             top.sort_unstable();
             top
         })
@@ -394,7 +380,7 @@ pub fn meta_programs(
             for &g in &tops[next] {
                 *counts.entry(g).or_insert(0) += 1;
             }
-            ordered = consensus_genes(&counts, p.top_genes, |g| {
+            ordered = consensus_genes(&counts, p.n_top_genes, |g| {
                 members
                     .iter()
                     .map(|&i| scores[index[i].0][(g, index[i].1)])
@@ -438,6 +424,7 @@ mod tests {
         m
     }
 
+    /// Shuffled columns find each other, a negated and a constant one stay alone.
     #[test]
     fn matching_recovers_a_permutation_and_ignores_anticorrelation() {
         let a = Mat::from_fn(20, 3, |i, j| ((i * (j + 3)) % 11) as f64);
@@ -455,6 +442,7 @@ mod tests {
         assert_eq!(res.similarity[(0, 3)], 0.0);
     }
 
+    /// The rounding noise of a constant column is no similarity.
     #[test]
     fn constant_columns_are_not_paired_with_each_other() {
         // the mean of twenty times 0.1 is not exactly 0.1, so the centred
@@ -464,6 +452,7 @@ mod tests {
         assert!(res.pairs.is_empty(), "{}", res.similarity[(0, 0)]);
     }
 
+    /// Two fits on different numbers of genes cannot be compared.
     #[test]
     fn matching_refuses_different_gene_numbers() {
         let a = Mat::<f64>::zeros(5, 2);
@@ -484,10 +473,12 @@ mod tests {
             .collect()
     }
 
+    /// Thresholds scaled down to programmes of ten genes.
     fn small_params() -> Option<MetaProgramParams> {
         Some(MetaProgramParams::new(10, 7, 2, 2, 2, 1))
     }
 
+    /// The filters drop duplicates and private programmes, the clustering finds A and B.
     #[test]
     fn planted_programmes_are_filtered_and_clustered() {
         let owned = planted();
@@ -508,6 +499,7 @@ mod tests {
         assert_eq!(first, (0..10).collect::<Vec<_>>());
     }
 
+    /// The score decides which of several equally shared genes makes the cut.
     #[test]
     fn a_tie_at_the_last_gene_goes_to_the_highest_score() {
         // genes 0 and 1 are shared by all three, the third gene by none of them
@@ -528,6 +520,7 @@ mod tests {
         assert_eq!(res.genes, vec![vec![0, 1, 4]]);
     }
 
+    /// One sample, unequal gene numbers and more top genes than genes are errors.
     #[test]
     fn meta_programmes_refuse_bad_inputs() {
         let owned = planted();
@@ -540,6 +533,7 @@ mod tests {
         assert!(meta_programs(&views, params).is_err());
     }
 
+    /// With one rank per sample no programme can recur, so 0 switches that filter off.
     #[test]
     fn intra_min_zero_keeps_the_only_programme_of_a_sample() {
         let owned: Vec<Mat<f64>> = (0..3).map(|_| scores(60, &[(0..10).collect()])).collect();
@@ -550,6 +544,7 @@ mod tests {
         assert_eq!(res.genes.len(), 1);
     }
 
+    /// Dead programmes neither overlap nor cluster.
     #[test]
     fn a_programme_scoring_nothing_has_no_genes() {
         // one real programme and one dead one, zero up to rounding noise
