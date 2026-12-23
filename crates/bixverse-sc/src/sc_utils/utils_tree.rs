@@ -758,42 +758,6 @@ pub fn resolve_n_features_split(configured: usize, n_features: usize) -> usize {
     }
 }
 
-/////////////////
-// GBM scratch //
-/////////////////
-
-/// Reusable scratch buffers for GBM tree building.
-///
-/// Combines the feature permutation buffer with partition scratch
-/// space. Allocated once per tree and reused across all nodes.
-pub struct GbmScratch {
-    /// Feature permutation buffer for partial Fisher-Yates.
-    pub feat_buf: Vec<usize>,
-    /// Partition buffers for train and OOB sample sets.
-    pub partitions: PartitionBuffers,
-}
-
-impl GbmScratch {
-    /// Allocate scratch buffers.
-    ///
-    /// ### Params
-    ///
-    /// * `n_features` - Number of features (determines `feat_buf`
-    ///   length).
-    /// * `n_samples` - Maximum number of samples (determines
-    ///   partition buffer lengths).
-    ///
-    /// ### Returns
-    ///
-    /// An initialised `GbmScratch`.
-    pub fn new(n_features: usize, n_samples: usize) -> Self {
-        Self {
-            feat_buf: (0..n_features).collect(),
-            partitions: PartitionBuffers::new(n_samples),
-        }
-    }
-}
-
 //////////////////////
 // Leaf application //
 // (regression GBM) //

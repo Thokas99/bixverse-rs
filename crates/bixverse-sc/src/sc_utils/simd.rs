@@ -699,143 +699,6 @@ pub fn fused_mul_add_simd(a: &[f32], b: &[f32], c: &[f32], out: &mut [f32]) {
     }
 }
 
-////////////
-// SCENIC //
-////////////
-
-//////////////////
-// Accumulation //
-//////////////////
-
-/// Element-wise f32 accumulation (scalar fallback)
-///
-/// ### Params
-///
-/// * `dst` - Destination slice (mutated in place).
-/// * `src` - Source slice to add from.
-/// * `n` - Number of elements to process.
-#[inline(always)]
-fn accumulate_f32_scalar(dst: &mut [f32], src: &[f32], n: usize) {
-    for k in 0..n {
-        dst[k] += src[k];
-    }
-}
-
-/// Element-wise f32 accumulation (128-bit: SSE2 / NEON)
-///
-/// ### Params
-///
-/// * `dst` - Destination slice (mutated in place).
-/// * `src` - Source slice to add from.
-/// * `n` - Number of elements to process.
-#[inline(always)]
-fn accumulate_f32_sse(dst: &mut [f32], src: &[f32], n: usize) {
-    let chunks = n / 4;
-    unsafe {
-        let dst_ptr = dst.as_mut_ptr();
-        let src_ptr = src.as_ptr();
-        for i in 0..chunks {
-            let off = i * 4;
-            let vd = f32x4::from(*(dst_ptr.add(off) as *const [f32; 4]));
-            let vs = f32x4::from(*(src_ptr.add(off) as *const [f32; 4]));
-            *(dst_ptr.add(off) as *mut [f32; 4]) = (vd + vs).into();
-        }
-    }
-    for k in (chunks * 4)..n {
-        dst[k] += src[k];
-    }
-}
-
-/// Element-wise f32 accumulation (256-bit: AVX2)
-///
-/// ### Params
-///
-/// * `dst` - Destination slice (mutated in place).
-/// * `src` - Source slice to add from.
-/// * `n` - Number of elements to process.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2", enable = "fma")]
-unsafe fn accumulate_f32_avx2(dst: &mut [f32], src: &[f32], n: usize) {
-    const W: usize = 8;
-
-    unsafe {
-        let chunks = n / W;
-        let dst_ptr = dst.as_mut_ptr();
-        let src_ptr = src.as_ptr();
-
-        for i in 0..chunks {
-            let off = i * W;
-            let vd = _mm256_loadu_ps(dst_ptr.add(off));
-            let vs = _mm256_loadu_ps(src_ptr.add(off));
-            _mm256_storeu_ps(dst_ptr.add(off), _mm256_add_ps(vd, vs));
-        }
-
-        for k in (chunks * W)..n {
-            dst[k] += src[k];
-        }
-    }
-}
-
-/// Element-wise f32 accumulation (512-bit: AVX-512F)
-///
-/// ### Params
-///
-/// * `dst` - Destination slice (mutated in place).
-/// * `src` - Source slice to add from.
-/// * `n` - Number of elements to process.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn accumulate_f32_avx512(dst: &mut [f32], src: &[f32], n: usize) {
-    const W: usize = 16;
-
-    unsafe {
-        let chunks = n / W;
-        let dst_ptr = dst.as_mut_ptr();
-        let src_ptr = src.as_ptr();
-
-        for i in 0..chunks {
-            let off = i * W;
-            let vd = _mm512_loadu_ps(dst_ptr.add(off));
-            let vs = _mm512_loadu_ps(src_ptr.add(off));
-            _mm512_storeu_ps(dst_ptr.add(off), _mm512_add_ps(vd, vs));
-        }
-
-        for k in (chunks * W)..n {
-            dst[k] += src[k];
-        }
-    }
-}
-
-/// Element-wise f32 accumulation (dispatch)
-///
-/// Computes `dst[k] += src[k]` for `k in 0..n` using the widest available
-/// SIMD. Used for prefix-sum accumulation of histogram bins over targets.
-///
-/// ### Params
-///
-/// * `dst` - Destination slice (mutated in place).
-/// * `src` - Source slice to add from.
-/// * `n` - Number of elements to process.
-#[inline]
-pub fn accumulate_f32_simd(dst: &mut [f32], src: &[f32], n: usize) {
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: see `fused_mul_square_sum_simd`.
-    unsafe {
-        match detect_simd_level() {
-            SimdLevel::Avx512 => accumulate_f32_avx512(dst, src, n),
-            SimdLevel::Avx2 => accumulate_f32_avx2(dst, src, n),
-            SimdLevel::Sse => accumulate_f32_sse(dst, src, n),
-            SimdLevel::Scalar => accumulate_f32_scalar(dst, src, n),
-        }
-    }
-
-    #[cfg(not(target_arch = "x86_64"))]
-    match detect_simd_level() {
-        SimdLevel::Sse => accumulate_f32_sse(dst, src, n),
-        _ => accumulate_f32_scalar(dst, src, n),
-    }
-}
-
 //////////////////
 // Split scores //
 //////////////////
@@ -1698,12 +1561,6 @@ mod tests {
             fused_mul_add_sse(&a, &b, &c, &mut fma_got);
             assert_eq!(fma_got, fma_want, "fused_mul_add sse at n {}", n);
 
-            let mut acc_want = c.clone();
-            accumulate_f32_scalar(&mut acc_want, &a, n);
-            let mut acc_got = c.clone();
-            accumulate_f32_sse(&mut acc_got, &a, n);
-            assert_eq!(acc_got, acc_want, "accumulate sse at n {}", n);
-
             #[cfg(target_arch = "x86_64")]
             unsafe {
                 for (has_feature, is_512) in [
@@ -1752,14 +1609,6 @@ mod tests {
                     for (got, want) in fma_got.iter().zip(fma_want.iter()) {
                         assert_relative_eq!(got, want, epsilon = 1e-6, max_relative = 1e-6);
                     }
-
-                    let mut acc_got = c.clone();
-                    if is_512 {
-                        accumulate_f32_avx512(&mut acc_got, &a, n);
-                    } else {
-                        accumulate_f32_avx2(&mut acc_got, &a, n);
-                    }
-                    assert_eq!(acc_got, acc_want, "accumulate at n {}", n);
                 }
             }
         }
