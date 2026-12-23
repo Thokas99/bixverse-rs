@@ -93,6 +93,8 @@ fn _bixverse(m: &Bound<'_, PyModule>) -> PyResult<()> {
         wrap_pyfunction!(io::snake_case, m)?,
         wrap_pyfunction!(io::h5ad_dimensions, m)?,
         wrap_pyfunction!(io::raw_count_slot, m)?,
+        wrap_pyfunction!(io::ann_array_dtype, m)?,
+        wrap_pyfunction!(io::read_mtx_csr, m)?,
         wrap_pyfunction!(io::h5_strings, m)?,
         wrap_pyfunction!(io::tenx_h5_metadata, m)?,
         wrap_pyfunction!(io::write_tenx, m)?,
