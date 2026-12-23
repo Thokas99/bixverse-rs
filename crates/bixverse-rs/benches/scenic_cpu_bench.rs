@@ -18,6 +18,7 @@
 //! * `SCENIC_CPU_CELLS` - cells, comma-separated (default `5000,20000`)
 //! * `SCENIC_CPU_ONLY` - substrings of the row labels to run, comma-separated
 //! * `SCENIC_CPU_REPS` - repetitions per kernel row, the minimum is reported
+//! * `SCENIC_CPU_SEED` - seed of the fits, to compare against seed noise
 //! * `SCENIC_CPU_MTX`, `SCENIC_CPU_TFS` - a cells x genes mtx whose first
 //!   `SCENIC_CPU_TFS` genes are the TFs, in place of the simulation
 //! * `SCENIC_CPU_DUMP` - directory for the importances, raw f32, target-major
@@ -56,7 +57,7 @@ const KERNEL_GBM: usize = 8;
 /// Targets of the end-to-end rows.
 const E2E_TARGETS: usize = 640;
 
-/// Seed of every fit.
+/// Default seed of every fit.
 const SEED: usize = 42;
 
 /// A cells x genes count matrix with the TFs in front.
@@ -205,7 +206,7 @@ fn report(label: &str, secs: f64, rows: &[Vec<f32>], drivers: &[Vec<usize>]) {
 }
 
 /// Kernel and end-to-end rows for one matrix.
-fn run(data: &Data, only: &[String], reps: usize) {
+fn run(data: &Data, only: &[String], reps: usize, seed: usize) {
     let n_cells = data.indptr.len() - 1;
     let n_tfs = data.n_tfs;
     let counts = InMemoryCounts::new(
@@ -247,14 +248,14 @@ fn run(data: &Data, only: &[String], reps: usize) {
                 let t = Instant::now();
                 rows = match &learner {
                     RegressionLearner::RandomForest(c) => {
-                        fit_multi_trees_sparse(&axes, &store, n_cells, c, SEED).expect("rf")
+                        fit_multi_trees_sparse(&axes, &store, n_cells, c, seed).expect("rf")
                     }
                     RegressionLearner::ExtraTrees(c) => {
-                        fit_multi_trees_sparse(&axes, &store, n_cells, c, SEED).expect("et")
+                        fit_multi_trees_sparse(&axes, &store, n_cells, c, seed).expect("et")
                     }
                     RegressionLearner::GradientBoosting(c) => axes[..KERNEL_GBM]
                         .iter()
-                        .map(|a| fit_grnboost2_sparse(a, &store, n_cells, c, SEED).expect("gbm"))
+                        .map(|a| fit_grnboost2_sparse(a, &store, n_cells, c, seed).expect("gbm"))
                         .collect(),
                 };
                 best = best.min(t.elapsed().as_secs_f64());
@@ -271,7 +272,7 @@ fn run(data: &Data, only: &[String], reps: usize) {
                 ..Default::default()
             };
             let t = Instant::now();
-            let imp = run_scenic_grn(&reader, &cells, &genes, &tfs, &params, SEED, 0).expect("grn");
+            let imp = run_scenic_grn(&reader, &cells, &genes, &tfs, &params, seed, 0).expect("grn");
             let secs = t.elapsed().as_secs_f64();
             let rows: Vec<Vec<f32>> = (0..imp.nrows())
                 .map(|i| (0..imp.ncols()).map(|j| imp[(i, j)]).collect())
@@ -283,10 +284,14 @@ fn run(data: &Data, only: &[String], reps: usize) {
 
 fn main() {
     let only = env_list("SCENIC_CPU_ONLY", "");
-    let reps = std::env::var("SCENIC_CPU_REPS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
+    let number = |name: &str, default: usize| {
+        std::env::var(name)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(default)
+    };
+    let reps = number("SCENIC_CPU_REPS", 1);
+    let seed = number("SCENIC_CPU_SEED", SEED);
     for n in env_list("SCENIC_CPU_CELLS", "5000,20000") {
         let n_cells: usize = n.parse().expect("SCENIC_CPU_CELLS");
         let data = match std::env::var("SCENIC_CPU_MTX") {
@@ -296,6 +301,6 @@ fn main() {
             }
             Err(_) => simulate(n_cells),
         };
-        run(&data, &only, reps);
+        run(&data, &only, reps, seed);
     }
 }
