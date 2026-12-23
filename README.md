@@ -122,7 +122,7 @@ Everything through the facade:
 
 ```toml
 [dependencies]
-bixverse-rs = { version = "0.15", features = ["single-cell", "h5"] }
+bixverse-rs = { version = "0.16", features = ["single-cell", "h5"] }
 ```
 
 ```rust

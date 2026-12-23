@@ -9,8 +9,8 @@
 //!   `run_scenic_grn_gpu` over in-memory counts, ~4000 targets in ~63 batches. Exposes
 //!   CPU's rayon batch fan-out (rayon `into_par_iter` over batches, one
 //!   `fit_multi_trees_sparse` per task) versus GPU's strictly sequential
-//!   `for batch in ...` loop with per-batch feature re-upload, `WaveState`
-//!   alloc and blocking readback.
+//!   `for batch in ...` loop, which uploads the features once and reads the
+//!   importances back at the end.
 //!
 //! Defaults to 10k cells for a fast baseline / regression run. For a sweep:
 //!
@@ -18,8 +18,7 @@
 //! * `SCENIC_BENCH_TARGETS=1280` - targets of the end-to-end matrix
 //! * `SCENIC_BENCH_ONLY=e2e` - substrings of the row labels to run
 //!
-//! Wave VRAM budget is bumped to 12 GiB so `wave_size = 1` fits comfortably
-//! at 10k cells; at the default 4 GiB `pick_wave_size` errors past 50k.
+//! Wave VRAM budget is bumped to 12 GiB so that it does not narrow the waves.
 //!
 //! Run with:
 //! ```text
@@ -103,9 +102,8 @@ const REPS: usize = 3;
 /// skipped for that variant.
 const SKIP_ABOVE_SECS: f32 = 300.0;
 
-/// 12 GiB. Lets `pick_wave_size` land wave=1 even at 100k cells with 64
-/// targets / sqrt(1000) features per split. The default 4 GiB errors past
-/// 50k cells on this shape.
+/// 12 GiB, above the library default, so that the budget does not narrow the
+/// waves.
 const BENCH_WAVE_BUDGET: usize = 12 * 1024 * 1024 * 1024;
 
 /// Idle seconds before each block of CPU rows, so the package sheds the heat a
