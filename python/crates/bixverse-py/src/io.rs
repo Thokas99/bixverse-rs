@@ -8,6 +8,8 @@
 
 use std::path::{Path, PathBuf};
 
+use bixverse_sc_data::h5::ann_store::AnnFile;
+use bixverse_sc_data::h5::chunked::Stored;
 use bixverse_sc_data::h5::h5ad::{
     RawDataSlot, parse_raw_slot, stream_h5_counts, write_h5_counts, write_h5_normalised_counts,
 };
@@ -21,8 +23,8 @@ use bixverse_sc_data::h5::tenx::{
     stream_h5_tenx_counts, write_tenx_h5,
 };
 use bixverse_sc_data::h5::tenx_multifile::{TenxFileTask, multi_10x_h5_to_file};
-use bixverse_sc_data::mtx::MtxReader;
 use bixverse_sc_data::mtx::multifile::{self, MtxFileTask};
+use bixverse_sc_data::mtx::{MtxReader, read_mtx_csr as read_mtx_csr_rs};
 use bixverse_sc_data::obs_var::{
     FrameKind, ParquetColumnType, ParquetFrameInfo, h5ad_frame_to_parquet, parse_frame_kind,
     tenx_frame_to_parquet, to_snake_case,
@@ -46,11 +48,11 @@ use bixverse_sc_data::store::{
 };
 use numpy::{IntoPyArray, PyReadonlyArray1, PyUntypedArrayMethods};
 use py_common::convert::CSlice;
-use py_common::convert::{from_py, indptr_in, max_nnz, path_str, u32_array};
+use py_common::convert::{from_py, indptr_in, indptr_out, max_nnz, path_str, u32_array};
 use py_common::error::BvErr;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 /////////////
 // Helpers //
@@ -1293,6 +1295,73 @@ pub fn h5ad_dimensions(
         .detach(|| get_h5ad_slot_dimensions(&h5_path, &slot))
         .map_err(BvErr::from)?;
     Ok((dims.n_obs, dims.n_var, dims.format.as_str()))
+}
+
+/// Read a plain or gzipped mtx into an in-memory cells x genes CSR
+///
+/// No QC and no store. Counts must be non-negative integers, entries outside
+/// the declared shape are skipped.
+///
+/// ### Params
+///
+/// * `path` - The mtx file
+/// * `cells_as_rows` - Whether the file's rows are cells (`false` for the 10x
+///   genes x cells layout)
+///
+/// ### Returns
+///
+/// `(data, indices, indptr, shape)` with cells as rows, `float32` data,
+/// `uint32` indices and `int64` row pointers.
+#[pyfunction]
+pub fn read_mtx_csr<'py>(
+    py: Python<'py>,
+    path: PathBuf,
+    cells_as_rows: bool,
+) -> PyResult<Bound<'py, PyTuple>> {
+    let csr = py
+        .detach(|| read_mtx_csr_rs::<_, f32>(&path, cells_as_rows))
+        .map_err(BvErr::from)?;
+    (
+        csr.data.into_pyarray(py),
+        csr.indices.into_pyarray(py),
+        indptr_out(py, csr.indptr),
+        csr.shape,
+    )
+        .into_pyobject(py)
+}
+
+/// Element type on disk of an array in an h5ad file or Zarr store
+///
+/// ### Params
+///
+/// * `path` - The h5ad file or Zarr store
+/// * `array` - Path of the array inside it, e.g. `"X/data"`
+///
+/// ### Returns
+///
+/// The NumPy dtype name (`"int32"`, `"float32"`, ...), or `None` for anything
+/// that is not a plain number.
+#[pyfunction]
+pub fn ann_array_dtype(
+    py: Python<'_>,
+    path: PathBuf,
+    array: String,
+) -> PyResult<Option<&'static str>> {
+    let stored = py
+        .detach(|| AnnFile::open(&path)?.array(&array).map(|a| a.stored()))
+        .map_err(BvErr::from)?;
+    Ok(stored.map(|s| match s {
+        Stored::I8 => "int8",
+        Stored::I16 => "int16",
+        Stored::I32 => "int32",
+        Stored::I64 => "int64",
+        Stored::U8 => "uint8",
+        Stored::U16 => "uint16",
+        Stored::U32 => "uint32",
+        Stored::U64 => "uint64",
+        Stored::F32 => "float32",
+        Stored::F64 => "float64",
+    }))
 }
 
 /// Detect which slot of an h5ad file holds raw counts

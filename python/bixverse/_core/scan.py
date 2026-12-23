@@ -195,6 +195,28 @@ def get_h5ad_dimensions(f_path: Path | str, slot: RawSlot = "X") -> H5adDims:
 
 
 @beartype
+def get_array_dtype(f_path: Path | str, array: str) -> str | None:
+    """Element type on disk of an array in an h5ad file or anndata Zarr store.
+
+    Args:
+        f_path: The h5ad file or anndata Zarr store.
+        array: Path of the array inside it, e.g. `"X/data"` or `"X"`.
+
+    Returns:
+        The NumPy dtype name (`"int32"`, `"float32"`, ...), or `None` when the
+        array is not a plain number.
+
+    Raises:
+        FileNotFoundError: If the file is missing.
+        BixverseError: If the array does not exist.
+    """
+    path = Path(f_path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"{path} does not exist")
+    return _bixverse.ann_array_dtype(path, array)
+
+
+@beartype
 def detect_raw_count_slot(
     f_path: Path | str,
     candidates: Sequence[RawSlot] = RAW_SLOT_CANDIDATES,

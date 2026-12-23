@@ -39,6 +39,7 @@ from bixverse._core.scan import (
     warn_skipped,
 )
 from bixverse._core.single_cells import CELLS_BIN, GENES_BIN, SingleCells
+from bixverse._core.state import CsrMatrix
 from bixverse._validate import Verbose
 from bixverse.params import MinQualityParams, MtxIoParams, to_rust
 
@@ -730,6 +731,34 @@ def get_cell_ranger_params(
         cells_as_rows=cells_as_rows,
         has_hdr=has_hdr,
     )
+
+
+@beartype
+def read_mtx_csr(f_path: Path | str, *, cells_as_rows: bool = False) -> CsrMatrix:
+    """Read a plain or gzipped mtx file into an in-memory cells x genes CSR.
+
+    No QC and no store, so it suits a quick look or a matrix headed for
+    `load_csr`. Entries outside the declared shape are skipped, duplicate
+    coordinates are kept as separate entries.
+
+    Args:
+        f_path: The mtx file, plain or gzipped.
+        cells_as_rows: Whether the rows of the file are cells. `False` is the
+            10x layout, genes as rows.
+
+    Returns:
+        The counts as `float32` with cells as rows.
+
+    Raises:
+        FileNotFoundError: If the file is missing.
+        BixverseError: If a value is negative or not a whole number, or the
+            file is malformed.
+    """
+    path = Path(f_path).expanduser()
+    if not path.exists():
+        raise FileNotFoundError(f"{path} does not exist")
+    data, indices, indptr, shape = _bixverse.read_mtx_csr(path, cells_as_rows)
+    return CsrMatrix(data, indices, indptr, shape)
 
 
 @beartype

@@ -1723,7 +1723,31 @@ where
     T: Copy + Send + Sync + 'static,
     u32: AsPrimitive<T>,
 {
-    let source = MtxSource::open(path.as_ref(), cells_as_rows)?;
+    csr_from_source(
+        MtxSource::open(path.as_ref(), cells_as_rows)?,
+        cells_as_rows,
+    )
+}
+
+/// The body of [`read_mtx_csr`] on an opened source, so tests can shrink the
+/// block size and exercise the multi-block scatter on a small file.
+///
+/// ### Params
+///
+/// * `source` - The opened source
+/// * `cells_as_rows` - Orientation, as in [`read_mtx_csr`]
+///
+/// ### Returns
+///
+/// The CSR with cells as rows, counts converted to `T`.
+fn csr_from_source<T>(
+    source: MtxSource,
+    cells_as_rows: bool,
+) -> Result<CompressedSparseData2<T>, ScDataErrors>
+where
+    T: Copy + Send + Sync + 'static,
+    u32: AsPrimitive<T>,
+{
     let field = source.field;
     let [rows, cols, _] = source.shape;
     let (n_cells, n_genes) = if cells_as_rows {
@@ -2805,5 +2829,62 @@ mod tests {
         let path = write_mtx(&body);
         let csr = read_mtx_csr::<_, u32>(&path, true).unwrap();
         assert_eq!(csr.data, vec![5, 7, 3, 2, 9]);
+    }
+
+    /// Blocks small enough that cells straddle them, plain and gzipped, in
+    /// every orientation and entry order, must give the same CSR as the
+    /// triplets. The fixtures above fit in one block.
+    #[test]
+    fn read_mtx_csr_matches_triplets_across_blocks() {
+        let (n_cells, n_genes) = (400, 1_500);
+        let entries = random_counts(n_cells, n_genes, 42);
+        let indptr: Vec<u64> = std::iter::once(0)
+            .chain((0..n_cells as u32).scan(0u64, |acc, c| {
+                *acc += entries.iter().filter(|e| e.0 == c).count() as u64;
+                Some(*acc)
+            }))
+            .collect();
+
+        for cells_as_rows in [true, false] {
+            for order in [
+                EntryOrder::CellMajor,
+                EntryOrder::GeneMajor,
+                EntryOrder::Shuffled,
+            ] {
+                let body = render_mtx(&entries, n_cells, n_genes, cells_as_rows, order);
+                for (gz, block_bytes) in [(false, MTX_BLOCK_BYTES), (false, 101), (true, 101)] {
+                    let mtx = if gz {
+                        write_gz(&body, 40)
+                    } else {
+                        write_mtx(&body)
+                    };
+                    let mut source = MtxSource::open(&mtx, cells_as_rows).expect("source opens");
+                    source.block_bytes = block_bytes;
+                    let csr = csr_from_source::<u32>(source, cells_as_rows).expect("csr");
+                    let name = format!("{cells_as_rows}_{order:?}_{gz}_{block_bytes}");
+                    assert_eq!(csr.shape, (n_cells, n_genes), "{name}: shape");
+                    assert_eq!(csr.indptr, indptr, "{name}: indptr");
+                    assert!(
+                        csr.indices.iter().copied().eq(entries.iter().map(|e| e.1)),
+                        "{name}: indices"
+                    );
+                    assert!(
+                        csr.data.iter().copied().eq(entries.iter().map(|e| e.2)),
+                        "{name}: data"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A value that is not a count fails the read instead of being rounded.
+    #[test]
+    fn read_mtx_csr_rejects_fractions_and_negatives() {
+        for value in ["5.5", "-5"] {
+            let mtx = write_mtx(&format!(
+                "%%MatrixMarket matrix coordinate real general\n3 4 1\n1 1 {value}\n"
+            ));
+            assert!(read_mtx_csr::<_, u32>(&mtx, true).is_err(), "{value}");
+        }
     }
 }
