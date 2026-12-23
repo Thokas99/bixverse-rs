@@ -6,7 +6,7 @@ Every public entry point, grouped by module. Generated from each module's
 Grep this file to check whether a function exists before calling it, then
 `help(bv.<module>.<name>)` or `inspect.signature()` for how to call it.
 
-Version: 0.6.1.
+Version: 0.7.0.
 
 ## bv
 
@@ -67,6 +67,7 @@ Getting counts into an experiment directory, and back out.
 - `generate_dialogue_test_data`: Synthetic counts with a planted multicellular programme, for DIALOGUE.
 - `generate_single_cell_test_data`: Synthetic RNA counts with planted cell types.
 - `generate_single_cell_test_data_adt`: Synthetic ADT counts, cell for cell with `generate_single_cell_test_data`.
+- `get_array_dtype`: Element type on disk of an array in an h5ad file or anndata Zarr store.
 - `get_cell_ranger_params`: The mtx parameters for a Cell Ranger output directory.
 - `get_h5ad_dimensions`: Dimensions and storage layout of an h5ad file or anndata Zarr store.
 - `get_tenx_h5_metadata`: Detect the layout of a 10x h5 file and read its dimensions.
@@ -86,6 +87,7 @@ Getting counts into an experiment directory, and back out.
 - `prescan_mtx_dirs`: Prescan several CellRanger style mtx directories for a multi-file load.
 - `prescan_tenx_h5_files`: Prescan several 10x h5 files for a multi-file load.
 - `read_h5ad_metadata`: Read the obs and var tables and the layout of an h5ad file or Zarr store.
+- `read_mtx_csr`: Read a plain or gzipped mtx file into an in-memory cells x genes CSR.
 - `read_tenx_h5_metadata`: Read the barcode and feature tables and the layout of a 10x h5 file.
 - `save`: Write the map's index sets and the cache next to the stores.
 - `save_h5ad`: Write an experiment to a scanpy-ready h5ad file.

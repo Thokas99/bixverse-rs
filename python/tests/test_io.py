@@ -5,6 +5,7 @@ the archive, and the download cache.
 """
 
 import gzip
+import json
 import shutil
 import urllib.request
 import warnings
@@ -456,3 +457,44 @@ def test_save_writes_a_gene_selection(data, fmt, tmp_path):
         assert got.obs_names.tolist() == ref.obs_names.tolist()
     with pytest.raises(ValueError, match="repeated"):
         save(sc, tmp_path / "bad", genes=[1, 1])
+
+
+@pytest.mark.parametrize("name", ["anndata_csr_v2.zarr", "anndata_csc_v2.zarr"])
+def test_get_array_dtype_matches_the_zarr_metadata(name):
+    meta = json.loads((FIXTURES / name / "X" / "data" / ".zarray").read_text())
+    got = bv.io.get_array_dtype(FIXTURES / name, "X/data")
+    assert got == np.dtype(meta["dtype"]).name
+
+
+def test_get_array_dtype_h5ad_and_errors():
+    got = bv.io.get_array_dtype(FIXTURES / "anndata_csr.h5ad", "X/data")
+    assert got in {"int32", "int64", "uint32", "uint64", "float32", "float64"}
+    assert bv.io.get_array_dtype(FIXTURES / "anndata_csr.h5ad", "X/indptr") is not None
+    with pytest.raises(bv.BixverseError):
+        bv.io.get_array_dtype(FIXTURES / "anndata_csr.h5ad", "X/nope")
+    with pytest.raises(FileNotFoundError):
+        bv.io.get_array_dtype(FIXTURES / "missing.h5ad", "X/data")
+
+
+@pytest.mark.parametrize("gz", [False, True])
+def test_read_mtx_csr_matches_the_truth_and_the_dtype(data, tmp_path, gz):
+    bv.io.write_cellranger_output(
+        tmp_path / "cr",
+        data.counts,
+        data.obs,
+        data.var,
+        rows="genes",
+        format_type="tsv",
+    )
+    f = tmp_path / "cr" / "matrix.mtx"
+    if gz:
+        with f.open("rb") as src, gzip.open(f"{f}.gz", "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        f = Path(f"{f}.gz")
+    csr = bv.io.read_mtx_csr(f)
+    assert isinstance(csr, bv.CsrMatrix)
+    assert csr.shape == (120, 40)
+    assert csr.data.dtype == np.float32 and csr.indices.dtype == np.uint32
+    np.testing.assert_array_equal(csr.scipy_csr().toarray(), _truth(data))
+    with pytest.raises(FileNotFoundError):
+        bv.io.read_mtx_csr(tmp_path / "missing.mtx")
