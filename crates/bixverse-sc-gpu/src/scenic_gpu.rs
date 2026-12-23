@@ -38,13 +38,12 @@ use bixverse_sc::sc_utils::utils_tree::*;
 
 /// Parameters for the GPU multi-tree SCENIC driver.
 pub struct ScenicGpuParams {
-    /// VRAM ceiling (bytes) for the per-wave histogram + cumulative tensors.
-    /// The wave scheduler halves the wave size from 8 until its byte cost
-    /// fits under this budget; an error is returned only when a single-tree
-    /// wave still busts it.
+    /// VRAM ceiling (bytes) for the per-wave tensors. The wave scheduler halves
+    /// the wave size from 64 until its byte cost fits under this budget; an error
+    /// is returned only when a single-tree wave still busts it.
     ///
     /// Default: 4 GB. Shrink on 8 GB adapters that host other workloads;
-    /// raise on 16 GB+ adapters to keep the wave at 8.
+    /// raise on 16 GB+ adapters to keep the wave wide.
     pub wave_byte_budget: usize,
 }
 
@@ -527,7 +526,7 @@ pub fn finalise_split_stats_rf(
 /// because the winning threshold is widened back into fine bin space before
 /// anything downstream sees it. Coarsening only where the budget forces it
 /// means small-target batches keep the full 256 bins for free: at 8 targets
-/// this returns 256, at 32 it returns 128, at the production 64 it returns 64.
+/// this returns 256, at 32 it returns 128, at the production 64 it returns 32.
 ///
 /// ### Params
 ///
@@ -564,7 +563,8 @@ pub const fn fused_rf_smem_bytes() -> usize {
 
 // 16352 is wgpu's `downlevel_defaults()` threadgroup-memory floor, the tightest
 // budget any backend we ship on reports (plain `Limits::defaults()` gives
-// 16384). The fused kernel asks for 14976, so there is no slack to spend. Busting it means real devices start failing `require_fused_rf`,
+// 16384). The fused kernel asks for 14976, so there is little slack to
+// spend. Busting it means real devices start failing `require_fused_rf`,
 // and the DRAM histogram path they used to fall back to has been deleted, so
 // raise the slot count only alongside a matching cut elsewhere in the kernel's
 // shared memory.
@@ -3565,8 +3565,6 @@ struct WaveState {
     left_child_id: GpuTensor<u32>,
     /// Right child id per node, same layout as `left_child_id`.
     right_child_id: GpuTensor<u32>,
-    /// Trees in the current wave.
-    wave_size: usize,
     /// Upper bound on active nodes at any level; controls the buffer prefix
     /// kernels are allowed to touch.
     max_active_nodes: usize,
@@ -3655,7 +3653,6 @@ impl WaveState {
             cand_y_sums_l: GpuTensor::empty(vec![cand_stats_len], client)?,
             left_child_id: GpuTensor::empty(vec![wave_size * max_active_nodes], client)?,
             right_child_id: GpuTensor::empty(vec![wave_size * max_active_nodes], client)?,
-            wave_size,
             max_active_nodes,
             n_samples,
             k_feats,
@@ -3943,7 +3940,8 @@ fn upload_dense_y(
 /// * `client` - CubeCL compute client
 /// * `feature_data_gpu` - Quantised bins `[n_features, n_samples]` (u8 as u32)
 /// * `y_dense_gpu` - Dense Y `[n_samples, n_targets]` for this batch
-/// * `state` - Pre-allocated wave-sized scratch tensors
+/// * `state` - Pre-allocated scratch tensors, for at least `wave_size` trees
+/// * `wave_size` - Trees in this wave
 /// * `sample_multiplicity_gpu` - Per-tree sample multiplier `[wave_size,
 ///   n_samples]`
 /// * `tree_seeds` - Per-tree base seed `[wave_size]`
@@ -3967,6 +3965,7 @@ fn run_wave_bfs(
     feature_data_gpu: &GpuTensor<u32>,
     y_dense_gpu: &GpuTensor<f32>,
     state: &WaveState,
+    wave_size: usize,
     sample_multiplicity_gpu: &GpuTensor<u32>,
     tree_seeds: &GpuTensor<u32>,
     config: &dyn TreeRegressorConfig,
@@ -3977,7 +3976,6 @@ fn run_wave_bfs(
     n_thresholds: usize,
     n_total: usize,
 ) -> Result<(), ScGpuErrors> {
-    let wave_size = state.wave_size;
     let n_samples = state.n_samples;
     let k_feats = state.k_feats;
     let n_targets = state.n_targets;
@@ -4500,29 +4498,12 @@ pub fn fit_scenic_batches_gpu(
             let mult_gpu =
                 GpuTensor::<u32>::from_slice(&mult_host, vec![this_wave * n_samples], &client)?;
 
-            // Kernels gate on the `wave_size` param, so an over-provisioned
-            // `state` is safe; only the terminal short wave needs a shadow.
-            let effective_state = if this_wave == wave_size {
-                None
-            } else {
-                Some(WaveState::allocate(
-                    &client,
-                    this_wave,
-                    max_active_nodes,
-                    n_samples,
-                    k_feats,
-                    batch_n_targets,
-                    n_thresholds,
-                    wave_layout,
-                )?)
-            };
-            let use_state = effective_state.as_ref().unwrap_or(&state);
-
             run_wave_bfs(
                 &client,
                 &feature_data_gpu,
                 &y_dense_gpu,
-                use_state,
+                &state,
+                this_wave,
                 &mult_gpu,
                 &tree_seeds_gpu,
                 config,
