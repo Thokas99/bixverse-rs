@@ -384,6 +384,22 @@ def _source(sc: ScOrMc) -> str:
 
 
 @beartype
+def _check_fitted_on(sc: ScOrMc, res: NmfResult | ConsensusNmfResult) -> None:
+    """Raises:
+    ValueError: If `res` came from another kind of counts, or its cells are
+        not those of `sc`.
+    """
+    if res.source_class != _source(sc):
+        raise ValueError(
+            f"The result was fitted on {res.source_class}, not on {_source(sc)}."
+        )
+    ids = sc.cell_ids() if isinstance(sc, MetaCells) else sc.map.cell_ids
+    rows = np.asarray(res.cell_indices, dtype=np.int64)
+    if (rows >= len(ids)).any() or ids[rows].tolist() != list(res.cell_ids):
+        raise ValueError("The cells of the NMF result are not the cells of `sc`.")
+
+
+@beartype
 def _check_k(k: int, lo: int) -> None:
     """Raises:
     ValueError: If `k` is below `lo`."""
@@ -1149,7 +1165,8 @@ def spectra_score(
         res: A single or consensus NMF result.
         n_top_genes: Top genes kept per programme.
         refit_usage: Refit the usages on the standardised TPM.
-        gene_block: Genes read per block, which bounds the memory.
+        gene_block: Genes read per block, which bounds the memory of the
+            scoring pass. The usage refit holds all the NMF genes at once.
 
     Returns:
         The `SpectraScoreResult`.
@@ -1164,10 +1181,7 @@ def spectra_score(
         >>> get_top_genes(scores, n=10)
     """
     check_rna_counts(sc, "spectra_score", refuse=False)
-    if res.source_class != _source(sc):
-        raise ValueError(
-            f"The result was fitted on {res.source_class}, not on {_source(sc)}."
-        )
+    _check_fitted_on(sc, res)
     if n_top_genes < 1 or gene_block < 1:
         raise ValueError("n_top_genes and gene_block must be at least 1.")
     hvg = sc.gene_indices(list(res.gene_ids))

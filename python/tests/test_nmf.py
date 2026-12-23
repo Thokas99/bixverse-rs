@@ -2,6 +2,8 @@
 synthetic data.
 """
 
+from dataclasses import replace
+
 import numpy as np
 import polars as pl
 import pytest
@@ -204,6 +206,16 @@ def test_spectra_score_without_refit_and_guards(sc, mc):
         bvnmf.spectra_score(mc, res)
     with pytest.raises(ValueError, match="at least 1"):
         bvnmf.spectra_score(sc, res, n_top_genes=0)
+
+
+def test_spectra_score_refuses_cells_that_are_not_the_fitted_ones(sc, mc):
+    for x in (sc, mc):
+        fitted = bvnmf.nmf(x, 3, nmf_hals_params=HALS)
+        renamed = replace(fitted, cell_ids=("nobody", *fitted.cell_ids[1:]))
+        outside = replace(fitted, cell_indices=fitted.cell_indices + 1000)
+        for bad in (renamed, outside):
+            with pytest.raises(ValueError, match="not the cells"):
+                bvnmf.spectra_score(x, bad)
 
 
 def test_spectra_score_on_meta_cells_matches_the_store_route(mc):
