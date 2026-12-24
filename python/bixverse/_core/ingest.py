@@ -87,7 +87,8 @@ def _staging(
 
     On an error nothing in `directory` changes. On success the `names` built in
     the scratch directory replace those in `directory`, and then the Python
-    memory files go: they describe the cells of the earlier load.
+    memory files go, and with a new cell file the count archive: they hold the
+    earlier load.
 
     Raises:
         FileExistsError: If `directory` holds an experiment and `overwrite` is
@@ -107,7 +108,10 @@ def _staging(
         finally:
             # also when interrupted: once one file moved, the memory is stale
             if not Path(tmp, names[0]).exists():
-                for name in (MEMORY_NPZ, MEMORY_JSON):
+                stale = [MEMORY_NPZ, MEMORY_JSON]
+                if CELLS_BIN in names:
+                    stale.append(ARCHIVE_NAME)
+                for name in stale:
                     (path / name).unlink(missing_ok=True)
 
 
@@ -551,7 +555,8 @@ def load_h5ad_norm(
     Args:
         directory: The experiment directory, created if missing.
         h5_path: The h5ad file or anndata Zarr store.
-        obs_lib_size_col: obs column with the total counts per cell.
+        obs_lib_size_col: obs column with the total counts per cell. Size
+            factors do not work.
         target_size: Target size of the original normalisation.
         qc: Cell and gene QC thresholds and the target size.
         cell_id_col: obs column to use as cell identifier.
@@ -565,6 +570,8 @@ def load_h5ad_norm(
         The experiment.
 
     Raises:
+        BixverseError: If the values do not rebuild into whole counts that fit
+            the library size.
         FileExistsError: If `directory` holds an experiment and `overwrite` is
             false.
 
