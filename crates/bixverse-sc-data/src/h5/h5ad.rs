@@ -369,8 +369,9 @@ pub fn check_h5ad_dense_is_raw(
 ///
 /// ### Returns
 ///
-/// `Ok(())`, or [`ScDataErrors::UnsupportedH5Filter`].
-pub(crate) fn check_ann_filters(
+/// `Ok(())`, [`ScDataErrors::UnsupportedH5adFormat`] for a layout or gene count
+/// of another slot, or [`ScDataErrors::UnsupportedH5Filter`].
+pub(crate) fn check_count_slot(
     path: &Path,
     raw_slot: &RawDataSlot,
     format: &H5ADFormat,
@@ -423,7 +424,7 @@ fn h5ad_quality(
 ) -> Result<(H5ADFormat, CellOnFileQuality), ScDataErrors> {
     let format = parse_h5ad_format(h5ad_format)
         .ok_or_else(|| ScDataErrors::UnsupportedH5adFormat(h5ad_format.to_string()))?;
-    check_ann_filters(h5_path, raw_slot, &format, shape.1)?;
+    check_count_slot(h5_path, raw_slot, &format, shape.1)?;
     let quality = match format {
         H5ADFormat::Csr => parse_h5_csr_quality(h5_path, shape, raw_slot, cell_quality, verbose)?,
         H5ADFormat::Csc => parse_h5_csc_quality(h5_path, shape, raw_slot, cell_quality, verbose)?,
@@ -619,7 +620,7 @@ pub fn stream_h5_counts<P: AsRef<Path>>(
     let format = parse_h5ad_format(h5ad_format)
         .ok_or_else(|| ScDataErrors::UnsupportedH5adFormat(h5ad_format.to_string()))?;
     if matches!(format, H5ADFormat::Csr) {
-        check_ann_filters(h5_path.as_ref(), &raw_slot, &format, no_genes)?;
+        check_count_slot(h5_path.as_ref(), &raw_slot, &format, no_genes)?;
         if verbose {
             println!("Reading CSR h5ad: gene pass, then QC while writing the cells...");
         }
@@ -2646,9 +2647,39 @@ pub fn parse_h5_normalised_quality_csr<P: AsRef<Path>>(
 /// covers small counts, the relative part the `f32` rounding of large ones.
 const NORM_COUNT_TOL: (f32, f32) = (0.05, 1e-4);
 
+/// Low mantissa bits an `f32` widened from an `f16` leaves at zero.
+const F16_ZERO_BITS: u32 = (1 << 13) - 1;
+
+/// Largest rounding error of an `f16`, relative to the power of two below the
+/// value.
+const F16_HALF_ULP: f32 = 1.0 / 2048.0;
+
+/// Slack of a cell's rebuilt sum when its norms went through `f16`: the
+/// relative count error of a norm below 16, which no real cell exceeds.
+const F16_SUM_SLACK: f64 = 1.0 / 256.0;
+
+/// Whether a norm may have been stored as `f16`, as older stores and some
+/// exports do
+///
+/// ### Params
+///
+/// * `norm_val` - The normalised count
+///
+/// ### Returns
+///
+/// `true` when the value has no more precision than an `f16`.
+#[inline(always)]
+fn is_half_precision(norm_val: f32) -> bool {
+    norm_val.to_bits() & F16_ZERO_BITS == 0
+}
+
 /// Reconstruct a raw integer count from a log1p-normalised value
 ///
 /// Reverses: norm = ln1p(x / lib_size * target_size)
+///
+/// A norm that went through `f16` only places a large count to within a few
+/// tenths, and above a few hundred not to the unit, so the tolerance follows
+/// its rounding error and the nearest count is taken.
 ///
 /// ### Params
 ///
@@ -2671,7 +2702,11 @@ fn reconstruct_raw_count(
     }
     let x = norm_val.exp_m1() * lib_size / target_size;
     let count = x.round();
-    let tol = NORM_COUNT_TOL.0.max(NORM_COUNT_TOL.1 * count);
+    let mut tol = NORM_COUNT_TOL.0.max(NORM_COUNT_TOL.1 * count);
+    if is_half_precision(norm_val) {
+        let power_of_two = f32::from_bits(norm_val.to_bits() & f32::INFINITY.to_bits());
+        tol += (x + lib_size / target_size) * (power_of_two * F16_HALF_ULP).exp_m1();
+    }
     // a stored value is at least one count
     if norm_val > 0.0 && lib_size > 0.0 && count >= 1.0 && (x - count).abs() <= tol {
         raw_count(count)
@@ -2693,14 +2728,20 @@ fn reconstruct_raw_count(
 ///
 /// * `counts` - `(gene, count)` pairs of one cell
 /// * `lib_size` - The library size of that cell
+/// * `half_precision` - Whether every norm of the cell may have been an `f16`
 ///
 /// ### Returns
 ///
 /// `Ok(())`, or [`ScDataErrors::InvalidArgument`].
-fn check_rebuilt_sum(counts: &[(u32, u32)], lib_size: f32) -> Result<(), ScDataErrors> {
+fn check_rebuilt_sum(
+    counts: &[(u32, u32)],
+    lib_size: f32,
+    half_precision: bool,
+) -> Result<(), ScDataErrors> {
     let sum: u64 = counts.iter().map(|&(_, c)| c as u64).sum();
     // half a count of slack, plus the rounding of an `f32` library size
-    if sum as f64 > lib_size as f64 * (1.0 + 1e-6) + 0.5 {
+    let slack = if half_precision { F16_SUM_SLACK } else { 1e-6 };
+    if sum as f64 > lib_size as f64 * (1.0 + slack) + 0.5 {
         return Err(ScDataErrors::InvalidArgument(format!(
             "rebuilt counts of a cell sum to {sum}, more than its library size {lib_size}; check \
              target_size and the library size column"
@@ -2792,20 +2833,22 @@ fn reconstruct_and_write_csr<P: AsRef<Path>>(
 
                 // (gene_index, raw_count)
                 let mut cell_data: Vec<(u32, u32)> = Vec::new();
+                let mut half_precision = true;
                 for idx in cell_start..cell_end {
                     let local_idx = idx - start_pos;
                     let old_gene_idx = chunk_indices[local_idx] as usize;
 
                     if let Some(new_gene_idx) = remap(&gene_map, old_gene_idx) {
-                        let count =
-                            reconstruct_raw_count(chunk_data[local_idx], lib_size, target_size)?;
+                        let norm_val = chunk_data[local_idx];
+                        half_precision &= is_half_precision(norm_val);
+                        let count = reconstruct_raw_count(norm_val, lib_size, target_size)?;
                         if count > 0 {
                             cell_data.push((new_gene_idx, count));
                         }
                     }
                 }
 
-                check_rebuilt_sum(&cell_data, lib_size)?;
+                check_rebuilt_sum(&cell_data, lib_size, half_precision)?;
                 Ok(cell_data)
             })
             .collect::<Result<Vec<_>, ScDataErrors>>()?;
@@ -2862,6 +2905,7 @@ fn reconstruct_and_write_csc<P: AsRef<Path>>(
     // Accumulate per-cell data in memory - necessary for CSR output
     // (gene_index, raw_count) - gene index as u32 to support >65k features
     let mut cell_data: Vec<Vec<(u32, u32)>> = vec![Vec::new(); quality.cells_to_keep.len()];
+    let mut half_precision = vec![true; quality.cells_to_keep.len()];
     let cell_map = dense_index_map(&quality.cells_to_keep);
 
     let total_genes = quality.genes_to_keep.len();
@@ -2902,6 +2946,7 @@ fn reconstruct_and_write_csc<P: AsRef<Path>>(
                 if let Some(new_cell_idx) = remap(&cell_map, old_cell_idx) {
                     let norm_val = chunk_data[local_idx];
                     let lib_size = lib_sizes[old_cell_idx];
+                    half_precision[new_cell_idx as usize] &= is_half_precision(norm_val);
                     let count = reconstruct_raw_count(norm_val, lib_size, target_size)?;
                     if count > 0 {
                         cell_data[new_cell_idx as usize].push((new_gene_idx, count));
@@ -2923,8 +2968,12 @@ fn reconstruct_and_write_csc<P: AsRef<Path>>(
         );
     }
 
-    for (counts, &old) in cell_data.iter().zip(&quality.cells_to_keep) {
-        check_rebuilt_sum(counts, lib_sizes[old])?;
+    for ((counts, &old), &half) in cell_data
+        .iter()
+        .zip(&quality.cells_to_keep)
+        .zip(&half_precision)
+    {
+        check_rebuilt_sum(counts, lib_sizes[old], half)?;
     }
 
     let mut writer = CellGeneSparseWriter::new(
@@ -3251,6 +3300,7 @@ mod tests {
         std::fs::read(&bin).unwrap()
     }
 
+    /// CSC input gives the same store bytes in one pass, in phases and as CSR.
     #[test]
     fn test_csc_transpose_phases_byte_identical() {
         let budget = 300;
@@ -3277,6 +3327,7 @@ mod tests {
         assert_eq!(single, csr);
     }
 
+    /// `raw_count` accepts whole non-negative values and refuses the rest.
     #[test]
     fn test_raw_count_takes_only_whole_non_negative_numbers() {
         for (x, n) in [(0.0, 0), (-0.0, 0), (7.0, 7), (70_000.0, 70_000)] {
@@ -3321,6 +3372,7 @@ mod tests {
         }
     }
 
+    /// A fraction the up-front check misses is still refused, in every layout.
     #[test]
     fn test_fractional_count_past_the_sample_is_refused_on_every_h5ad_path() {
         let dir = tempfile::tempdir().unwrap();
@@ -3406,6 +3458,30 @@ mod tests {
             .unwrap();
     }
 
+    /// Every count below 100 survives a round trip through `f16` norms at
+    /// usual library sizes, and larger ones are accepted at the nearest count.
+    #[test]
+    fn test_half_precision_norms_rebuild_their_counts() {
+        for lib in [3_000.0_f32, 10_000.0, 40_000.0] {
+            for count in 1..=1_000_u32 {
+                let norm = (count as f32 / lib * 1e4).ln_1p();
+                let stored = half::f16::from_f32(norm).to_f32();
+                let rebuilt = reconstruct_raw_count(stored, lib, 1e4).unwrap();
+                // the rounding error of a norm below 16 is 1/256 of the count
+                let slack = if count < 100 { 0 } else { 1 + count / 256 };
+                assert!(
+                    rebuilt.abs_diff(count) <= slack,
+                    "{count} of {lib}: {rebuilt}"
+                );
+                assert_eq!(reconstruct_raw_count(norm, lib, 1e4).unwrap(), count);
+            }
+        }
+        // one count of a small cell at a wrong target size is still refused
+        let stored = half::f16::from_f32((3.0_f32 / 5e3 * 1e4).ln_1p()).to_f32();
+        assert!(reconstruct_raw_count(stored, 5e3, 1.5e4 * 1.1).is_err());
+    }
+
+    /// A wrong target size errors instead of rebuilding wrong counts.
     #[test]
     fn test_normalised_load_refuses_a_wrong_target_size() {
         let dir = tempfile::tempdir().unwrap();
@@ -3430,8 +3506,8 @@ mod tests {
             let dense = csc_test_dense();
             let total: usize = qc.lib_size.iter().sum();
             assert_eq!(total, dense.iter().flatten().sum::<u32>() as usize);
-            // ten times too small gives whole numbers, only the sum gives it away
-            // and a far too large one rounds every count to zero
+            // ten times too small gives whole numbers, only the sum gives it
+            // away and a far too large one rounds every count to zero
             for (target, why) in [(1e3, "library size"), (1.5e4, "whole"), (1e9, "whole")] {
                 let err = load(target).err();
                 assert!(
