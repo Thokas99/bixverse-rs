@@ -6,7 +6,8 @@ reports the crate it vendored as `bixverse.__core_version__`.
 ## 0.7.0
 
 Builds against the `bixverse-rs` workspace at 0.16.0. SCENIC results differ at
-the same seed for all three learners, and cisTarget results differ.
+the same seed for all three learners, and cisTarget results differ. `load_h5ad`
+from `raw.X` returns all raw genes.
 
 **Features**
 
@@ -14,17 +15,27 @@ the same seed for all three learners, and cisTarget results differ.
   genes `CsrMatrix`, without QC or a store.
 - `bv.io.get_array_dtype` returns the on-disk dtype of an array in an h5ad file
   or anndata Zarr store.
+- The loaders take `overwrite=False` to refuse a directory that already holds an
+  experiment.
+- `bv.io.verify` checks every chunk of a store against its checksum.
+- `bv.pathways.lm_activity_matrix`: ULM and MLM scores of a matrix or a named
+  statistic, such as a DE result.
 - `bv.nmf.spectra_score`: cNMF's gene scores and TPM spectra over every gene,
   and its usage refit, read with `get_scores`, `get_top_genes` and `get_data`.
 - `bv.nmf.usage_test`: programme usage between two groups of samples, unpaired
   or paired, with a rank and a permutation test.
-- `bv.nmf.match_programs` pairs the programmes of two fits by their gene scores,
-  and `bv.nmf.meta_programs` finds the programmes that recur across samples,
+- `bv.nmf.match_programmes` pairs the programmes of two fits by their gene scores,
+  and `bv.nmf.meta_programmes` finds the programmes that recur across samples,
   after Gavish et al. It ranks genes by `spectra_score` and has not been compared
   with another implementation.
 
 **Changed**
 
+- A failed load leaves the experiment that was in the directory untouched.
+- Looking up a gene or cell id that occurs more than once raises. It returned
+  the last copy.
+- Integer columns of `obs` and `var` beyond 32 bits are kept as 64-bit integers.
+  They were null before. A column with values beyond 64 bits is skipped.
 - The `bv.nmf` fits are faster. Results do not change.
 - `bv.pathways.scenic_grn` is faster for all three learners, and so is the GPU
   wheel's for random forests and ExtraTrees.
@@ -33,6 +44,16 @@ the same seed for all three learners, and cisTarget results differ.
 
 **Fixes**
 
+- `load_h5ad` from `raw.X` or a layer uses that slot's genes and layout. The
+  counts were labelled with the genes of `X`. Reload affected experiments.
+- `load_h5ad_norm` raises when the values do not rebuild into whole counts.
+- Loads raise on fractional or negative counts, truncated files and damaged
+  chunks.
+- `cell_id_col` takes numeric columns. The ids are stored as strings, and a
+  missing id raises.
+- Replacing an experiment also removes its `counts.bxa` archive, which could be
+  restored under the new cells.
+- `obs` and `var` written by newer anndata versions load with their index.
 - `bv.nmf` fits on a `SingleCellsSubset` no longer raise `IndexError`.
 - A TF no longer predicts itself in `bv.pathways.scenic_grn`. Results differ for
   targets that are TFs.
