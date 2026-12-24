@@ -1,6 +1,6 @@
 //! Pathway activity, HotSpot and SCENIC: the Python twins of
 //! `rs_module_scoring`, `rs_aucell`, `rs_regulon_thresholds`, `rs_vision`,
-//! `rs_vision_with_autocorrelation`, `rs_lm_activity_sc`,
+//! `rs_vision_with_autocorrelation`, `rs_lm_activity_sc`, `rs_lm_activity`,
 //! `rs_hotspot_autocor`, `rs_hotspot_gene_cor`, `rs_hotspot_cluster_genes`,
 //! `rs_scenic_gene_filter`, `rs_scenic_grn(_streaming)`, `rs_top_k_targets`,
 //! `rs_importance_threshold`, `rs_pairwise_gene_cors`, `rs_cistarget` and
@@ -14,7 +14,7 @@
 //! crates keep in `f32` widen to `float64` on the way out, as R's do.
 
 use bixverse_methods::enrichment::lm_activity::{
-    FeatureSetWeights, LmActivityParams, LmActivityRes,
+    FeatureSetWeights, LmActivityParams, LmActivityRes, lm_activity as lm_activity_dense,
 };
 use bixverse_methods::methods::cis_target::{cistarget_gene_sets, parse_rcc_type};
 use bixverse_sc::prelude::{KnnParams, ScErrors};
@@ -269,7 +269,10 @@ fn vision_autocor_dict<'py>(
 ///
 /// Dict with `es` and `p_values` (`(n_cells, n_sets)` `float64`, the latter
 /// `None` unless asked for).
-fn lm_dict<'py>(py: Python<'py>, res: LmActivityRes<f32>) -> PyResult<Bound<'py, PyDict>> {
+fn lm_dict<'py, T: Copy + Into<f64>>(
+    py: Python<'py>,
+    res: LmActivityRes<T>,
+) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
     out.set_item("es", mat_f64(py, &res.es)?)?;
     match res.p_values {
@@ -1053,6 +1056,36 @@ pub fn mc_lm_activity<'py>(
     let res = py
         .detach(|| calculate_lm_activity(&counts.cells(), &net, &all, Some(params), verbose))
         .map_err(BvErr::from)?;
+    lm_dict(py, res)
+}
+
+/// ULM / MLM activity scores over a dense matrix
+///
+/// The twin of `rs_lm_activity`.
+///
+/// ### Params
+///
+/// * `mat` - C-contiguous `(n_obs, n_features)` values, all finite
+/// * `net` - `(indices, weights)` per source, 0-based feature indices
+/// * `params` - `to_rust(LmActivityParams)`
+///
+/// ### Returns
+///
+/// See [lm_dict].
+#[pyfunction]
+pub fn lm_activity_mat<'py>(
+    py: Python<'py>,
+    mat: PyReadonlyArray2<'py, f64>,
+    net: Vec<PyFeatureSet<'py>>,
+    params: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let params: LmActivityParams = from_py(params, "lm activity params")?;
+    let mat = mat_view_f64(&mat)?;
+    let net = feature_sets(&net, mat.ncols())?;
+    // the crate takes features x observations
+    let res = py
+        .detach(|| lm_activity_dense(mat.transpose(), &net, Some(params)))
+        .map_err(|e| BvErr::from(ScErrors::from(e)))?;
     lm_dict(py, res)
 }
 

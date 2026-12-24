@@ -285,6 +285,7 @@ Gene set scores, HotSpot gene modules and SCENIC regulons.
 - `hotspot_gene_cor`: HotSpot gene-gene local correlations.
 - `identify_tf_to_genes`: TF to gene links from the importances.
 - `lm_activity`: ULM / MLM activity scores (decoupler style).
+- `lm_activity_matrix`: ULM / MLM activity scores of a matrix or a named statistic vector.
 - `module_scores`: Module activity scores.
 - `prep_lm_network`: A source-target network as weighted gene sets.
 - `run_cistarget`: CisTarget motif enrichment of gene sets.
