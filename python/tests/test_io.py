@@ -457,6 +457,32 @@ def _load_with_memory(data, directory: Path) -> bv.SingleCells:
     return sc
 
 
+def test_save_keeps_results_the_object_never_loaded(data, tmp_path):
+    embed = pytest.importorskip("bixverse.embed", exc_type=ImportError)
+    path = tmp_path / "sc"
+    sc = bv.io.load_csr(path, data.counts, data.obs, data.var, qc=QC)
+    bv.pp.find_hvg(sc, hvg_no=15)
+    bv.pp.calculate_pca(sc, 3)
+    bv.graph.find_neighbours(sc)
+    embed.umap(sc)
+    bv.io.save(sc)
+    files = [path / name for name in ("memory_py.npz", "memory_py.json")]
+    before = [f.read_bytes() for f in files]
+
+    with pytest.raises(FileExistsError, match="load_existing"):
+        bv.io.save(bv.SingleCells(path))
+
+    assert [f.read_bytes() for f in files] == before
+    back = bv.io.load_existing(path)
+    old, new = sc.cache, back.cache
+    np.testing.assert_array_equal(new.pca_factors, old.pca_factors)
+    np.testing.assert_array_equal(new.embeddings["umap"], old.embeddings["umap"])
+    assert new.connectivities is not None and old.connectivities is not None
+    assert (new.connectivities.scipy_csr() != old.connectivities.scipy_csr()).nnz == 0
+    bv.io.save(back)  # loaded them, so may replace them
+    bv.io.save(back)
+
+
 def test_failed_reload_keeps_the_old_experiment(data, other, tmp_path):
     ad = pytest.importorskip("anndata")
     a = ad.AnnData(X=sp.csr_matrix(_truth(other).astype(np.float32)))

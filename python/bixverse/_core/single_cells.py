@@ -343,6 +343,8 @@ class SingleCells(ScBase):
             )
         self.map = ScMap(cell_ids, gene_ids, cells_to_keep)
         self.cache = ScCache()
+        # True once this object read or wrote the memory files; `save` needs it
+        self._owns_memory = False
 
     #########
     # Paths #

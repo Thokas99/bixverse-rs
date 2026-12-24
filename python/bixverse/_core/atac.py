@@ -41,6 +41,7 @@ from bixverse._core.atac_exp import (
 )
 from bixverse._core.ingest import _staging
 from bixverse._core.integrate import _labels
+from bixverse._core.io import MEMORY_JSON, MEMORY_NPZ, load_existing
 from bixverse._core.multimodal import SingleCellsMultiModal
 from bixverse._core.single_cells import CELLS_BIN, GENES_BIN, SingleCells
 from bixverse._core.state import ScCache
@@ -901,6 +902,9 @@ def gene_activity(
     with db.connect(db.db_path(out)) as con:
         db.populate_from_frame(con, "obs", obs)
         db.populate_from_frame(con, "var", var)
+    # saved results of an overwritten store belong to other genes
+    for name in (MEMORY_NPZ, MEMORY_JSON):
+        (out / name).unlink(missing_ok=True)
     return SingleCells(out)
 
 
@@ -938,8 +942,7 @@ def get_gene_activity(
         )
     if directory is None:
         sync_gene_activity_filter(x)
-        return SingleCells(out)
-    ga = SingleCells(out)
+    ga = load_existing(out)  # with anything saved on it, so save() still works
     ga.set_cells_to_keep(x.cells_to_keep)
     return ga
 

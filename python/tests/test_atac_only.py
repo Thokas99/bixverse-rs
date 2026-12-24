@@ -183,6 +183,11 @@ def test_gene_activity_follows_the_filter(x):
     x.set_cells_to_keep(list(range(100)))
     assert atac.get_gene_activity(x).n_cells == 100
     assert bv.SingleCells(x.dir / "gene_activity").n_cells == 100
+    bv.io.save(atac.get_gene_activity(x))
+    reopened = atac.get_gene_activity(x)
+    assert reopened.n_cells == 100
+    bv.io.save(reopened)
+    bv.io.save(atac.gene_activity(x, FRAGS, GTF, overwrite=True, verbose=0))
 
 
 def test_frip_after_recount(mm):
