@@ -13,7 +13,10 @@ read the genes of their own slot and refuse damaged input.
 - Removed the full-histogram GRNBoost2 path: `fit_grnboost2_full_hist`,
   `fit_grnboost2_sampled`, `build_gbm_node`, `NodeHistograms`, `HistogramPool`,
   `GbmSplitInfo` and `GbmScratch`. Use `fit_grnboost2_sparse`.
-- Removed `accumulate_f32_simd` and `evaluate_split_score_f32_simd`.
+- Removed `accumulate_f32_simd`, `evaluate_split_score_f32_simd`,
+  `elementwise_mul_simd`, `fused_mul_add_simd`, `EarlyStopMonitor::reset`,
+  `QuantisedStore::from_row_major` and the `feature_min` / `feature_range` fields.
+- Removed `fit_extra_trees_gpu_single`. Use `fit_multi_trees_gpu`.
 - `QuantisedStore` is built through its constructors, no longer as a struct
   literal.
 - `hals_sweep_cols` takes a `c_mat` with contiguous columns, as a `Mat` view
@@ -49,6 +52,8 @@ read the genes of their own slot and refuse damaged input.
 
 ### Changed
 
+- `RandomForestConfig` and `ExtraTreesConfig` default to `max_depth` 8, was 10,
+  as in R and Python. Results differ on the defaults.
 - `calc_tom` allocates one matrix instead of two. Results are unchanged.
 - Integer columns of `obs` and `var` beyond the `i32` range are kept as `i64`.
   They were NULL before. A column with values beyond `i64` is skipped.
