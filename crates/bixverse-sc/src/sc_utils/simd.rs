@@ -748,7 +748,19 @@ fn side_deviation_body<const N: usize>(
     acc.iter().sum()
 }
 
-/// [`side_deviation_body`] compiled for AVX2
+/// [`side_deviation_body`] compiled for AVX2.
+///
+/// ### Params
+///
+/// As for [`side_deviation_body`].
+///
+/// ### Returns
+///
+/// As for [`side_deviation_body`].
+///
+/// # Safety
+///
+/// The CPU must support AVX2.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn side_deviation_avx2<const N: usize>(
@@ -760,7 +772,19 @@ unsafe fn side_deviation_avx2<const N: usize>(
     side_deviation_body(sums, row, means, n_side)
 }
 
-/// [`side_deviation_body`] compiled for AVX-512F
+/// [`side_deviation_body`] compiled for AVX-512F.
+///
+/// ### Params
+///
+/// As for [`side_deviation_body`].
+///
+/// ### Returns
+///
+/// As for [`side_deviation_body`].
+///
+/// # Safety
+///
+/// The CPU must support AVX-512F.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
 unsafe fn side_deviation_avx512<const N: usize>(
@@ -1614,7 +1638,8 @@ mod tests {
         }
     }
 
-    /// The dispatched kernel adds the row and matches the formula target by target.
+    /// The dispatched kernel adds the row and matches the formula target by
+    /// target.
     #[test]
     fn side_deviation_matches_the_scalar_formula() {
         let mut rng = StdRng::seed_from_u64(3);
@@ -1630,9 +1655,9 @@ mod tests {
         assert_relative_eq!(got, want, max_relative = 1e-5);
     }
 
-    /// A zero variance standardises to zero rather than `NaN`, on every dispatch
-    /// arm. Upstream `hotspot/utils.py:11-14` does the same, and without it a
-    /// single zero-depth cell drops every gene from a Hotspot run.
+    /// A zero variance standardises to zero rather than `NaN`, on every
+    /// dispatch arm. Upstream `hotspot/utils.py:11-14` does the same, and
+    /// without it a single zero-depth cell drops every gene from a Hotspot run.
     #[test]
     fn center_values_maps_zero_variance_to_zero() {
         // long enough to cover the widest vector body plus a scalar tail

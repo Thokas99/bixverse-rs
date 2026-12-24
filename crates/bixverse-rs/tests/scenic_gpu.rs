@@ -1525,7 +1525,8 @@ fn test_run_scenic_grn_gpu_rejects_gbm() {
     }
 }
 
-/// A TF that is also a target is not its own regulator, in memory and streaming.
+/// A TF that is also a target is not its own regulator, in memory and
+/// streaming.
 #[test]
 fn test_scenic_grn_gpu_tf_never_predicts_itself() {
     let Some(device) = try_device() else { return };

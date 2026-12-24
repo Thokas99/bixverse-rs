@@ -34,7 +34,8 @@
 //! substrings matched against the cell label; unset runs everything. Iterating
 //! on one learner otherwise pays for the other one every time.
 //!
-//! Set `SCENIC_MICRO_GPU_ONLY=1` to skip the CPU side when comparing GPU builds.
+//! Set `SCENIC_MICRO_GPU_ONLY=1` to skip the CPU side when comparing GPU
+//! builds.
 
 #![cfg(feature = "sc-gpu")]
 #![allow(clippy::field_reassign_with_default, clippy::needless_range_loop)]
@@ -143,7 +144,8 @@ const TREES_MULTI_BATCH: usize = 16;
 /// A [`TF_DENSITY`] share of the cells gets a uniform non-zero bin, the rest
 /// sit in bin 0 like cells without the TF. Both backends skip those cells, so
 /// dense features would time work that real data does not have. The first
-/// [`N_INFORMATIVE`] features stay dense, or the targets would lose their signal.
+/// [`N_INFORMATIVE`] features stay dense, or the targets would lose their
+/// signal.
 ///
 /// ### Params
 ///

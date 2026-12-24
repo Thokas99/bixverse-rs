@@ -646,12 +646,13 @@ impl EarlyStopMonitor {
     ///
     /// ### Params
     ///
-    /// * `window` - Number of recent rounds to average.
+    /// * `window` - Number of recent rounds to average, at least 1.
     ///
     /// ### Returns
     ///
     /// An empty `EarlyStopMonitor`.
     pub fn new(window: usize) -> Self {
+        let window = window.max(1);
         Self {
             ring: Vec::with_capacity(window),
             window,
