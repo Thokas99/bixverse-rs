@@ -31,6 +31,8 @@ from `raw.X` returns all raw genes.
 
 **Changed**
 
+- An experiment object raises once another load has replaced the files in its
+  directory. It mixed the old counts with the new `obs`.
 - A failed load leaves the experiment that was in the directory untouched.
 - Looking up a gene or cell id that occurs more than once raises. It returned
   the last copy.
@@ -46,7 +48,8 @@ from `raw.X` returns all raw genes.
 
 - `load_h5ad` from `raw.X` or a layer uses that slot's genes and layout. The
   counts were labelled with the genes of `X`. Reload affected experiments.
-- `load_h5ad_norm` raises when the values do not rebuild into whole counts.
+- `load_h5ad_norm` raises when the values do not rebuild into whole counts, or
+  all rebuild into multiples of one number.
 - Loads raise on fractional or negative counts, truncated files and damaged
   chunks.
 - `cell_id_col` takes numeric columns. The ids are stored as strings, and a

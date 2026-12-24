@@ -86,7 +86,8 @@ read the genes of their own slot and refuse damaged input.
 - h5ad counts in `raw.X` or a layer load with their own genes and layout. They
   were labelled with the genes of `X`.
 - Loading log-normalised h5ad counts errors when the values do not rebuild into
-  whole counts or exceed the library size. Half-precision norms are accepted.
+  whole counts, or all rebuild into multiples of one number. Half-precision
+  norms and size factors (with a target size of 1) are accepted.
 - Fractional or negative counts, truncated bgzf files and mtx files whose
   entries do not match the header error.
 - An h5ad identifier taken from a numeric column is stored as a string, and a
