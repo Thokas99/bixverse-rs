@@ -1084,9 +1084,10 @@ def lm_activity(
     sources jointly); the t value (or the slope) is the activity.
 
     The p-values and FDR treat genes as independent: use them to rank sources,
-    not as evidence that a condition changed them. Large regulons tend to rank
-    higher by chance. Filtering genes can leave two regulons with identical
-    targets, and MLM then stops with an error that names them.
+    not as evidence that a condition changed them. Correlated targets make the
+    p-values too small, more so for large regulons. Filtering genes can leave two
+    regulons with identical targets, and MLM then stops with an error that names
+    them.
 
     Args:
         sc: The experiment, a subset or meta cells.
