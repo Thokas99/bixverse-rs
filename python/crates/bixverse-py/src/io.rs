@@ -13,8 +13,11 @@ use bixverse_sc_data::h5::chunked::Stored;
 use bixverse_sc_data::h5::h5ad::{
     RawDataSlot, parse_raw_slot, stream_h5_counts, write_h5_counts, write_h5_normalised_counts,
 };
+use bixverse_sc_data::h5::h5ad_frame::read_h5ad_frame_strings;
 use bixverse_sc_data::h5::h5ad_multifile::{self, H5adFileTask};
-use bixverse_sc_data::h5::scan::{detect_raw_count_slot, get_h5ad_dimensions, read_h5_strings};
+use bixverse_sc_data::h5::scan::{
+    detect_raw_count_slot, get_h5ad_slot_dimensions, read_h5_strings,
+};
 use bixverse_sc_data::h5::tenx::{
     TenxFeatures, TenxVersion, detect_tenx_version, get_tenx_dimensions, parse_tenx_version,
     stream_h5_tenx_counts, write_tenx_h5,
@@ -32,6 +35,7 @@ use bixverse_sc_data::store::archive::{archive_cell_file, restore_archive};
 use bixverse_sc_data::store::convert::{upgrade_store_to_v5, upgrade_store_to_v5_with_target};
 use bixverse_sc_data::store::gene_file::write_gene_file;
 use bixverse_sc_data::store::merge::{BinMergeTask, merge_sc_bin_files};
+use bixverse_sc_data::store::publish;
 use bixverse_sc_data::store::v4::ChunkCodec;
 use bixverse_sc_data::store::v4::parse_chunk_codec;
 use bixverse_sc_data::store::v5::{
@@ -1040,6 +1044,32 @@ pub fn verify_store(py: Python<'_>, path: PathBuf) -> PyResult<bool> {
     Ok(py.detach(|| v5_verify_store(p)).map_err(BvErr::from)?)
 }
 
+/// Move freshly built files over the ones of an experiment directory
+///
+/// ### Params
+///
+/// * `from_dir` - Staging directory, on the same filesystem as `to_dir`
+/// * `to_dir` - Experiment directory
+/// * `names` - File names, renamed in this order
+///
+/// ### Returns
+///
+/// `None`; raises on an I/O error.
+#[pyfunction]
+pub fn publish_files(
+    py: Python<'_>,
+    from_dir: PathBuf,
+    to_dir: PathBuf,
+    names: Vec<String>,
+) -> PyResult<()> {
+    py.detach(|| {
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        publish::publish_files(&from_dir, &to_dir, &names)
+    })
+    .map_err(BvErr::from)?;
+    Ok(())
+}
+
 /// Error unless a cell file and a gene file belong to the same store
 ///
 /// ### Params
@@ -1242,20 +1272,27 @@ pub fn snake_case(names: Vec<String>) -> Vec<String> {
 // Scans //
 ////////////
 
-/// Dimensions and storage layout of an h5ad file
+/// Dimensions and storage layout of one count slot of an h5ad file
 ///
 /// ### Params
 ///
 /// * `h5_path` - The h5ad file
+/// * `slot` - `"X"`, `"raw.X"` or `"layers.counts"`
 ///
 /// ### Returns
 ///
 /// `(n_obs, n_var, format)` with `format` one of `"CSR"`, `"CSC"`,
 /// `"DENSE_ROW"` or `"DENSE_COL"`.
 #[pyfunction]
-pub fn h5ad_dimensions(py: Python<'_>, h5_path: PathBuf) -> PyResult<(usize, usize, &'static str)> {
+#[pyo3(signature = (h5_path, slot = "X"))]
+pub fn h5ad_dimensions(
+    py: Python<'_>,
+    h5_path: PathBuf,
+    slot: &str,
+) -> PyResult<(usize, usize, &'static str)> {
+    let slot = raw_slot(slot)?;
     let dims = py
-        .detach(|| get_h5ad_dimensions(&h5_path))
+        .detach(|| get_h5ad_slot_dimensions(&h5_path, &slot))
         .map_err(BvErr::from)?;
     Ok((dims.n_obs, dims.n_var, dims.format.as_str()))
 }
@@ -1371,6 +1408,29 @@ pub fn raw_count_slot(
 pub fn h5_strings(py: Python<'_>, h5_path: PathBuf, dataset: &str) -> PyResult<Vec<String>> {
     Ok(py
         .detach(|| read_h5_strings(&h5_path, dataset))
+        .map_err(BvErr::from)?)
+}
+
+/// Read one column of an h5ad dataframe as strings
+///
+/// ### Params
+///
+/// * `h5_path` - The h5ad file or Zarr store
+/// * `group` - `"var"` or `"raw/var"`
+/// * `column` - Column name, `"_index"` for the index
+///
+/// ### Returns
+///
+/// The strings.
+#[pyfunction]
+pub fn h5ad_frame_strings(
+    py: Python<'_>,
+    h5_path: PathBuf,
+    group: &str,
+    column: &str,
+) -> PyResult<Vec<String>> {
+    Ok(py
+        .detach(|| read_h5ad_frame_strings(&h5_path, group, column))
         .map_err(BvErr::from)?)
 }
 

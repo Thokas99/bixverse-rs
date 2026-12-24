@@ -97,7 +97,7 @@ from bixverse._core.ingest import (
     stream_h5ad,
     upgrade_sc_store,
 )
-from bixverse._core.io import load_existing, save
+from bixverse._core.io import load_existing, save, verify
 from bixverse._core.scan import (
     H5adDims,
     Prescan,
@@ -186,6 +186,7 @@ __all__ = [
     "stream_h5ad",
     "to_anndata",
     "upgrade_sc_store",
+    "verify",
     "write_cellranger_output",
     "write_h5ad_sc",
     "write_tenx_h5_sc",

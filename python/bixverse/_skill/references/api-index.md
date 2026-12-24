@@ -95,6 +95,7 @@ Getting counts into an experiment directory, and back out.
 - `stream_h5ad`: `load_h5ad` with `h5ad_streaming=True`.
 - `to_anndata`: Build a scanpy-ready `anndata.AnnData` from an experiment.
 - `upgrade_sc_store`: Convert a v3 or v4 store to the v5 format in place.
+- `verify`: Check every stored chunk of both count files against its checksum.
 - `write_cellranger_output`: Write counts as a CellRanger style trio.
 - `write_h5ad_sc`: Write in-memory counts to a sparse h5ad file.
 - `write_tenx_h5_sc`: Write in-memory counts to a 10x h5 file.
