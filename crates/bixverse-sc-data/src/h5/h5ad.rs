@@ -2654,9 +2654,11 @@ const F16_ZERO_BITS: u32 = (1 << 13) - 1;
 /// value.
 const F16_HALF_ULP: f32 = 1.0 / 2048.0;
 
-/// Slack of a cell's rebuilt sum when its norms went through `f16`: the
-/// relative count error of a norm below 16, which no real cell exceeds.
-const F16_SUM_SLACK: f64 = 1.0 / 256.0;
+/// Largest count that rebuilds to the unit from an `f16` norm.
+const F16_EXACT_COUNT: u32 = 100;
+
+/// Largest count that rebuilds to the unit from an `f32` norm.
+const F32_EXACT_COUNT: u32 = 10_000;
 
 /// Whether a norm may have been stored as `f16`, as older stores and some
 /// exports do
@@ -2719,35 +2721,74 @@ fn reconstruct_raw_count(
     }
 }
 
-/// Refuse a cell whose rebuilt counts add up to more than its library size.
+/// Fold a rebuilt count into the common divisor of all counts so far.
 ///
-/// A target size a power of ten too small still gives whole numbers, so only
-/// the sum gives it away.
+/// Counts too large to rebuild to the unit are left out.
 ///
 /// ### Params
 ///
-/// * `counts` - `(gene, count)` pairs of one cell
-/// * `lib_size` - The library size of that cell
-/// * `half_precision` - Whether every norm of the cell may have been an `f16`
+/// * `divisor` - Common divisor so far, `0` before the first count
+/// * `count` - The rebuilt count
+/// * `norm_val` - The norm it was rebuilt from
+///
+/// ### Returns
+///
+/// The new common divisor.
+fn fold_divisor(divisor: u32, count: u32, norm_val: f32) -> u32 {
+    let exact = if is_half_precision(norm_val) {
+        F16_EXACT_COUNT
+    } else {
+        F32_EXACT_COUNT
+    };
+    if count > exact {
+        divisor
+    } else {
+        common_divisor(divisor, count)
+    }
+}
+
+/// Greatest common divisor, with `0` as the neutral element.
+///
+/// ### Params
+///
+/// * `a` - First number
+/// * `b` - Second number
+///
+/// ### Returns
+///
+/// The greatest common divisor.
+fn common_divisor(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Refuse rebuilt counts that are all multiples of one number.
+///
+/// A target size a power of ten too small still gives whole numbers, but every
+/// count is then a multiple of ten, while real counts hold ones.
+///
+/// ### Params
+///
+/// * `divisor` - Common divisor of the counts, see [`fold_divisor`]
+/// * `nnz` - Rebuilt counts per cell
 ///
 /// ### Returns
 ///
 /// `Ok(())`, or [`ScDataErrors::InvalidArgument`].
-fn check_rebuilt_sum(
-    counts: &[(u32, u32)],
-    lib_size: f32,
-    half_precision: bool,
-) -> Result<(), ScDataErrors> {
-    let sum: u64 = counts.iter().map(|&(_, c)| c as u64).sum();
-    // half a count of slack, plus the rounding of an `f32` library size
-    let slack = if half_precision { F16_SUM_SLACK } else { 1e-6 };
-    if sum as f64 > lib_size as f64 * (1.0 + slack) + 0.5 {
-        return Err(ScDataErrors::InvalidArgument(format!(
-            "rebuilt counts of a cell sum to {sum}, more than its library size {lib_size}; check \
-             target_size and the library size column"
-        )));
+fn check_common_divisor(divisor: u32, nnz: &[usize]) -> Result<(), ScDataErrors> {
+    if divisor == 1 || nnz.iter().all(|&n| n == 0) {
+        return Ok(());
     }
-    Ok(())
+    let what = if divisor == 0 {
+        "far too large".to_string()
+    } else {
+        format!("all multiples of {divisor}")
+    };
+    Err(ScDataErrors::InvalidArgument(format!(
+        "the rebuilt counts are {what}; check target_size and the size column"
+    )))
 }
 
 /// Reconstruct raw counts from normalised CSR data and write to binary
@@ -2793,6 +2834,7 @@ fn reconstruct_and_write_csr<P: AsRef<Path>>(
 
     let mut lib_size_out = Vec::with_capacity(quality.cells_to_keep.len());
     let mut nnz_out = Vec::with_capacity(quality.cells_to_keep.len());
+    let mut divisor = 0;
 
     let total_cells = quality.cells_to_keep.len();
     // (gene_index, raw_count) - gene index as usize, count as u32
@@ -2824,7 +2866,7 @@ fn reconstruct_and_write_csr<P: AsRef<Path>>(
             )
         };
 
-        let mut rows = cell_batch
+        let (mut rows, divisors): (Vec<_>, Vec<u32>) = cell_batch
             .par_iter()
             .map(|&old_cell_idx| {
                 let cell_start = indptr_raw[old_cell_idx];
@@ -2833,25 +2875,27 @@ fn reconstruct_and_write_csr<P: AsRef<Path>>(
 
                 // (gene_index, raw_count)
                 let mut cell_data: Vec<(u32, u32)> = Vec::new();
-                let mut half_precision = true;
+                let mut divisor = 0;
                 for idx in cell_start..cell_end {
                     let local_idx = idx - start_pos;
                     let old_gene_idx = chunk_indices[local_idx] as usize;
 
                     if let Some(new_gene_idx) = remap(&gene_map, old_gene_idx) {
                         let norm_val = chunk_data[local_idx];
-                        half_precision &= is_half_precision(norm_val);
                         let count = reconstruct_raw_count(norm_val, lib_size, target_size)?;
                         if count > 0 {
+                            divisor = fold_divisor(divisor, count, norm_val);
                             cell_data.push((new_gene_idx, count));
                         }
                     }
                 }
 
-                check_rebuilt_sum(&cell_data, lib_size, half_precision)?;
-                Ok(cell_data)
+                Ok((cell_data, divisor))
             })
-            .collect::<Result<Vec<_>, ScDataErrors>>()?;
+            .collect::<Result<Vec<_>, ScDataErrors>>()?
+            .into_iter()
+            .unzip();
+        divisor = divisors.into_iter().fold(divisor, common_divisor);
 
         // kept cells are stored under their position in `cells_to_keep`
         let (nnz_batch, lib_batch) =
@@ -2859,6 +2903,7 @@ fn reconstruct_and_write_csr<P: AsRef<Path>>(
         nnz_out.extend(nnz_batch);
         lib_size_out.extend(lib_batch);
     }
+    check_common_divisor(divisor, &nnz_out)?;
 
     writer.finalise()?;
 
@@ -2905,7 +2950,7 @@ fn reconstruct_and_write_csc<P: AsRef<Path>>(
     // Accumulate per-cell data in memory - necessary for CSR output
     // (gene_index, raw_count) - gene index as u32 to support >65k features
     let mut cell_data: Vec<Vec<(u32, u32)>> = vec![Vec::new(); quality.cells_to_keep.len()];
-    let mut half_precision = vec![true; quality.cells_to_keep.len()];
+    let mut divisor = 0;
     let cell_map = dense_index_map(&quality.cells_to_keep);
 
     let total_genes = quality.genes_to_keep.len();
@@ -2946,9 +2991,9 @@ fn reconstruct_and_write_csc<P: AsRef<Path>>(
                 if let Some(new_cell_idx) = remap(&cell_map, old_cell_idx) {
                     let norm_val = chunk_data[local_idx];
                     let lib_size = lib_sizes[old_cell_idx];
-                    half_precision[new_cell_idx as usize] &= is_half_precision(norm_val);
                     let count = reconstruct_raw_count(norm_val, lib_size, target_size)?;
                     if count > 0 {
+                        divisor = fold_divisor(divisor, count, norm_val);
                         cell_data[new_cell_idx as usize].push((new_gene_idx, count));
                     }
                 }
@@ -2968,13 +3013,8 @@ fn reconstruct_and_write_csc<P: AsRef<Path>>(
         );
     }
 
-    for ((counts, &old), &half) in cell_data
-        .iter()
-        .zip(&quality.cells_to_keep)
-        .zip(&half_precision)
-    {
-        check_rebuilt_sum(counts, lib_sizes[old], half)?;
-    }
+    let nnz: Vec<usize> = cell_data.iter().map(Vec::len).collect();
+    check_common_divisor(divisor, &nnz)?;
 
     let mut writer = CellGeneSparseWriter::new(
         bin_path,
@@ -2997,13 +3037,72 @@ fn reconstruct_and_write_csc<P: AsRef<Path>>(
     })
 }
 
+/// Library sizes for the QC when the size column may hold size factors.
+///
+/// Sums the rebuilt counts of every cell and takes the column where it is
+/// larger: a true library size also covers genes missing from `X`.
+///
+/// ### Params
+///
+/// * `file` - The open h5ad file
+/// * `format` - Layout of `X`
+/// * `sizes` - The size column, for a target size of 1
+///
+/// ### Returns
+///
+/// One library size per cell.
+fn rebuilt_library_sizes(
+    file: &AnnFile,
+    format: CompressedSparseFormat,
+    sizes: &[f32],
+) -> Result<Vec<f32>, ScDataErrors> {
+    let indptr = file.indptr("X/indptr")?;
+    let data_rd = file.array("X/data")?;
+    let indices_rd = file.array("X/indices")?;
+    let mut sums = vec![0f64; sizes.len()];
+
+    let n_major = indptr.len() - 1;
+    for start in (0..n_major).step_by(H5_SCAN_CHUNK) {
+        let end = (start + H5_SCAN_CHUNK).min(n_major);
+        let (from, to) = (indptr[start], indptr[end]);
+        if from >= to {
+            continue;
+        }
+        let data: Vec<f32> = data_rd.read(from..to)?;
+        match format {
+            CompressedSparseFormat::Csr => {
+                for cell in start..end {
+                    let row = &data[indptr[cell] - from..indptr[cell + 1] - from];
+                    sums[cell] += row.iter().map(|&x| (x as f64).exp_m1()).sum::<f64>();
+                }
+            }
+            CompressedSparseFormat::Csc => {
+                let cells: Vec<u32> = indices_rd.read(from..to)?;
+                for (&cell, &x) in cells.iter().zip(&data) {
+                    if let Some(sum) = sums.get_mut(cell as usize) {
+                        *sum += (x as f64).exp_m1();
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(sizes
+        .iter()
+        .zip(sums)
+        .map(|(&size, sum)| size.max((sum * size as f64).round() as f32))
+        .collect())
+}
+
 /// Writes h5ad normalised counts to disk by reconstructing raw counts
 ///
 /// For datasets where only normalised counts are available in X, this function
 /// reads the library sizes from an obs column, reverses the normalisation to
 /// reconstruct integer counts, and writes them in the standard binary format.
 ///
-/// Assumes normalisation was: norm = ln1p(x / lib_size * target_size)
+/// Assumes normalisation was: norm = ln1p(x / lib_size * target_size). With size
+/// factors in the column in place of library sizes, `target_size` is 1.
+///
 /// Reconstruction: x = round(expm1(norm) * lib_size / target_size)
 ///
 /// ### Params
@@ -3075,18 +3174,25 @@ pub fn write_h5_normalised_counts<P: AsRef<Path>>(
         println!("Step 2/4: Calculating QC metrics...");
     }
 
+    // size factors say nothing about the depth of a cell
+    let qc_sizes = if target_size == 1.0 {
+        rebuilt_library_sizes(&file, file_format, &lib_sizes_raw)?
+    } else {
+        lib_sizes_raw.clone()
+    };
+
     let file_quality = match file_format {
         CompressedSparseFormat::Csc => parse_h5_normalised_quality_csc(
             &h5_path,
             (no_cells, no_genes),
-            &lib_sizes_raw,
+            &qc_sizes,
             &cell_quality,
             verbose,
         )?,
         CompressedSparseFormat::Csr => parse_h5_normalised_quality_csr(
             &h5_path,
             (no_cells, no_genes),
-            &lib_sizes_raw,
+            &qc_sizes,
             &cell_quality,
             verbose,
         )?,
@@ -3425,7 +3531,7 @@ mod tests {
     }
 
     /// Write [`csc_test_dense`] log-normalised to `1e4` in `X`, with the
-    /// library sizes in `obs/total`.
+    /// library sizes in `obs/total` and the size factors in `obs/size_factor`.
     ///
     /// ### Params
     ///
@@ -3456,6 +3562,12 @@ mod tests {
             .with_data(&lib)
             .create("total")
             .unwrap();
+        // the same norms, read as `ln1p(x / size_factor)`
+        let factors: Vec<f32> = lib.iter().map(|l| l / 1e4).collect();
+        obs.new_dataset_builder()
+            .with_data(&factors)
+            .create("size_factor")
+            .unwrap();
     }
 
     /// Every count below 100 survives a round trip through `f16` norms at
@@ -3481,35 +3593,42 @@ mod tests {
         assert!(reconstruct_raw_count(stored, 5e3, 1.5e4 * 1.1).is_err());
     }
 
-    /// A wrong target size errors instead of rebuilding wrong counts.
+    /// Size factors rebuild the counts, a wrong target size errors.
     #[test]
-    fn test_normalised_load_refuses_a_wrong_target_size() {
+    fn test_normalised_load_takes_size_factors_and_refuses_a_wrong_target() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("counts.bin");
         for (csc, cs_type) in [(false, "csr"), (true, "csc")] {
             let h5 = dir.path().join(format!("{cs_type}.h5ad"));
             write_norm_h5ad(&h5, csc);
-            let load = |target: f32| {
+            let load = |size_col: &str, target: f32| {
                 write_h5_normalised_counts(
                     &h5,
                     &bin,
                     cs_type,
                     CSC_TEST_CELLS,
                     CSC_TEST_GENES,
-                    "total",
+                    size_col,
                     target,
                     csc_test_qc(),
                     false,
                 )
             };
-            let (_, _, qc) = load(1e4).unwrap();
             let dense = csc_test_dense();
-            let total: usize = qc.lib_size.iter().sum();
-            assert_eq!(total, dense.iter().flatten().sum::<u32>() as usize);
-            // ten times too small gives whole numbers, only the sum gives it
-            // away and a far too large one rounds every count to zero
-            for (target, why) in [(1e3, "library size"), (1.5e4, "whole"), (1e9, "whole")] {
-                let err = load(target).err();
+            for (size_col, target) in [("total", 1e4), ("size_factor", 1.0)] {
+                let (_, _, qc) = load(size_col, target).unwrap();
+                let total: usize = qc.lib_size.iter().sum();
+                assert_eq!(total, dense.iter().flatten().sum::<u32>() as usize);
+            }
+            // too small by a power of ten gives whole numbers, and a far too
+            // large one rounds every count to zero
+            for (target, why) in [
+                (1e3, "multiples of 10"),
+                (0.1, "far too large"),
+                (1.5e4, "whole"),
+                (1e9, "whole"),
+            ] {
+                let err = load("total", target).err();
                 assert!(
                     matches!(&err, Some(ScDataErrors::InvalidArgument(m)) if m.contains(why)),
                     "{cs_type} {target}: {err:?}"

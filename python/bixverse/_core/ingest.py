@@ -38,7 +38,12 @@ from bixverse._core.scan import (
     get_tenx_h5_metadata,
     warn_skipped,
 )
-from bixverse._core.single_cells import CELLS_BIN, GENES_BIN, SingleCells
+from bixverse._core.single_cells import (
+    CELLS_BIN,
+    GENES_BIN,
+    SingleCells,
+    _file_id,
+)
 from bixverse._core.state import CsrMatrix
 from bixverse._validate import Verbose
 from bixverse.params import MinQualityParams, MtxIoParams, to_rust
@@ -555,9 +560,10 @@ def load_h5ad_norm(
     Args:
         directory: The experiment directory, created if missing.
         h5_path: The h5ad file or anndata Zarr store.
-        obs_lib_size_col: obs column with the total counts per cell. Size
-            factors do not work.
-        target_size: Target size of the original normalisation.
+        obs_lib_size_col: obs column with the total counts per cell, or with
+            size factors.
+        target_size: Target size of the original normalisation, `1` with size
+            factors.
         qc: Cell and gene QC thresholds and the target size.
         cell_id_col: obs column to use as cell identifier.
         csc_mem_gb: Memory in GB for the CSR to CSC conversion buffers.
@@ -570,8 +576,8 @@ def load_h5ad_norm(
         The experiment.
 
     Raises:
-        BixverseError: If the values do not rebuild into whole counts that fit
-            the library size.
+        BixverseError: If the values do not rebuild into whole counts, or into
+            counts that are all multiples of one number.
         FileExistsError: If `directory` holds an experiment and `overwrite` is
             false.
 
@@ -1260,5 +1266,6 @@ def upgrade_sc_store(
         _bixverse.upgrade_to_v5(cells, genes, codec, keep_backup, verbose, target_size)
     if not isinstance(sc, SingleCells):
         return None
+    sc._cells_id = _file_id(cells)
     sc.reader = _bixverse.CellReader(str(cells))
     return sc
