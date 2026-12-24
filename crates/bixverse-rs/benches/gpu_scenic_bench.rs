@@ -77,7 +77,7 @@ const GENE_BATCH_SIZE: usize = 64;
 const N_TREES: usize = 250;
 
 /// Maximum tree depth.
-const MAX_DEPTH: usize = 10;
+const MAX_DEPTH: usize = 8;
 
 /// Minimum samples per leaf.
 const MIN_SAMPLES_LEAF: usize = 50;

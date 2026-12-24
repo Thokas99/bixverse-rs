@@ -10,7 +10,7 @@
 //! comparison can flip. On a 10-core M1 Max that means roughly 10x.
 //!
 //! Shape mirrors one end-to-end batch exactly (10k cells, 1000 TFs, 64
-//! targets, depth 10, `min_samples_leaf` 50). Only `n_trees` shrinks. Two tree
+//! targets, depth 8, `min_samples_leaf` 50). Only `n_trees` shrinks. Two tree
 //! counts run per learner, and the gap between them separates fixed per-batch
 //! cost (`WaveState` allocation, feature upload, sparse Y upload) from the
 //! marginal cost of more trees. See [`TREES_MULTI_WAVE`].
@@ -83,7 +83,7 @@ const TREES_ONE_WAVE: usize = 8;
 const TREES_MULTI_WAVE: usize = 32;
 
 /// Tree depth, matching the end-to-end config.
-const MAX_DEPTH: usize = 10;
+const MAX_DEPTH: usize = 8;
 
 /// Minimum samples per leaf. Also caps `viable_max_active_nodes` at
 /// `n_samples / 100`, which is what bounds the histogram allocation.

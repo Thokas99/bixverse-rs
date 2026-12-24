@@ -222,7 +222,7 @@ impl Default for ExtraTreesConfig {
             min_samples_leaf: 50,
             n_features_split: 0,
             n_thresholds: 1,
-            max_depth: Some(10),
+            max_depth: Some(8),
             subsample_frac: None,
         }
     }
@@ -300,7 +300,7 @@ impl Default for RandomForestConfig {
             n_features_split: 0,
             subsample_rate: 0.632,
             bootstrap: false,
-            max_depth: Some(10),
+            max_depth: Some(8),
             subsample_frac: None,
         }
     }
