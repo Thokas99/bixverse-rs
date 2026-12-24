@@ -1360,6 +1360,48 @@ def nmf_k_sweep_mc(
     seed: int = 42,
     verbose: int = 1,
 ) -> dict[str, Any]: ...
+def spectra_score_sc(
+    f_path_gene: str,
+    f_path_cell: str,
+    cell_indices: np.ndarray,
+    usage: np.ndarray,
+    hvg_indices: np.ndarray,
+    n_top_genes: int,
+    gene_block: int,
+    refit: bool,
+) -> dict[str, Any]: ...
+def spectra_score_mc(
+    raw: np.ndarray,
+    norm: np.ndarray,
+    indices: np.ndarray,
+    indptr: np.ndarray,
+    shape: tuple[int, int],
+    cell_indices: np.ndarray,
+    usage: np.ndarray,
+    hvg_indices: np.ndarray,
+    n_top_genes: int,
+    gene_block: int,
+    refit: bool,
+) -> dict[str, Any]: ...
+def nmf_usage_test(
+    usage: np.ndarray,
+    sample: np.ndarray,
+    sample_group: np.ndarray,
+    sample_pair: np.ndarray | None,
+    n_perm: int,
+    clr: bool,
+    seed: int,
+) -> dict[str, Any]: ...
+def nmf_match_programs(a: np.ndarray, b: np.ndarray) -> dict[str, Any]: ...
+def nmf_meta_programs(
+    scores: list[np.ndarray],
+    n_top_genes: int,
+    intra_min: int,
+    intra_max: int,
+    inter_min: int,
+    min_overlap: int,
+    min_group_size: int,
+) -> dict[str, Any]: ...
 def adt_clr(counts: np.ndarray, seurat_clr: bool) -> np.ndarray: ...
 def dsb(
     raw: np.ndarray,

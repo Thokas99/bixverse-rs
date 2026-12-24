@@ -340,20 +340,6 @@ fn links_dict<'py>(py: Python<'py>, links: Vec<ImportanceLink>) -> PyResult<Boun
     Ok(out)
 }
 
-/// A row-major `float64` numpy matrix as a faer view
-///
-/// ### Params
-///
-/// * `m` - The C-contiguous matrix
-///
-/// ### Returns
-///
-/// The view.
-fn mat_view_f64<'a>(m: &'a PyReadonlyArray2<'_, f64>) -> PyResult<MatRef<'a, f64>> {
-    let (r, c) = (m.shape()[0], m.shape()[1]);
-    Ok(MatRef::from_row_major_slice(m.c_slice()?, r, c))
-}
-
 ///////////////////
 // Module scores //
 ///////////////////
@@ -718,7 +704,7 @@ pub fn regulon_thresholds<'py>(
     params: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyDict>> {
     let params: BinariseParams = from_py(params, "binarisation params")?;
-    let m = mat_view_f64(&auc)?;
+    let m = mat_view(&auc)?;
     // the crate wants one row of cell scores per regulon, in f32 as AUCell
     // returns them
     let rows: Vec<Vec<f32>> = (0..m.ncols())
@@ -1445,7 +1431,7 @@ pub fn hotspot_cluster_genes<'py>(
     if z.shape()[0] != z.shape()[1] {
         return Err(PyValueError::new_err("z must be square"));
     }
-    let m = mat_view_f64(&z)?;
+    let m = mat_view(&z)?;
     let res = py.detach(|| hotspot_gene_clusters(m, fdr_threshold, min_size));
     Ok(res.into_pyarray(py).into_any())
 }
@@ -1626,7 +1612,7 @@ pub fn top_k_targets<'py>(
     by_gene: bool,
     min_value: Option<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let m = mat_view_f64(&importance)?;
+    let m = mat_view(&importance)?;
     links_dict(py, top_k_links(m, k, by_gene, min_value))
 }
 
@@ -1651,7 +1637,7 @@ pub fn importance_threshold<'py>(
     n_sd: f64,
     min_value: Option<f64>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let m = mat_view_f64(&importance)?;
+    let m = mat_view(&importance)?;
     links_dict(py, importance_threshold_links(m, n_sd, min_value))
 }
 
