@@ -85,7 +85,8 @@ def save(sc: SingleCells) -> None:
         atac_arrays, meta["atac"] = atac_info_payload(sc.atac)
         arrays.update(atac_arrays)
 
-    npz, js = sc.dir / MEMORY_NPZ, sc.dir / MEMORY_JSON
+    directory = sc._live_dir()
+    npz, js = directory / MEMORY_NPZ, directory / MEMORY_JSON
     tmp_npz, tmp_js = npz.with_suffix(".npz.tmp"), js.with_suffix(".json.tmp")
     with tmp_npz.open("wb") as fh:
         np.savez(fh, **arrays)  # ty: ignore[invalid-argument-type]

@@ -491,6 +491,31 @@ def test_reload_replaces_the_old_experiment(data, other, tmp_path):
     np.testing.assert_array_equal(_dense(old), before)
 
 
+def test_a_replaced_experiment_refuses_the_old_object(data, other, tmp_path):
+    old = bv.io.load_csr(tmp_path / "sc", data.counts, data.obs, data.var, qc=QC)
+    subset = bv.SingleCellsSubset(old, "cell_grp", old.obs()["cell_grp"][0])
+    new = bv.io.load_csr(tmp_path / "sc", other.counts, other.obs, other.var, qc=QC)
+    for stale in (old, subset):
+        with pytest.raises(RuntimeError, match="replaced"):
+            _ = stale.genes_path
+    with pytest.raises(RuntimeError, match="replaced"):
+        old.obs()
+    with pytest.raises(RuntimeError, match="replaced"):
+        bv.io.save(old)
+    assert "sc" in repr(old)
+    assert new.obs().height == new.dims[0]
+
+
+def test_load_h5ad_norm_takes_size_factors(data, tmp_path):
+    counts = _truth(data)
+    factors = counts.sum(axis=1) / counts.sum(axis=1).mean()
+    a = _anndata(data, sf=factors)
+    a.X = sp.csr_matrix(np.log1p(counts / factors[:, None]).astype(np.float32))
+    a.write_h5ad(tmp_path / "x.h5ad")
+    sc = bv.io.load_h5ad_norm(tmp_path / "sc", tmp_path / "x.h5ad", "sf", 1.0, qc=QC)
+    np.testing.assert_array_equal(_dense(sc), counts)
+
+
 def test_reload_drops_the_archive_of_the_old_experiment(data, other, tmp_path):
     bv.io.load_csr(tmp_path / "sc", data.counts, data.obs, data.var, qc=QC)
     archive = tmp_path / "sc" / "counts.bxa"
