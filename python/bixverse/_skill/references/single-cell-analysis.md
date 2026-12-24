@@ -443,8 +443,8 @@ bv.nmf.get_w(res)
   `get_scores`, `get_top_genes`, and `get_data` for the refitted usages.
 - `usage_test(sc, res, sample_col, group_col)` compares usage between two groups
   of samples; at least four per group, or six pairs with `paired=True`.
-- `match_programs(a, b)` pairs the programmes of two `spectra_score` results;
-  `meta_programs({sample: [scores, ...]})` finds those recurring across samples.
+- `match_programmes(a, b)` pairs the programmes of two `spectra_score` results;
+  `meta_programmes({sample: [scores, ...]})` finds those recurring across samples.
 - No LDA / topic model.
 
 ## DIALOGUE
