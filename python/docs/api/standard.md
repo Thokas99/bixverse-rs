@@ -18,39 +18,58 @@
 
 ## Load and filter
 
-::: bixverse.standard
+::: bixverse.standard.load
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - load
-        - qc
-        - scrublet
-        - filter_cells
+
+::: bixverse.standard.qc
+    options:
+      heading_level: 3
+
+::: bixverse.standard.scdblfinder
+    options:
+      heading_level: 3
+
+::: bixverse.standard.scrublet
+    options:
+      heading_level: 3
+
+::: bixverse.standard.filter_cells
+    options:
+      heading_level: 3
 
 ## Embed and cluster
 
-::: bixverse.standard
+::: bixverse.standard.hvg
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - hvg
-        - pca
-        - neighbours
-        - cluster
-        - umap
+
+::: bixverse.standard.pca
+    options:
+      heading_level: 3
+
+::: bixverse.standard.neighbours
+    options:
+      heading_level: 3
+
+::: bixverse.standard.cluster
+    options:
+      heading_level: 3
+
+::: bixverse.standard.umap
+    options:
+      heading_level: 3
 
 ## Differential testing
 
-::: bixverse.standard
+::: bixverse.standard.markers
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - markers
-        - pseudobulk_de
-        - nebula
+
+::: bixverse.standard.pseudobulk_de
+    options:
+      heading_level: 3
+
+::: bixverse.standard.nebula
+    options:
+      heading_level: 3

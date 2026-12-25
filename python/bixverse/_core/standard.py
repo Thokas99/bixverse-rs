@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import warnings
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from uuid import uuid4
 
@@ -34,6 +35,7 @@ from bixverse.params import (
     MinQualityParams,
     NeighboursParams,
     PcaParams,
+    ScdblfinderParams,
     ScrubletParams,
 )
 
@@ -168,6 +170,33 @@ def _mito_genes(sc: SingleCells, prefix: str, column: str | None) -> list[str]:
     )
 
 
+def _override(params, **given):
+    """`params` with the arguments that were given."""
+    cut = given.get("manual_threshold")
+    if cut is not None and not 0 <= cut <= 1:
+        raise ValueError("manual_threshold is a score from 0 to 1.")
+    return replace(params, **{k: v for k, v in given.items() if v is not None})
+
+
+@beartype
+def _write_doublets(
+    sc: SingleCells,
+    res: doublets.ScrubletRes | doublets.ScDblFinderRes,
+    call: str,
+    key_added: str,
+    rest: pl.DataFrame,
+) -> None:
+    calls = doublets.get_data(res).select(
+        "cell_idx",
+        pl.col(call).alias(key_added),
+        pl.col("doublet_score").alias(f"{key_added}_score"),
+    )
+    sc.add_obs(pl.concat([calls, rest], how="diagonal_relaxed"))
+    logger.info(
+        "%s: %d of %d cells flagged.", key_added, calls[key_added].sum(), calls.height
+    )
+
+
 @beartype
 def qc(
     sc: SingleCells,
@@ -176,15 +205,16 @@ def qc(
     mito_prefix: str | None = "MT-",
     gene_symbols: str | None = None,
     threshold: float | int = 3.0,
+    max_mito: float | int | None = None,
     key_added: str = "qc_outlier",
     overwrite: bool = False,
 ) -> None:
-    """Flag low-quality cells by MAD.
+    """Flag low-quality cells.
 
     Flags low library size, few detected genes and a high mitochondrial share.
     Writes the flag to obs column `key_added` and the share to
-    `<key_added>_mito`, for the kept cells only: the others keep their values.
-    Removes nothing: `filter_cells` does that.
+    `<key_added>_mito`. Only the kept cells are written, the others keep their
+    values. To remove the flagged cells use `filter_cells`.
 
     A metric whose MAD is 0, such as the mitochondrial share in nuclei, flags no
     cell and warns: its threshold would be the median itself.
@@ -197,17 +227,23 @@ def qc(
         gene_symbols: var column with the symbols. `None` looks in the usual ones
             and then the gene ids.
         threshold: MADs from the median beyond which a cell is flagged.
+        max_mito: Fixed cutoff for the mitochondrial share, such as `0.15` for 15%.
+            Only cells above it are flagged for their share, in every batch, and
+            the other metrics keep the MADs. `None` uses the MADs here too.
         key_added: The obs column to write.
         overwrite: Replace the columns if they exist.
 
     Raises:
-        ValueError: If no gene matches `mito_prefix`, a column is missing,
+        ValueError: If `max_mito` is not between 0 and 1 or comes without
+            `mito_prefix`, no gene matches `mito_prefix`, a column is missing,
             `batch_key` has NULLs, or the columns exist and `overwrite` is false.
 
     Examples:
-        >>> bv.st.qc(sc, batch_key="sample_id")
+        >>> bv.st.qc(sc, batch_key="sample_id", max_mito=0.15)
         >>> bv.st.filter_cells(sc, ~pl.col("qc_outlier"))
     """
+    if max_mito is not None and (mito_prefix is None or not 0 <= max_mito <= 1):
+        raise ValueError("max_mito is a share from 0 to 1 and needs mito_prefix.")
     if batch_key is not None:
         _require_columns(sc, [batch_key])
         if sc.obs(cols=[batch_key], filtered=True)[batch_key].null_count():
@@ -218,7 +254,8 @@ def qc(
     rest = _claim_obs(sc, written, overwrite)
     directions: dict[str, Direction] = {"log10_lib_size": "below", "log10_nnz": "below"}
     if genes:
-        directions[mito] = "above"
+        if max_mito is None:
+            directions[mito] = "above"
         # under another name first: it clears the values of the other cells
         temporary = f"_mito_{uuid4().hex}"
         try:
@@ -250,6 +287,8 @@ def qc(
                 stacklevel=2,
             )
         flagged |= res.outlier_mat[m] & ~flat.to_numpy()
+    if max_mito is not None:
+        flagged |= obs[mito].to_numpy() > max_mito
     calls = obs.select("cell_idx", *written[1:]).with_columns(
         pl.Series(key_added, flagged)
     )
@@ -262,6 +301,8 @@ def scrublet(
     sc: SingleCells,
     *,
     batch_key: str | None = None,
+    expected_doublet_rate: float | int | None = None,
+    manual_threshold: float | int | None = None,
     scrublet_params: ScrubletParams | None = None,
     seed: int = 42,
     key_added: str = "predicted_doublet",
@@ -271,51 +312,116 @@ def scrublet(
     """Flag doublets with Scrublet.
 
     Writes the calls to obs column `key_added` and the scores to
-    `<key_added>_score`, for the kept cells only: the others keep their values.
-    Removes nothing: `filter_cells` does that. For the full record, thresholds
-    included, use `bv.doublets.scrublet`.
+    `<key_added>_score`. Only the kept cells are written, the others keep their
+    values. To remove the doublets use `filter_cells`. For the full record,
+    thresholds included, use `bv.doublets.scrublet`.
 
     Args:
         sc: The experiment.
         batch_key: obs column to run within. Doublets form within a capture, so
             this is the lane or library, not the donor when donors were pooled.
-        scrublet_params: The parameters. `None` uses the defaults.
+        expected_doublet_rate: Share of cells you expect to be doublets, from
+            the cell loading. `None` keeps the value of `scrublet_params`, 0.1
+            by default. The same rate applies to every batch.
+        manual_threshold: Flag cells with a score above this, from 0 to 1, when
+            the automatic threshold does not fit. `None` keeps the value of
+            `scrublet_params`, unset by default.
+        scrublet_params: Every other setting. The two arguments above override it.
         seed: Seed.
-        key_added: The obs column to write.
+        key_added: The obs column to write. `scdblfinder` writes the same one, so
+            give another name to keep both calls.
         overwrite: Replace the columns if they exist.
         verbose: `0` (`False`) silent, `1` (`True`) progress, `2` extra detail where the
             method has it.
 
     Raises:
-        ValueError: If the columns exist and `overwrite` is false.
+        ValueError: If the columns exist and `overwrite` is false, `batch_key` has
+            missing values, a batch has fewer than 50 cells, or a value is out of
+            range.
 
     Examples:
-        >>> bv.st.scrublet(sc, batch_key="lane")
+        >>> bv.st.scrublet(sc, batch_key="lane", expected_doublet_rate=0.08)
         >>> bv.st.filter_cells(sc, ~pl.col("predicted_doublet"))
     """
+    params = _override(
+        scrublet_params or ScrubletParams(),
+        expected_doublet_rate=expected_doublet_rate,
+        manual_threshold=manual_threshold,
+    )
     score = f"{key_added}_score"
     rest = _claim_obs(sc, [key_added, score], overwrite)
     res = doublets.scrublet(
-        sc,
-        scrublet_params=scrublet_params,
-        seed=seed,
-        group_by=batch_key,
-        verbose=verbose,
+        sc, scrublet_params=params, seed=seed, group_by=batch_key, verbose=verbose
     )
-    calls = doublets.get_data(res).select(
-        "cell_idx",
-        pl.col("doublet").alias(key_added),
-        pl.col("doublet_score").alias(score),
+    _write_doublets(sc, res, "doublet", key_added, rest)
+
+
+@beartype
+def scdblfinder(
+    sc: SingleCells,
+    *,
+    batch_key: str | None = None,
+    expected_doublet_rate: float | int | None = None,
+    manual_threshold: float | int | None = None,
+    scdblfinder_params: ScdblfinderParams | None = None,
+    seed: int = 42,
+    key_added: str = "predicted_doublet",
+    overwrite: bool = False,
+    verbose: Verbose = True,
+) -> None:
+    """Flag doublets with scDblFinder.
+
+    Simulates doublets and trains a classifier to tell them from the cells.
+    Writes the calls to obs column `key_added` and the scores to
+    `<key_added>_score`. Only the kept cells are written, the others keep their
+    values. To remove the doublets use `filter_cells`. For the full record,
+    thresholds included, use `bv.doublets.scdblfinder`.
+
+    Args:
+        sc: The experiment.
+        batch_key: obs column to run within. Doublets form within a capture, so
+            this is the lane or library, not the donor when donors were pooled.
+        expected_doublet_rate: Share of cells you expect to be doublets, from
+            the cell loading. `None` keeps the value of `scdblfinder_params`,
+            by default 0.8% per 1,000 cells of the batch,
+            and at most 0.5.
+        manual_threshold: Flag cells with a score above this, from 0 to 1, in
+            place of the threshold set by the expected rate. `None` keeps the value
+            of `scdblfinder_params`, unset by default.
+        scdblfinder_params: Every other setting. The two arguments above override
+            it.
+        seed: Seed.
+        key_added: The obs column to write. `scrublet` writes the same one, so
+            give another name to keep both calls.
+        overwrite: Replace the columns if they exist.
+        verbose: `0` (`False`) silent, `1` (`True`) progress, `2` extra detail where the
+            method has it.
+
+    Raises:
+        ValueError: If the columns exist and `overwrite` is false, `batch_key` has
+            missing values, a batch has fewer than 50 cells, or a value is out of
+            range.
+
+    Examples:
+        >>> bv.st.scdblfinder(sc, batch_key="lane")
+        >>> bv.st.filter_cells(sc, ~pl.col("predicted_doublet"))
+    """
+    params = _override(
+        scdblfinder_params or ScdblfinderParams(),
+        expected_doublet_rate=expected_doublet_rate,
+        manual_threshold=manual_threshold,
     )
-    sc.add_obs(pl.concat([calls, rest], how="diagonal_relaxed"))
-    logger.info(
-        "%s: %d of %d cells flagged.", key_added, calls[key_added].sum(), calls.height
+    score = f"{key_added}_score"
+    rest = _claim_obs(sc, [key_added, score], overwrite)
+    res = doublets.scdblfinder(
+        sc, scdblfinder_params=params, seed=seed, group_by=batch_key, verbose=verbose
     )
+    _write_doublets(sc, res, "predicted_doublets", key_added, rest)
 
 
 @beartype
 def filter_cells(sc: SingleCells, predicate: pl.Expr) -> None:
-    """Keep the kept cells for which an obs expression is true.
+    """Keep only the cells for which an obs expression is true.
 
     Calls stack, and nothing leaves the store: `sc.reset_cells_to_keep()`
     restores every cell. The HVG selection is cleared, as it describes the
@@ -442,7 +548,8 @@ def neighbours(
     Args:
         sc: The experiment or a subset.
         use_rep: `"pca"` or the name of a cached embedding. `None` is the PCA,
-            refused when a batch-corrected embedding is there to choose.
+            and an error when a batch-corrected embedding exists, so that you
+            choose.
         n_neighbors: Neighbours per cell, the cell itself not counted. `None` is
             the `k` of `neighbours_params`, 15 by default.
         neighbours_params: The parameters. `None` uses the defaults.
@@ -451,8 +558,8 @@ def neighbours(
             method has it.
 
     Raises:
-        ValueError: If the embedding is absent or stale, the choice is open, or
-            `n_neighbors` differs from the `k` of a given `neighbours_params`.
+        ValueError: If the embedding is absent or stale, `use_rep` is needed to choose
+            one, or `n_neighbors` differs from the `k` of a given `neighbours_params`.
 
     Examples:
         >>> bv.integrate.harmony(sc, "sample_id")

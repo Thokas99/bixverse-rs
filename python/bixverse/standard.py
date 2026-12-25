@@ -1,8 +1,7 @@
-"""One-call steps for the usual analysis, also reachable as `bv.st`.
+"""The usual single-cell analysis, one call per step. Also reachable as `bv.st`.
 
-Thin verbs over the explicit functions: they check the request, call the `bv`
-function underneath and store its result, so both can be mixed on the same
-experiment.
+Each call checks the request, runs the explicit `bv` function underneath and
+stores its result, so you can mix both on the same experiment.
 
 ```python
 import bixverse as bv
@@ -10,7 +9,7 @@ import polars as pl
 
 sc = bv.st.load("experiments/pbmc", "filtered_feature_bc_matrix.h5")
 bv.st.qc(sc)
-bv.st.scrublet(sc)
+bv.st.scdblfinder(sc)
 bv.st.filter_cells(sc, ~pl.col("qc_outlier") & ~pl.col("predicted_doublet"))
 bv.st.hvg(sc)
 bv.st.pca(sc)
@@ -20,11 +19,25 @@ bv.st.umap(sc)
 res = bv.st.markers(sc, "leiden")
 ```
 
-With several samples, pass `batch_key`: the capture (lane) to `scrublet`, the
-sample to `qc` and `hvg`. Then run `bv.integrate.harmony(sc, "donor")` after the PCA
-and `bv.st.neighbours(sc, use_rep="harmony")`.
+**Several samples.** Pass `batch_key`: the sample to `qc` and `hvg`, the capture
+(lane) to the doublet step. After the PCA, correct the embedding and use it for
+the neighbours:
 
-To compare conditions, sum the cells of each donor and condition:
+```python
+bv.integrate.harmony(sc, "donor")
+bv.st.neighbours(sc, use_rep="harmony")
+```
+
+**Doublets.** `scdblfinder` trains a classifier on simulated doublets, `scrublet`
+scores each cell by its simulated neighbours and is quicker. Both take the same
+main arguments:
+
+```python
+bv.st.scdblfinder(sc, batch_key="lane", expected_doublet_rate=0.08)
+bv.st.scrublet(sc, batch_key="lane", key_added="scrublet")
+```
+
+**Compare conditions.** Sum the cells of each donor and condition:
 
 ```python
 res = bv.st.pseudobulk_de(
@@ -37,7 +50,7 @@ res = bv.st.pseudobulk_de(
 )
 ```
 
-or model the single cells with the donor as a random effect:
+Or model the single cells, with the donor as a random effect:
 
 ```python
 res = bv.st.nebula(
@@ -45,16 +58,23 @@ res = bv.st.nebula(
 )
 ```
 
-**What lands where.** `qc`, `scrublet` and `cluster` write obs columns, `hvg`
-writes `sc.map.hvg`, `pca`, `neighbours` and `umap` write `sc.cache`; all return
-nothing. `markers`, `pseudobulk_de` and `nebula` return a polars frame and write
-nothing. Two steps remove cells: `load` leaves out the cells and genes below its
-`qc_params`, and `filter_cells` narrows the selection.
+**What lands where.**
 
-**Gotchas.** `load`, `qc` and `scrublet` refuse to replace what is there unless
-`overwrite=True`. `filter_cells` clears the HVG selection, so run `hvg` after it.
-`umap` needs `pip install bixverse[embed]`. For interactions, several contrasts or
-a continuous variable of interest, build the design yourself and use
+| Call | Writes |
+|---|---|
+| `load` | a new experiment on disk; cells and genes below `qc_params` are left out |
+| `qc` | obs `qc_outlier`, `qc_outlier_mito` |
+| `scdblfinder`, `scrublet` | obs `predicted_doublet`, `predicted_doublet_score` |
+| `filter_cells` | the cell selection |
+| `hvg` | `sc.map.hvg` |
+| `pca`, `neighbours`, `umap` | `sc.cache` |
+| `cluster` | obs `leiden` |
+| `markers`, `pseudobulk_de`, `nebula` | nothing, returns a polars frame |
+
+**Gotchas.** `load`, `qc` and the doublet steps refuse to replace what is there
+unless `overwrite=True`. `filter_cells` clears the HVG selection, so run `hvg`
+after it. `umap` needs `pip install bixverse[embed]`. For interactions, several
+contrasts or a continuous variable of interest, build the design yourself and use
 `bv.de.pseudobulk_dge` or `bv.de.nebula`.
 """
 
@@ -67,6 +87,7 @@ from bixverse._core.standard import (
     neighbours,
     pca,
     qc,
+    scdblfinder,
     scrublet,
     umap,
 )
@@ -83,6 +104,7 @@ __all__ = [
     "pca",
     "pseudobulk_de",
     "qc",
+    "scdblfinder",
     "scrublet",
     "umap",
 ]

@@ -90,13 +90,13 @@ def test_workflow_is_the_explicit_route(fresh):
     assert a.obs()["qc_outlier_mito"].equals(b.obs()["mito"].alias("qc_outlier_mito"))
     assert a.n_cells == 600
 
-    bv.st.scrublet(a, batch_key="batch", **v)
-    calls = bv.doublets.scrublet(b, group_by="batch", **v)
+    bv.st.scdblfinder(a, batch_key="batch", **v)
+    calls = bv.doublets.scdblfinder(b, group_by="batch", **v)
     np.testing.assert_array_equal(
         a.obs()["predicted_doublet"], calls.predicted_doublets
     )
     np.testing.assert_array_equal(
-        a.obs()["predicted_doublet_score"], calls.doublet_scores_obs
+        a.obs()["predicted_doublet_score"], calls.doublet_score
     )
 
     good = ~pl.col("qc_outlier") & ~pl.col("predicted_doublet")
@@ -144,6 +144,22 @@ def test_qc_flags_nothing_where_the_mad_is_0(fresh):
         bv.st.qc(sc, batch_key="batch")
     y = sc.obs().filter(pl.col("batch") == "y", pl.col("qc_outlier_mito") > 0)
     assert y.height > 30 and y["qc_outlier"].mean() < 0.2
+
+
+def test_qc_max_mito_replaces_the_mad_of_the_share_alone(fresh):
+    sc = fresh("cutoff")
+    bv.st.qc(sc, mito_prefix=None, key_added="rest", threshold=1)
+    bv.st.qc(sc, key_added="mads", threshold=1)
+    cut = float(sc.obs()["mads_mito"].quantile(0.9))
+    bv.st.qc(sc, key_added="fixed", threshold=1, max_mito=cut)
+    obs = sc.obs()
+    assert obs["fixed"].equals(
+        obs["rest"] | (obs["fixed_mito"] > cut), check_names=False
+    )
+    assert (obs["mads"] & ~obs["fixed"]).any()
+    for wrong in ({"max_mito": 15}, {"max_mito": 0.1, "mito_prefix": None}):
+        with pytest.raises(ValueError, match="from 0 to 1"):
+            bv.st.qc(sc, overwrite=True, **wrong)
 
 
 def test_qc_leaves_no_temporary_column(fresh, monkeypatch):
@@ -299,12 +315,44 @@ def test_load_takes_a_folder_without_feature_types(tmp_path):
     assert sc.shape == (50, 30)
 
 
-def test_qc_and_scrublet_keep_what_is_there(fresh):
+@pytest.mark.parametrize(
+    ("name", "params"),
+    [
+        ("scrublet", bv.params.ScrubletParams),
+        ("scdblfinder", bv.params.ScdblfinderParams),
+    ],
+)
+def test_doublet_arguments_reach_the_caller(fresh, name, params):
+    sc = fresh(f"args_{name}")
+    step, explicit = getattr(bv.st, name), getattr(bv.doublets, name)
+    v = {"verbose": False}
+    step(sc, key_added="auto", **v)
+    cut = float(sc.obs()["auto_score"].median())
+    step(sc, manual_threshold=cut, expected_doublet_rate=0.2, key_added="cut", **v)
+    res = explicit(
+        sc,
+        **{f"{name}_params": params(manual_threshold=cut, expected_doublet_rate=0.2)},
+        **v,
+    )
+    np.testing.assert_array_equal(sc.obs()["cut"], res.predicted_doublets)
+    assert sc.obs()["cut"].sum() > sc.obs()["auto"].sum()
+
+    # an argument wins over the same field of the params
+    both = params(manual_threshold=0.0, expected_doublet_rate=0.2)
+    step(sc, manual_threshold=cut, key_added="won", **{f"{name}_params": both}, **v)
+    assert sc.obs()["won"].equals(sc.obs()["cut"].alias("won"))
+    with pytest.raises(ValueError, match="expected_doublet_rate"):
+        step(sc, expected_doublet_rate=5, key_added="bad", **v)
+    with pytest.raises(ValueError, match="from 0 to 1"):
+        step(sc, manual_threshold=25, key_added="bad", **v)
+
+
+def test_qc_and_scdblfinder_keep_what_is_there(fresh):
     sc = fresh("again")
     bv.st.qc(sc)
-    bv.st.scrublet(sc, verbose=False)
+    bv.st.scdblfinder(sc, verbose=False)
     first = sc.obs()
-    for step in (bv.st.qc, bv.st.scrublet):
+    for step in (bv.st.qc, bv.st.scdblfinder):
         with pytest.raises(ValueError, match="overwrite=True"):
             step(sc)
     with pytest.raises(ValueError, match="obs already holds qc_outlier"):
@@ -313,7 +361,7 @@ def test_qc_and_scrublet_keep_what_is_there(fresh):
 
     bv.st.filter_cells(sc, pl.col("batch") == "x")
     bv.st.qc(sc, overwrite=True, threshold=1)
-    bv.st.scrublet(sc, overwrite=True, verbose=False)
+    bv.st.scdblfinder(sc, overwrite=True, verbose=False)
     new = [c for c in first.columns if c.startswith(("qc_", "predicted_"))]
     out = pl.col("batch") == "y"
     assert sc.obs().filter(out)[new].equals(first.filter(out)[new])

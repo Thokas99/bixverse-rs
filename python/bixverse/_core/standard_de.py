@@ -303,7 +303,7 @@ def nebula(
         genes_to_use: 0-based gene indices or ids. `None` fits every gene that
             passes the expression filter of `nebula_params`.
         min_subjects: Fewest subjects per level for a population to be tested.
-            `NebulaParams.min_subjects` is another thing, a filter on genes.
+            `NebulaParams.min_subjects` is separate: it filters genes.
         min_cells: A subject with fewer cells in a level and population is
             dropped there.
         offset: `"library"` is the library size, as in `bv.de.nebula`.
