@@ -35,7 +35,7 @@
         - cluster
         - umap
 
-## Markers
+## Differential testing
 
 ::: bixverse.standard
     options:
@@ -44,3 +44,5 @@
       heading_level: 3
       members:
         - markers
+        - pseudobulk_de
+        - nebula

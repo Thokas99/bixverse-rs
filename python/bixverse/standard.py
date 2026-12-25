@@ -24,15 +24,38 @@ With several samples, pass `batch_key`: the capture (lane) to `scrublet`, the
 sample to `qc` and `hvg`. Then run `bv.integrate.harmony(sc, "donor")` after the PCA
 and `bv.st.neighbours(sc, use_rep="harmony")`.
 
+To compare conditions, sum the cells of each donor and condition:
+
+```python
+res = bv.st.pseudobulk_de(
+    sc,
+    ["donor", "stim"],
+    design="~ donor + stim",
+    compare=("stim", "stim", "ctrl"),
+    groupby="cell_type",
+    subject_key="donor",
+)
+```
+
+or model the single cells with the donor as a random effect:
+
+```python
+res = bv.st.nebula(
+    sc, "donor", compare=("stim", "stim", "ctrl"), groupby="cell_type"
+)
+```
+
 **What lands where.** `qc`, `scrublet` and `cluster` write obs columns, `hvg`
 writes `sc.map.hvg`, `pca`, `neighbours` and `umap` write `sc.cache`; all return
-nothing. `markers` returns a polars frame and writes nothing. Two steps remove
-cells: `load` leaves out the cells and genes below its `qc_params`, and
-`filter_cells` narrows the selection.
+nothing. `markers`, `pseudobulk_de` and `nebula` return a polars frame and write
+nothing. Two steps remove cells: `load` leaves out the cells and genes below its
+`qc_params`, and `filter_cells` narrows the selection.
 
 **Gotchas.** `load`, `qc` and `scrublet` refuse to replace what is there unless
 `overwrite=True`. `filter_cells` clears the HVG selection, so run `hvg` after it.
-`umap` needs `pip install bixverse[embed]`.
+`umap` needs `pip install bixverse[embed]`. For interactions, several contrasts or
+a continuous variable of interest, build the design yourself and use
+`bv.de.pseudobulk_dge` or `bv.de.nebula`.
 """
 
 from bixverse._core.standard import (
@@ -47,6 +70,7 @@ from bixverse._core.standard import (
     scrublet,
     umap,
 )
+from bixverse._core.standard_de import nebula, pseudobulk_de
 
 __all__ = [
     "cluster",
@@ -54,8 +78,10 @@ __all__ = [
     "hvg",
     "load",
     "markers",
+    "nebula",
     "neighbours",
     "pca",
+    "pseudobulk_de",
     "qc",
     "scrublet",
     "umap",

@@ -109,8 +109,10 @@ One-call steps for the usual analysis, also reachable as `bv.st`.
 - `hvg`: Select highly variable genes into `sc.map.hvg`.
 - `load`: Load one h5ad, Zarr, 10x h5 or Cell Ranger directory by its format.
 - `markers`: Marker genes of every group against the rest, by Wilcoxon test.
+- `nebula`: Compare two conditions on single cells with NEBULA, per population.
 - `neighbours`: The kNN and the neighbour graph over an embedding.
 - `pca`: PCA over the kept cells and the selected genes.
+- `pseudobulk_de`: Compare two conditions on pseudobulks with edgeR, per population.
 - `qc`: Flag low-quality cells by MAD.
 - `scrublet`: Flag doublets with Scrublet.
 - `umap`: UMAP of the cached neighbours, in `sc.cache.embeddings[key_added]`.

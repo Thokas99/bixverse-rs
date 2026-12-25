@@ -586,7 +586,7 @@ def markers(
     """Marker genes of every group against the rest, by Wilcoxon test.
 
     Cells count as replicates here, so this describes clusters. To compare
-    conditions use `bv.de.pseudobulk_dge`.
+    conditions use `pseudobulk_de`.
 
     Args:
         sc: The experiment or a subset.
