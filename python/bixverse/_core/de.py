@@ -368,19 +368,28 @@ def _formula_terms(formula: str) -> list[str]:
 
 
 @beartype(conf=_CONF)
-def _model_matrix(frame: pl.DataFrame, formula: str) -> tuple[np.ndarray, list[str]]:
+def _model_matrix(
+    frame: pl.DataFrame, formula: str, *, tests_last: bool = False
+) -> tuple[np.ndarray, list[str]]:
     """The design matrix for additive main effects with an intercept.
 
     Numeric columns enter as they are; any other column is treatment coded
     against its first level (Enum order, else sorted), one `<col><level>`
     column per other level present.
 
+    `tests_last` says the caller will test the last column.
+
     Returns:
         The `(n_rows, n_coef)` `float64` design and its column names.
+
+    Raises:
+        ValueError: If `tests_last` and the last term has one level: it adds no
+            column, so another term's would be tested instead.
     """
     cols = [np.ones(frame.height)]
     names = [INTERCEPT]
-    for term in _formula_terms(formula):
+    terms = _formula_terms(formula)
+    for term in terms:
         values = frame[term]
         if values.dtype.is_numeric():
             cols.append(values.cast(pl.Float64).to_numpy())
@@ -389,6 +398,11 @@ def _model_matrix(frame: pl.DataFrame, formula: str) -> tuple[np.ndarray, list[s
         if values.dtype == pl.Boolean:
             values = values.cast(pl.String).str.to_uppercase()
         codes, levels = _factor_codes(values, term)
+        if tests_last and term == terms[-1] and len(levels) < 2:
+            raise ValueError(
+                f"'{term}' has one level ({levels[0]}) here, so there is nothing to "
+                "compare. Pass `coef` to test another column."
+            )
         for k, level in enumerate(levels[1:], start=1):
             cols.append((codes == k).astype(np.float64))
             names.append(f"{term}{level}")
@@ -1221,7 +1235,7 @@ def _nebula(
             "No cells left after dropping missing design or subject values."
         )
 
-    mm, names = _model_matrix(obs, design)
+    mm, names = _model_matrix(obs, design, tests_last=coef is None and contrast is None)
     subject_codes, subjects = _factor_codes(
         _as_character(obs[subject_col]), subject_col
     )
@@ -1336,23 +1350,27 @@ def _nhood_csr(i: np.ndarray, j: np.ndarray, n_cells: int, n_nhoods: int) -> Csr
 
 @beartype(conf=_CONF)
 def _sample_design(
-    x: MiloR, design: str, design_df: pl.DataFrame, sample_col: str
+    x: MiloR,
+    design: str,
+    design_df: pl.DataFrame,
+    sample_col: str,
+    tests_last: bool,
 ) -> tuple[np.ndarray, list[str]]:
     """The design over the samples of `x`, rows in `x.samples` order.
 
     Raises:
         ValueError: If the design rows and the samples do not match.
     """
-    mm, names = _model_matrix(design_df, design)
     rows = _as_character(design_df[sample_col]).to_list()
     if len(rows) != len(x.samples):
         raise ValueError(
             f"Design matrix ({len(rows)}) and sample counts ({len(x.samples)}) "
             "dimensions don't match."
         )
+    if rows != list(x.samples) and not set(x.samples) <= set(rows):
+        raise ValueError("Sample names in counts and design matrix don't match.")
+    mm, names = _model_matrix(design_df, design, tests_last=tests_last)
     if rows != list(x.samples):
-        if not set(x.samples) <= set(rows):
-            raise ValueError("Sample names in counts and design matrix don't match.")
         warnings.warn("Reordering design matrix to match sample counts.", stacklevel=2)
         mm = mm[[rows.index(s) for s in x.samples]]
     return np.ascontiguousarray(mm), names
@@ -1554,7 +1572,9 @@ def test_nhoods(
         >>> milo = bv.de.test_nhoods(milo, "~ condition", design_df)
     """
     check_range("min_mean", min_mean, 0, None, False, True)
-    mm, names = _sample_design(x, design, design_df, sample_col)
+    mm, names = _sample_design(
+        x, design, design_df, sample_col, coef is None and contrast is None
+    )
     params = EdgerQlParams(
         norm_method="none" if norm_method == "logMS" else norm_method,
         filter=False,
@@ -2017,7 +2037,9 @@ def test_nhood_group_dge(
     Examples:
         >>> res = bv.de.test_nhood_group_dge(sc, milo, 0, "~ condition", design_df)
     """
-    mm, names = _sample_design(x, design, design_df, sample_col)
+    mm, names = _sample_design(
+        x, design, design_df, sample_col, coef is None and contrast is None
+    )
     return _group_dge(
         sc,
         x,
@@ -2096,7 +2118,9 @@ def de_nhoods(
     """
     check_range("min_cells_per_sample", min_cells_per_sample, 1, None, False, True)
     check_range("min_count", min_count, 0, None, False, True)
-    mm, names = _sample_design(x, design, design_df, sample_col)
+    mm, names = _sample_design(
+        x, design, design_df, sample_col, coef is None and contrast is None
+    )
     coefs, c = _tested(names, mm.shape[1], coef, contrast)
     rows, cols, index_cell = _milo_arrays(x)
     cells, codes = _milo_store_axis(x)
@@ -2261,7 +2285,9 @@ def test_proportions(
             how="left",
             maintain_order="left",
         )
-    mm, names = _model_matrix(sample_frame, design)
+    mm, names = _model_matrix(
+        sample_frame, design, tests_last=coef is None and contrast is None
+    )
 
     if denominator_col is None:
         total = table.sum(axis=0)
