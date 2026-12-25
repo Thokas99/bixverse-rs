@@ -21,8 +21,10 @@ use bixverse_core::core::math::vector_helpers::mean_sd_f64;
 use bixverse_core::errors::CoreErrors;
 use bixverse_sc_data::store::chunk::norm_value;
 
+use crate::mc_generation::hdwgcna_prep::check_cells;
 use crate::prelude::*;
 use crate::sc_batch_correction::harmony_v2::{HarmonyParamsV2, harmony_v2};
+use crate::sc_processing::utils_doublets::CELL_SCAN_BLOCK;
 
 /// Unassigned gene.
 const NONE: u32 = u32::MAX;
@@ -101,45 +103,6 @@ fn check_positive_finite(name: &str, value: f64) -> Result<(), ScErrors> {
 //////////////////////
 // Shared streaming //
 //////////////////////
-
-/// Cells visited by a pass: the first `n` of the store, or an explicit list.
-#[derive(Clone, Copy)]
-enum Cells<'a> {
-    /// Store cells `0..n`, without an index list.
-    All(usize),
-    /// Store indices in visiting order.
-    Subset(&'a [usize]),
-}
-
-impl Cells<'_> {
-    /// Number of visited cells.
-    ///
-    /// ### Returns
-    ///
-    /// The count of cells the pass visits.
-    fn len(&self) -> usize {
-        match self {
-            Cells::All(n) => *n,
-            Cells::Subset(cells) => cells.len(),
-        }
-    }
-
-    /// Store index of the i-th visited cell.
-    ///
-    /// ### Params
-    ///
-    /// * `i` - Position in visiting order, below [`Self::len`]
-    ///
-    /// ### Returns
-    ///
-    /// The cell's index on the store's cell axis.
-    fn at(&self, i: usize) -> usize {
-        match self {
-            Cells::All(_) => i,
-            Cells::Subset(cells) => cells[i],
-        }
-    }
-}
 
 /// Gene -> slot map, slots numbered module by module.
 struct Layout {
@@ -239,15 +202,16 @@ fn data_entries<S: SingleCellReading>(
 /// Parallel sum over cells of a flat `f64` accumulator, one accumulator per chunk.
 ///
 /// The cells are cut into the contiguous ranges of [`thread_chunks`], each folded sequentially into
-/// its own accumulator, and the accumulators are added in place as they complete. At most
-/// `thread_chunks(n).len()` accumulators are alive at any time, which is what the memory budget of
-/// `single_cell_module_eigengenes` counts. (A rayon `fold` creates one per work split, which is
-/// not bounded by the thread count.)
+/// its own accumulator, and the accumulators are then added in chunk order, so the sum is the same
+/// bits for the same thread count. At most `thread_chunks(n).len()` accumulators are alive at any
+/// time, which is what the memory budget of `single_cell_module_eigengenes` counts. (A rayon `fold`
+/// creates one per work split, which is not bounded by the thread count.) Each chunk announces its
+/// cells to the store in blocks of [`CELL_SCAN_BLOCK`] before reading them.
 ///
 /// ### Params
 ///
 /// * `reader` - Cell-major raw counts
-/// * `cells` - Cells to visit
+/// * `cells` - Store indices of the cells to visit, in visiting order
 /// * `slot` - Slot of every gene, `NONE` to skip it
 /// * `target_size` - `scale.factor` of `NormalizeData`
 /// * `acc_len` - Length of the accumulator, zero-initialised
@@ -258,29 +222,36 @@ fn data_entries<S: SingleCellReading>(
 /// The summed accumulator.
 fn fold_cells<S: SingleCellReading>(
     reader: &S,
-    cells: Cells<'_>,
+    cells: &[usize],
     slot: &[u32],
     target_size: f64,
     acc_len: usize,
     step: impl Fn(&mut [f64], usize, &[(u32, f64)]) + Sync,
 ) -> Result<Vec<f64>, ScErrors> {
-    thread_chunks(cells.len())
+    let accumulators = thread_chunks(cells.len())
         .into_par_iter()
         .map(|(start, end)| {
             let mut acc = vec![0.0; acc_len];
             let mut entries = Vec::new();
-            for i in start..end {
-                data_entries(reader, cells.at(i), slot, target_size, &mut entries)?;
-                step(&mut acc, i, &entries);
+            let mut i = start;
+            for block in cells[start..end].chunks(CELL_SCAN_BLOCK) {
+                reader.prefetch_cells(block);
+                for &cell in block {
+                    data_entries(reader, cell, slot, target_size, &mut entries)?;
+                    step(&mut acc, i, &entries);
+                    i += 1;
+                }
             }
             Ok::<_, ScErrors>(acc)
         })
-        .reduce_with(|a, b| {
-            let (mut a, b) = (a?, b?);
-            a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
-            Ok(a)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(accumulators
+        .into_iter()
+        .reduce(|mut total, acc| {
+            total.iter_mut().zip(&acc).for_each(|(t, a)| *t += a);
+            total
         })
-        .unwrap_or_else(|| Ok(vec![0.0; acc_len]))
+        .unwrap_or_else(|| vec![0.0; acc_len]))
 }
 
 /// Length of the packed lower triangle of an `m x m` matrix.
@@ -342,14 +313,16 @@ fn gram_blocks(sizes: &[usize], block_elements: usize) -> Vec<GramBlock> {
 
 /// Lower triangle of `sum_cells shift shift'` per module, and `sum_cells shift` per gene.
 ///
-/// The cells go through in tiles of [`GRAM_TILE_CELLS`]: a tile is read and shifted in parallel,
-/// then every block of rows of every cross-product is updated by one task from all cells of the
-/// tile. Each entry of the result is therefore a sum over the cells in store order, whatever the
-/// thread count, and the cross-products exist once, not once per thread.
+/// The cells go through in tiles of [`GRAM_TILE_CELLS`], announced to the store in blocks of
+/// [`CELL_SCAN_BLOCK`]: a tile is read and shifted in parallel, then every block of rows of every
+/// cross-product is updated by one task from all cells of the tile. Each entry of the result is
+/// therefore a sum over the cells in visiting order, whatever the thread count, and the
+/// cross-products exist once, not once per thread.
 ///
 /// ### Params
 ///
 /// * `reader` - Cell-major raw counts
+/// * `cells` - Store indices of the cells to visit, in visiting order
 /// * `layout` - Slot of every gene and the module of every slot
 /// * `sizes` - Genes of every module
 /// * `target_size` - `scale.factor` of `NormalizeData`
@@ -361,64 +334,68 @@ fn gram_blocks(sizes: &[usize], block_elements: usize) -> Vec<GramBlock> {
 /// The packed lower triangles, one vector per module, and the shift totals per slot.
 fn cross_products<S: SingleCellReading>(
     reader: &S,
+    cells: &[usize],
     layout: &Layout,
     sizes: &[usize],
     target_size: f64,
     shift: impl Fn(u32, f64) -> f64 + Sync,
     block_elements: usize,
 ) -> Result<(Vec<Vec<f64>>, Vec<f64>), ScErrors> {
-    let n_cells = reader.dims().total_cells;
     let blocks = gram_blocks(sizes, block_elements);
     let mut grams: Vec<Vec<f64>> = sizes.iter().map(|&m| vec![0.0; packed_len(m)]).collect();
     let mut total = vec![0.0; layout.module_of.len()];
-    let mut tile: Vec<Vec<(u32, f64)>> = vec![Vec::new(); GRAM_TILE_CELLS.min(n_cells)];
-    for first_cell in (0..n_cells).step_by(GRAM_TILE_CELLS) {
-        let n = GRAM_TILE_CELLS.min(n_cells - first_cell);
-        tile[..n].par_iter_mut().enumerate().try_for_each(
-            |(i, entries)| -> Result<(), ScErrors> {
-                data_entries(reader, first_cell + i, &layout.slot, target_size, entries)?;
-                entries.iter_mut().for_each(|e| e.1 = shift(e.0, e.1));
-                Ok(())
-            },
-        )?;
-        // One disjoint slice of the cross-products and the totals per block.
-        let mut gram_rest: Vec<&mut [f64]> = grams.iter_mut().map(Vec::as_mut_slice).collect();
-        let mut total_rest = total.as_mut_slice();
-        let mut jobs = Vec::with_capacity(blocks.len());
-        for block in &blocks {
-            let elements = packed_len(block.rows.end) - packed_len(block.rows.start);
-            let (gram, rest) = std::mem::take(&mut gram_rest[block.module]).split_at_mut(elements);
-            gram_rest[block.module] = rest;
-            let (totals, rest) = std::mem::take(&mut total_rest).split_at_mut(block.rows.len());
-            total_rest = rest;
-            jobs.push((block, gram, totals));
-        }
-        let tile = &tile[..n];
-        jobs.into_par_iter().for_each(|(block, gram, totals)| {
-            let offset = layout.start[block.module];
-            let slot_range =
-                |rows: &Range<usize>| (offset + rows.start) as u32..(offset + rows.end) as u32;
-            let module_slots = slot_range(&(0..sizes[block.module]));
-            let block_slots = slot_range(&block.rows);
-            let base = packed_len(block.rows.start);
-            for entries in tile {
-                // the cell's entries of this module, then of this block's rows
-                let lo = entries.partition_point(|e| e.0 < module_slots.start);
-                let hi = entries.partition_point(|e| e.0 < module_slots.end);
-                let run = &entries[lo..hi];
-                let from = run.partition_point(|e| e.0 < block_slots.start);
-                let to = run.partition_point(|e| e.0 < block_slots.end);
-                for i in from..to {
-                    let (a, sa) = run[i];
-                    let local = a as usize - offset;
-                    totals[local - block.rows.start] += sa;
-                    let row = &mut gram[packed_len(local) - base..][..=local];
-                    for &(b, sb) in &run[..=i] {
-                        row[b as usize - offset] += sa * sb;
+    let mut tile: Vec<Vec<(u32, f64)>> = vec![Vec::new(); GRAM_TILE_CELLS.min(cells.len())];
+    for scan in cells.chunks(CELL_SCAN_BLOCK) {
+        reader.prefetch_cells(scan);
+        for tile_cells in scan.chunks(GRAM_TILE_CELLS) {
+            let n = tile_cells.len();
+            tile[..n].par_iter_mut().zip(tile_cells).try_for_each(
+                |(entries, &cell)| -> Result<(), ScErrors> {
+                    data_entries(reader, cell, &layout.slot, target_size, entries)?;
+                    entries.iter_mut().for_each(|e| e.1 = shift(e.0, e.1));
+                    Ok(())
+                },
+            )?;
+            // One disjoint slice of the cross-products and the totals per block.
+            let mut gram_rest: Vec<&mut [f64]> = grams.iter_mut().map(Vec::as_mut_slice).collect();
+            let mut total_rest = total.as_mut_slice();
+            let mut jobs = Vec::with_capacity(blocks.len());
+            for block in &blocks {
+                let elements = packed_len(block.rows.end) - packed_len(block.rows.start);
+                let (gram, rest) =
+                    std::mem::take(&mut gram_rest[block.module]).split_at_mut(elements);
+                gram_rest[block.module] = rest;
+                let (totals, rest) = std::mem::take(&mut total_rest).split_at_mut(block.rows.len());
+                total_rest = rest;
+                jobs.push((block, gram, totals));
+            }
+            let tile = &tile[..n];
+            jobs.into_par_iter().for_each(|(block, gram, totals)| {
+                let offset = layout.start[block.module];
+                let slot_range =
+                    |rows: &Range<usize>| (offset + rows.start) as u32..(offset + rows.end) as u32;
+                let module_slots = slot_range(&(0..sizes[block.module]));
+                let block_slots = slot_range(&block.rows);
+                let base = packed_len(block.rows.start);
+                for entries in tile {
+                    // the cell's entries of this module, then of this block's rows
+                    let lo = entries.partition_point(|e| e.0 < module_slots.start);
+                    let hi = entries.partition_point(|e| e.0 < module_slots.end);
+                    let run = &entries[lo..hi];
+                    let from = run.partition_point(|e| e.0 < block_slots.start);
+                    let to = run.partition_point(|e| e.0 < block_slots.end);
+                    for i in from..to {
+                        let (a, sa) = run[i];
+                        let local = a as usize - offset;
+                        totals[local - block.rows.start] += sa;
+                        let row = &mut gram[packed_len(local) - base..][..=local];
+                        for &(b, sb) in &run[..=i] {
+                            row[b as usize - offset] += sa * sb;
+                        }
                     }
                 }
-            }
-        });
+            });
+        }
     }
     Ok((grams, total))
 }
@@ -434,7 +411,7 @@ fn cross_products<S: SingleCellReading>(
 /// ### Params
 ///
 /// * `gene_sets` - Gene indices of every programme
-/// * `n_cells` - Cells of the store
+/// * `n_cells` - Kept cells
 ///
 /// ### Returns
 ///
@@ -465,7 +442,7 @@ fn cross_product_bytes(gene_sets: &[Vec<usize>], n_cells: usize) -> usize {
 ///
 /// ### Fields
 ///
-/// * `labels` - One label vector per variable, each of length `n_cells` in store cell order. Values are level indices below `n_cells` (gaps are allowed, a hash or an id is not: Harmony sizes its tables by the largest label) with at least two levels used
+/// * `labels` - One label vector per variable, each with one entry per kept cell, in the order of `cells_to_keep`. Values are level indices below `n_cells` (gaps are allowed, a hash or an id is not: Harmony sizes its tables by the largest label) with at least two levels used
 /// * `params` - Harmony parameters, passed to [`harmony_v2`] unchanged. `None` takes the defaults with `k = min(round(n_cells / 30), 100)` (floor 1), as `RunHarmony` does; a given value is used as is, `k` included, so `HarmonyParamsV2::default()` (`k = 100`) fails on fewer than 100 cells. `k` of 0 is an error
 /// * `seed` - Harmony seed; module `p` runs with `seed + p`
 pub struct BatchCorrection<'a> {
@@ -477,7 +454,7 @@ pub struct BatchCorrection<'a> {
     pub seed: u32,
 }
 
-/// Module eigengenes of every cell, with the Harmony-corrected ones when batches were given.
+/// Module eigengenes of every kept cell, with the Harmony-corrected ones when batches were given.
 ///
 /// ### Fields
 ///
@@ -495,7 +472,8 @@ pub struct ModuleEigengenes {
 
 impl ModuleEigengenes {
     /// The eigengenes kME, reassignment and hubs use: the corrected ones when they exist, as
-    /// hdWGCNA does (`ModuleConnectivity(harmonized = TRUE)`).
+    /// hdWGCNA does (`ModuleConnectivity(harmonized = TRUE)`). Column 0 is grey, which has no kME:
+    /// pass `subcols(1, ..)` to [`kme_from_store`].
     ///
     /// ### Returns
     ///
@@ -526,7 +504,7 @@ fn default_harmony_k(n_cells: usize) -> usize {
 /// ### Params
 ///
 /// * `batch` - The batch variables and Harmony settings
-/// * `n_cells` - Cells of the store
+/// * `n_cells` - Kept cells
 ///
 /// ### Returns
 ///
@@ -570,7 +548,11 @@ fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErro
     Ok(())
 }
 
-/// Module eigengenes of every cell, `ModuleEigengenes` of hdWGCNA with optional `group.by.vars`.
+/// Module eigengenes of every kept cell, `ModuleEigengenes` of hdWGCNA with optional `group.by.vars`.
+///
+/// Only `cells_to_keep` take part: the filtered cells of the store stay out of the scaling, the PCA
+/// and Harmony, and every row of the output belongs to the cell at the same position in
+/// `cells_to_keep`.
 ///
 /// Per gene set the `data` layer (`ln(1 + x / total * target_size)`, the total over all genes) is
 /// centred, scaled by the sample sd and clipped above at `scale_max` (Seurat `ScaleData`, no lower
@@ -585,16 +567,17 @@ fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErro
 /// cell without counts counts as all zeros. An empty gene set gives a zero column, so columns stay
 /// aligned with `gene_sets`. The gene sets must not overlap.
 ///
-/// hdWGCNA computes an eigengene for every level of the module factor, grey included, and its
-/// kME table has a `kME_grey` column, so the grey set is expected in `gene_sets`. A caller that
-/// does not need it passes an empty set in its place: that costs nothing and gives a zero column (and,
-/// from [`kme_from_store`], a zero `kME_grey`), while the other columns, reassignment and hubs stay
-/// as they are. With the sets of `module_gene_sets`: `sets[0].clear();`
+/// hdWGCNA computes an eigengene for every level of the module factor, grey included, so the grey
+/// set is expected in `gene_sets`. Grey has no kME, though: pass the columns after the first to
+/// [`kme_from_store`] and column `k - 1` of its result is programme `k`, as `reassign_modules` and
+/// `hub_genes` read it. A caller that does not need the grey eigengene passes an empty set in its
+/// place: that costs nothing and gives a zero column, while the other columns, reassignment and
+/// hubs stay as they are. With the sets of `module_gene_sets`: `sets[0].clear();`
 ///
-/// Results are reproducible to rounding, not bit for bit: the per-chunk f64 moments merge in a
-/// thread-count dependent order (relative differences near 1e-14); the cross-products themselves
-/// are summed in store order and do not depend on the threads. A module whose genes are all
-/// constant has an eigengene of rounding noise, about 1e-15 in absolute value.
+/// Without batch correction the same call on the same thread count returns the same bits: the per-chunk f64 moments merge
+/// in chunk order and the cross-products are summed in visiting order. Another thread count
+/// changes the chunking and with it the rounding (relative differences near 1e-14). A module whose
+/// genes are all constant has an eigengene of rounding noise, about 1e-15 in absolute value.
 ///
 /// Memory: the cross-product pass keeps the packed lower triangle `m (m + 1) / 2` of every module
 /// once (not per thread) and, per module in turn, a dense `m x m` copy and its eigenvectors, so
@@ -608,6 +591,7 @@ fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErro
 /// ### Params
 ///
 /// * `reader` - Cell-major raw counts
+/// * `cells_to_keep` - Distinct store indices of the cells that passed QC, at least two
 /// * `gene_sets` - Gene indices of every programme, grey included; see `module_gene_sets`
 /// * `target_size` - `scale.factor` of `NormalizeData`
 /// * `scale_max` - `scale.max` of `ScaleData`, `10` by default in Seurat
@@ -629,9 +613,10 @@ fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErro
 ///
 /// ### Returns
 ///
-/// [`ModuleEigengenes`], columns in the order of `gene_sets`.
+/// [`ModuleEigengenes`], rows in the order of `cells_to_keep`, columns in the order of `gene_sets`.
 pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     reader: &S,
+    cells_to_keep: &[usize],
     gene_sets: &[Vec<usize>],
     target_size: f64,
     scale_max: f64,
@@ -639,12 +624,13 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     batch: Option<&BatchCorrection<'_>>,
 ) -> Result<ModuleEigengenes, ScErrors> {
     let dims = reader.dims();
-    let n_cells = dims.total_cells;
+    let n_cells = cells_to_keep.len();
     if n_cells < 2 {
         return Err(
             CoreErrors::InvalidArgument("eigengenes need at least two cells".to_owned()).into(),
         );
     }
+    check_cells(cells_to_keep, dims.total_cells)?;
     check_positive_finite("target_size", target_size)?;
     // +inf is allowed: it switches the clip off
     if scale_max.is_nan() || scale_max <= 0.0 {
@@ -708,7 +694,7 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     // Pass 1: moments of the data layer. Zeros add nothing, so sparse sums are exact.
     let moments = fold_cells(
         reader,
-        Cells::All(n_cells),
+        cells_to_keep,
         &layout.slot,
         target_size,
         2 * n_slots,
@@ -743,6 +729,7 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     let sizes: Vec<usize> = layout.start.windows(2).map(|w| w[1] - w[0]).collect();
     let (mut grams, total_shift) = cross_products(
         reader,
+        cells_to_keep,
         &layout,
         &sizes,
         target_size,
@@ -819,28 +806,34 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
         let base = row_start[group.start];
         let width = row_start[group.end] - base;
         let mut rows = vec![0.0; n_cells * width];
-        rows.par_chunks_mut(width.max(1))
-            .enumerate()
-            .try_for_each_init(Vec::new, |entries, (cell, row)| -> Result<(), ScErrors> {
-                data_entries(reader, cell, &layout.slot, target_size, entries)?;
-                for p in group.clone() {
-                    let at = row_start[p] - base;
-                    row[at..at + n_pcs[p]].copy_from_slice(&constant[p]);
-                }
-                for &(j, x) in entries.iter() {
-                    let module = layout.module_of[j as usize] as usize;
-                    if !group.contains(&module) {
-                        continue;
+        // Blocks go in order so each can be announced to the store; the cells of a block in parallel.
+        let blocks = cells_to_keep.chunks(CELL_SCAN_BLOCK);
+        for (block, block_rows) in blocks.zip(rows.chunks_mut(width.max(1) * CELL_SCAN_BLOCK)) {
+            reader.prefetch_cells(block);
+            block_rows
+                .par_chunks_mut(width)
+                .zip(block)
+                .try_for_each_init(Vec::new, |entries, (row, &cell)| -> Result<(), ScErrors> {
+                    data_entries(reader, cell, &layout.slot, target_size, entries)?;
+                    for p in group.clone() {
+                        let at = row_start[p] - base;
+                        row[at..at + n_pcs[p]].copy_from_slice(&constant[p]);
                     }
-                    let at = row_start[module] - base;
-                    let s = shift(j, x);
-                    for k in 0..n_pcs[module] {
-                        row[at + k] += s * loading[k][j as usize];
+                    for &(j, x) in entries.iter() {
+                        let module = layout.module_of[j as usize] as usize;
+                        if !group.contains(&module) {
+                            continue;
+                        }
+                        let at = row_start[module] - base;
+                        let s = shift(j, x);
+                        for k in 0..n_pcs[module] {
+                            row[at + k] += s * loading[k][j as usize];
+                        }
+                        row[at + n_pcs[module]] += x / sizes[module] as f64;
                     }
-                    row[at + n_pcs[module]] += x / sizes[module] as f64;
-                }
-                Ok(())
-            })?;
+                    Ok(())
+                })?;
+        }
         for p in group {
             let at = row_start[p] - base;
             let me = |c: usize| rows[c * width + at];
@@ -907,7 +900,9 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
 ///
 /// * `reader` - Cell-major raw counts
 /// * `cells` - Distinct store indices of the cells to correlate over
-/// * `eigengenes` - `cells.len()` x programmes, row i belonging to `cells[i]`
+/// * `eigengenes` - `cells.len()` x programmes, row i belonging to `cells[i]`. Without grey (the
+///   columns after the first) the result is what `reassign_modules` and `hub_genes` read: column
+///   `k - 1` is programme `k`
 /// * `genes` - Distinct gene indices to return, in output row order
 /// * `target_size` - `scale.factor` of `NormalizeData`
 ///
@@ -935,14 +930,7 @@ pub fn kme_from_store<S: SingleCellReading>(
         return Err(CoreErrors::InvalidArgument("kME needs at least two cells".to_owned()).into());
     }
     check_positive_finite("target_size", target_size)?;
-    let mut seen = vec![false; dims.total_cells];
-    for &c in cells.iter().filter(|&&c| c < dims.total_cells) {
-        if std::mem::replace(&mut seen[c], true) {
-            return Err(
-                CoreErrors::InvalidArgument(format!("cell {c} is listed more than once")).into(),
-            );
-        }
-    }
+    check_cells(cells, dims.total_cells)?;
     if let Some((c, q)) = (0..n_cells)
         .flat_map(|c| (0..eigengenes.ncols()).map(move |q| (c, q)))
         .find(|&(c, q)| !eigengenes[(c, q)].is_finite())
@@ -950,13 +938,6 @@ pub fn kme_from_store<S: SingleCellReading>(
         return Err(CoreErrors::InvalidArgument(format!(
             "eigengene {q} is not finite at row {c}: {}",
             eigengenes[(c, q)]
-        ))
-        .into());
-    }
-    if let Some(&c) = cells.iter().find(|&&c| c >= dims.total_cells) {
-        return Err(CoreErrors::InvalidArgument(format!(
-            "cell index {c} is out of range for {} cells",
-            dims.total_cells
         ))
         .into());
     }
@@ -978,7 +959,7 @@ pub fn kme_from_store<S: SingleCellReading>(
     // Accumulator: sum, sum of squares, then the gene x eigengene cross-products.
     let acc = fold_cells(
         reader,
-        Cells::Subset(cells),
+        cells,
         &layout.slot,
         target_size,
         k * (2 + p),
@@ -1042,15 +1023,31 @@ mod tests {
         (values, indices, indptr)
     }
 
+    /// Cell-major buffers of `n_cells` cells that each hold one count of every gene.
+    ///
+    /// ### Params
+    ///
+    /// * `n_cells` - Number of cells
+    /// * `n_genes` - Number of genes
+    ///
+    /// ### Returns
+    ///
+    /// `(values, indices, indptr)` of the CSR matrix.
+    fn unit_counts(n_cells: usize, n_genes: usize) -> (Vec<u32>, Vec<u32>, Vec<usize>) {
+        (
+            vec![1; n_cells * n_genes],
+            (0..n_cells).flat_map(|_| 0..n_genes as u32).collect(),
+            (0..=n_cells).map(|c| c * n_genes).collect(),
+        )
+    }
+
     /// The fold creates one accumulator per chunk, never one per rayon work split, so the memory
     /// budget that counts `threads` accumulators holds. The step marks every accumulator it first
-    /// touches in its second slot, and the in-place sum of the marks is the number created.
+    /// touches in its second slot, and the sum of the marks is the number created.
     #[test]
     fn test_fold_cells_creates_at_most_one_accumulator_per_thread() {
         let (n_cells, n_genes, n_threads) = (4000usize, 3usize, 4usize);
-        let values = vec![1u32; n_cells * n_genes];
-        let indices: Vec<u32> = (0..n_cells).flat_map(|_| 0..n_genes as u32).collect();
-        let indptr: Vec<usize> = (0..=n_cells).map(|c| c * n_genes).collect();
+        let (values, indices, indptr) = unit_counts(n_cells, n_genes);
         let counts = InMemoryCounts::new(
             &values,
             &indices,
@@ -1062,25 +1059,19 @@ mod tests {
         )
         .unwrap();
         let slot: Vec<u32> = (0..n_genes as u32).collect();
+        let cells: Vec<usize> = (0..n_cells).collect();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(n_threads)
             .build()
             .unwrap();
         let total = pool
             .install(|| {
-                fold_cells(
-                    &counts.cells(),
-                    Cells::All(n_cells),
-                    &slot,
-                    1e4,
-                    2,
-                    |acc, _, entries| {
-                        if acc[1] == 0.0 {
-                            acc[1] = 1.0;
-                        }
-                        acc[0] += entries.len() as f64;
-                    },
-                )
+                fold_cells(&counts.cells(), &cells, &slot, 1e4, 2, |acc, _, entries| {
+                    if acc[1] == 0.0 {
+                        acc[1] = 1.0;
+                    }
+                    acc[0] += entries.len() as f64;
+                })
             })
             .unwrap();
         assert_eq!(
@@ -1095,8 +1086,77 @@ mod tests {
         );
     }
 
-    /// The cross-products and shift totals equal a sequential sum over the cells in store order,
-    /// exactly, whatever the block size and across tile boundaries (600 cells are three tiles).
+    /// The position handed to `step` counts across scan blocks: on one thread, 2.5 blocks of cells
+    /// visit every position exactly once.
+    #[test]
+    fn test_fold_cells_visits_every_position_once_across_blocks() {
+        let (n_cells, n_genes) = (CELL_SCAN_BLOCK * 5 / 2, 1usize);
+        let (values, indices, indptr) = unit_counts(n_cells, n_genes);
+        let counts = InMemoryCounts::new(
+            &values,
+            &indices,
+            indptr,
+            true,
+            (n_cells, n_genes),
+            NormLayer::Derived { target_size: 1e4 },
+            None,
+        )
+        .unwrap();
+        let cells: Vec<usize> = (0..n_cells).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let visits = pool.install(|| {
+            fold_cells(&counts.cells(), &cells, &[0], 1e4, n_cells, |acc, i, _| {
+                acc[i] += 1.0;
+            })
+            .unwrap()
+        });
+        assert!(visits.iter().all(|&v| v == 1.0));
+    }
+
+    /// The chunk accumulators are added in chunk order, whatever order rayon finishes them in.
+    /// The four chunk sums `1e16, 1, -1e16, 1` give 1 added left to right and 0 in any other
+    /// grouping, so a tree-shaped merge shows up.
+    #[test]
+    fn test_fold_cells_adds_chunk_sums_in_chunk_order() {
+        let (n_cells, n_genes, n_threads) = (4000usize, 1usize, 4usize);
+        let (values, indices, indptr) = unit_counts(n_cells, n_genes);
+        let counts = InMemoryCounts::new(
+            &values,
+            &indices,
+            indptr,
+            true,
+            (n_cells, n_genes),
+            NormLayer::Derived { target_size: 1e4 },
+            None,
+        )
+        .unwrap();
+        let cells: Vec<usize> = (0..n_cells).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(n_threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            assert_eq!(thread_chunks(n_cells).len(), n_threads);
+            let total = fold_cells(&counts.cells(), &cells, &[0], 1e4, 1, |acc, i, _| {
+                acc[0] += match i {
+                    0 => 1e16,
+                    1000 => 1.0,
+                    2000 => -1e16,
+                    3000 => 1.0,
+                    _ => 0.0,
+                };
+            })
+            .unwrap();
+            assert_eq!(total[0], 1.0);
+        });
+    }
+
+    /// The cross-products and shift totals equal a sequential sum over the cells in visiting order,
+    /// exactly, whatever the block size and across tile boundaries (about 514 cells are three
+    /// tiles).
     #[test]
     fn test_cross_products_match_a_sequential_sum_for_any_block_size() {
         let (n_cells, n_genes) = (600usize, 40usize);
@@ -1112,6 +1172,8 @@ mod tests {
         )
         .unwrap();
         let reader = counts.cells();
+        // reversed and without every seventh cell: the sum follows the visiting order
+        let cells: Vec<usize> = (0..n_cells).rev().filter(|c| c % 7 != 0).collect();
         // two modules and five genes outside both
         let sets = vec![(0..20).collect::<Vec<_>>(), (20..35).collect::<Vec<_>>()];
         let layout = Layout::new(&sets, n_genes).unwrap();
@@ -1122,7 +1184,7 @@ mod tests {
             vec![0.0; 35],
         );
         let mut entries = Vec::new();
-        for cell in 0..n_cells {
+        for &cell in &cells {
             data_entries(&reader, cell, &layout.slot, 1e4, &mut entries).unwrap();
             for (i, &(a, x)) in entries.iter().enumerate() {
                 let module = layout.module_of[a as usize] as usize;
@@ -1140,7 +1202,8 @@ mod tests {
         }
         for block_elements in [1, 7, 64, usize::MAX] {
             let (grams, total) =
-                cross_products(&reader, &layout, &sizes, 1e4, shift, block_elements).unwrap();
+                cross_products(&reader, &cells, &layout, &sizes, 1e4, shift, block_elements)
+                    .unwrap();
             assert!(grams == expected, "block size {block_elements}");
             assert!(
                 total == expected_total,

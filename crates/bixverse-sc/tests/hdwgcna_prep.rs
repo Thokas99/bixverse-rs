@@ -4,12 +4,14 @@
 //! metacells at random, so the fixture stores R's windows and what R computed from them; the
 //! stages are checked one by one on that shared input.
 
+use bixverse_methods::methods::coremo::intersection_size_sorted;
 use bixverse_sc::mc_generation::cell_aggregation_utils::aggregate_meta_cells;
 use bixverse_sc::mc_generation::hdwgcna_prep::*;
 use bixverse_sc::prelude::*;
 use bixverse_sc::sc_processing::knn::{KnnParams, build_nn_map, generate_knn_with_dist};
 use bixverse_sc_data::store::in_memory::*;
 use faer::Mat;
+use rayon::prelude::*;
 use tempfile::NamedTempFile;
 
 #[allow(dead_code, clippy::excessive_precision, clippy::large_const_arrays)]
@@ -132,10 +134,53 @@ impl Toy {
     }
 }
 
+/// Largest number of cells shared by two windows.
+///
+/// ### Params
+///
+/// * `windows` - Cells of every metacell
+///
+/// ### Returns
+///
+/// The largest pairwise intersection, `0` for fewer than two windows.
+fn max_pairwise_overlap(windows: &[Vec<usize>]) -> usize {
+    let sorted: Vec<Vec<usize>> = windows
+        .iter()
+        .map(|w| {
+            let mut w = w.clone();
+            w.sort_unstable();
+            w
+        })
+        .collect();
+    sorted
+        .par_iter()
+        .enumerate()
+        .map(|(i, a)| {
+            sorted[i + 1..]
+                .iter()
+                .map(|b| intersection_size_sorted(a, b))
+                .max()
+                .unwrap_or(0)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Every cell of the toy, as when no cell failed QC.
+fn every_cell(t: &Toy) -> Vec<usize> {
+    (0..t.cell_type.len()).collect()
+}
+
 #[test]
 fn test_gene_selection_matches_setup_for_wgcna() {
     let t = toy();
-    let genes = select_genes_by_fraction(&t.counts().cells(), &t.cell_type, fx::FRACTION).unwrap();
+    let genes = select_genes_by_fraction(
+        &t.counts().cells(),
+        &every_cell(&t),
+        &t.cell_type,
+        fx::FRACTION,
+    )
+    .unwrap();
     assert_eq!(genes, fx::SELECTED_GENES.to_vec());
 }
 
@@ -144,11 +189,13 @@ fn test_gene_selection_rounds_half_to_even_like_r() {
     // one group of 90 cells: the threshold 0.05 * 90 = 4.5 rounds to 4 in R, 5 away from zero
     let t = toy();
     let only_a: Vec<usize> = t.cell_type.iter().map(|&c| usize::from(c != 0)).collect();
-    let genes = select_genes_by_fraction(&t.counts().cells(), &only_a[..90], fx::FRACTION);
-    assert!(
-        genes.is_err(),
-        "group labels must cover every cell of the reader"
+    let genes = select_genes_by_fraction(
+        &t.counts().cells(),
+        &every_cell(&t),
+        &only_a[..90],
+        fx::FRACTION,
     );
+    assert!(genes.is_err(), "group labels must cover every kept cell");
     let reader_a = {
         let n = 90;
         InMemoryCounts::new(
@@ -164,7 +211,9 @@ fn test_gene_selection_rounds_half_to_even_like_r() {
         )
         .unwrap()
     };
-    let genes = select_genes_by_fraction(&reader_a.cells(), &vec![0; 90], fx::FRACTION).unwrap();
+    let first_90: Vec<usize> = (0..90).collect();
+    let genes =
+        select_genes_by_fraction(&reader_a.cells(), &first_90, &vec![0; 90], fx::FRACTION).unwrap();
     assert_eq!(genes, fx::SELECTED_GENES_A_ONLY.to_vec());
 }
 
@@ -279,7 +328,7 @@ fn test_metacell_selection_respects_groups_and_overlap() {
         ..MetacellParams::default()
     };
     let path = store.path().to_str().unwrap();
-    let mc = build_metacells(path, t.embedding.as_ref(), &group, &params).unwrap();
+    let mc = build_metacells(path, &every_cell(&t), t.embedding.as_ref(), &group, &params).unwrap();
     assert_eq!(mc.windows.len(), mc.group.len());
     assert_eq!(mc.aggregated.shape, (mc.windows.len(), N_GENES));
     for g in 0..6 {
@@ -301,7 +350,8 @@ fn test_metacell_selection_respects_groups_and_overlap() {
             assert_eq!(w, &knn[centre]);
         }
     }
-    let again = build_metacells(path, t.embedding.as_ref(), &group, &params).unwrap();
+    let again =
+        build_metacells(path, &every_cell(&t), t.embedding.as_ref(), &group, &params).unwrap();
     assert_eq!(again.windows, mc.windows, "same seed, same metacells");
 }
 
@@ -320,7 +370,7 @@ fn test_metacells_below_min_cells_are_dropped() {
         ..MetacellParams::default()
     };
     let path = store.path().to_str().unwrap();
-    let mc = build_metacells(path, t.embedding.as_ref(), &group, &params).unwrap();
+    let mc = build_metacells(path, &every_cell(&t), t.embedding.as_ref(), &group, &params).unwrap();
     assert!(
         !mc.group.contains(&0) && !mc.group.contains(&1),
         "A has 45 cells per sample"
@@ -349,11 +399,17 @@ fn test_gene_selection_rejects_bad_fraction_and_labels() {
     let t = toy();
     let counts = t.counts();
     for fraction in [-0.1, 1.1, f64::NAN] {
-        let res = select_genes_by_fraction(&counts.cells(), &t.cell_type, fraction);
+        let res =
+            select_genes_by_fraction(&counts.cells(), &every_cell(&t), &t.cell_type, fraction);
         assert!(invalid_argument(res).contains("fraction"), "{fraction}");
     }
     let n = t.cell_type.len() - 1;
-    let res = select_genes_by_fraction(&counts.cells(), &t.cell_type[..n], fx::FRACTION);
+    let res = select_genes_by_fraction(
+        &counts.cells(),
+        &every_cell(&t),
+        &t.cell_type[..n],
+        fx::FRACTION,
+    );
     assert!(invalid_argument(res).contains("group_of_cell has"));
 }
 
@@ -367,7 +423,13 @@ fn test_metacells_reject_k_below_two() {
             k,
             ..MetacellParams::default()
         };
-        let res = build_metacells(path, t.embedding.as_ref(), &t.group(), &params);
+        let res = build_metacells(
+            path,
+            &every_cell(&t),
+            t.embedding.as_ref(),
+            &t.group(),
+            &params,
+        );
         assert!(invalid_argument(res).contains("k of at least two"), "{k}");
     }
 }
@@ -383,28 +445,52 @@ fn test_metacells_reject_a_group_smaller_than_k() {
         min_cells: 0,
         ..MetacellParams::default()
     };
-    let res = build_metacells(path, t.embedding.as_ref(), &t.group(), &params);
+    let res = build_metacells(
+        path,
+        &every_cell(&t),
+        t.embedding.as_ref(),
+        &t.group(),
+        &params,
+    );
     assert!(invalid_argument(res).contains("group of 45 cells"));
 }
 
 #[test]
-fn test_metacells_check_the_embedding_against_the_store() {
+fn test_metacells_check_the_embedding_against_the_kept_cells() {
     let t = toy();
     let group = t.group();
     let store = t.store();
     let path = store.path().to_str().unwrap();
+    let all = every_cell(&t);
     let n = t.embedding.nrows() - 1;
     let params = MetacellParams::default();
     let short = t.embedding.as_ref().subrows(0, n);
-    // consistent with the group labels but not with the store
-    let res = build_metacells(path, short, &group[..n], &params);
-    assert!(invalid_argument(res).contains("cells in the store"));
-    // consistent with the store but not with the group labels
-    let res = build_metacells(path, t.embedding.as_ref(), &group[..n], &params);
+    // consistent with the group labels but not with the kept cells
+    let res = build_metacells(path, &all, short, &group[..n], &params);
+    assert!(invalid_argument(res).contains("kept cells"));
+    // consistent with the kept cells but not with the group labels
+    let res = build_metacells(path, &all, t.embedding.as_ref(), &group[..n], &params);
     assert!(invalid_argument(res).contains("group_of_cell has"));
     // inconsistent with both
-    let res = build_metacells(path, short, &group, &params);
-    assert!(invalid_argument(res).contains("cells in the store"));
+    let res = build_metacells(path, &all, short, &group, &params);
+    assert!(invalid_argument(res).contains("kept cells"));
+}
+
+#[test]
+fn test_cells_to_keep_are_checked_against_the_store() {
+    let t = toy();
+    let store = t.store();
+    let path = store.path().to_str().unwrap();
+    let counts = t.counts();
+    let n = t.cell_type.len();
+    for bad in [vec![0, n], vec![0, 1, 1]] {
+        let groups = vec![0; bad.len()];
+        let res = select_genes_by_fraction(&counts.cells(), &bad, &groups, fx::FRACTION);
+        invalid_argument(res);
+        let embedding = t.embedding.as_ref().subrows(0, bad.len());
+        let res = build_metacells(path, &bad, embedding, &groups, &MetacellParams::default());
+        invalid_argument(res);
+    }
 }
 
 #[test]
@@ -421,7 +507,8 @@ fn test_metacells_with_every_group_dropped_keep_the_gene_axis() {
             target_metacells,
             ..MetacellParams::default()
         };
-        let mc = build_metacells(path, t.embedding.as_ref(), &group, &params).unwrap();
+        let mc =
+            build_metacells(path, &every_cell(&t), t.embedding.as_ref(), &group, &params).unwrap();
         assert!(mc.windows.is_empty() && mc.group.is_empty());
         assert_eq!(mc.aggregated.shape, (0, N_GENES));
         let dat: Mat<f64> = dense_normalised_layer(&mc.aggregated, &[], &[N_GENES - 1]).unwrap();
@@ -487,4 +574,109 @@ fn test_dense_normalised_layer_rejects_repeated_and_out_of_range_indices() {
     let plain: Mat<f32> = dense_normalised_layer(&agg, &[0, 1], &[4, 7]).unwrap();
     assert_eq!(flipped[(0, 0)], plain[(1, 0)]);
     assert_eq!(flipped[(1, 1)], plain[(0, 1)]);
+}
+
+/// Cells that fail QC stay in the store.
+const JUNK_EVERY: usize = 25;
+
+impl Toy {
+    /// A copy with a junk cell, expressing every gene once, before every [`JUNK_EVERY`]-th cell,
+    /// as QC filtering leaves them in the store. The embedding keeps one row per original cell.
+    ///
+    /// ### Returns
+    ///
+    /// The toy with the junk and the store index of every original cell.
+    fn with_junk(&self) -> (Toy, Vec<usize>) {
+        let (mut values, mut indices, mut indptr) = (Vec::new(), Vec::new(), vec![0usize]);
+        let (mut cell_type, mut sample, mut keep) = (Vec::new(), Vec::new(), Vec::new());
+        for c in 0..self.cell_type.len() {
+            if c % JUNK_EVERY == 0 {
+                values.extend(std::iter::repeat_n(1, N_GENES));
+                indices.extend(0..N_GENES as u32);
+                indptr.push(values.len());
+                cell_type.push(0);
+                sample.push(0);
+            }
+            keep.push(indptr.len() - 1);
+            values.extend_from_slice(&self.values[self.indptr[c]..self.indptr[c + 1]]);
+            indices.extend_from_slice(&self.indices[self.indptr[c]..self.indptr[c + 1]]);
+            indptr.push(values.len());
+            cell_type.push(self.cell_type[c]);
+            sample.push(self.sample[c]);
+        }
+        let junk = Toy {
+            values,
+            indices,
+            indptr,
+            embedding: self.embedding.clone(),
+            cell_type,
+            sample,
+        };
+        (junk, keep)
+    }
+}
+
+#[test]
+fn test_gene_selection_ignores_cells_outside_cells_to_keep() {
+    let t = toy();
+    let (junk, keep) = t.with_junk();
+    let counts = junk.counts();
+    let genes =
+        select_genes_by_fraction(&counts.cells(), &keep, &t.cell_type, fx::FRACTION).unwrap();
+    assert_eq!(genes, fx::SELECTED_GENES.to_vec());
+    // over every cell the junk detects every gene in its group
+    let leaky = select_genes_by_fraction(
+        &counts.cells(),
+        &every_cell(&junk),
+        &junk.cell_type,
+        fx::FRACTION,
+    )
+    .unwrap();
+    assert_ne!(leaky, fx::SELECTED_GENES.to_vec(), "the junk must matter");
+}
+
+#[test]
+fn test_metacells_ignore_cells_outside_cells_to_keep() {
+    let t = toy();
+    let (junk, keep) = t.with_junk();
+    let params = MetacellParams {
+        k: fx::K,
+        max_shared: fx::MAX_SHARED,
+        min_cells: fx::MIN_CELLS,
+        target_metacells: 6,
+        max_iter: MAX_ITER,
+        seed: 1,
+        ..MetacellParams::default()
+    };
+    let (clean_store, junk_store) = (t.store(), junk.store());
+    let want = build_metacells(
+        clean_store.path().to_str().unwrap(),
+        &every_cell(&t),
+        t.embedding.as_ref(),
+        &t.group(),
+        &params,
+    )
+    .unwrap();
+    let got = build_metacells(
+        junk_store.path().to_str().unwrap(),
+        &keep,
+        t.embedding.as_ref(),
+        &t.group(),
+        &params,
+    )
+    .unwrap();
+    // the same metacells, named by store index
+    let renamed: Vec<Vec<usize>> = want
+        .windows
+        .iter()
+        .map(|w| w.iter().map(|&c| keep[c]).collect())
+        .collect();
+    assert_eq!(got.group, want.group);
+    assert_eq!(got.windows, renamed);
+    assert!(got.aggregated.data == want.aggregated.data, "counts");
+    assert!(
+        got.aggregated.data_2 == want.aggregated.data_2,
+        "normalised layer"
+    );
+    assert!(got.aggregated.indices == want.aggregated.indices);
 }

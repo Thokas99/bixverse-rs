@@ -70,6 +70,11 @@ impl Planted {
         }
     }
 
+    /// Every cell, as when no cell failed QC.
+    fn cells(&self) -> Vec<usize> {
+        (0..self.batch.len()).collect()
+    }
+
     fn counts(&self) -> InMemoryCounts<'_, u32, u32> {
         InMemoryCounts::new(
             &self.values,
@@ -134,6 +139,7 @@ fn run(
     };
     single_cell_module_eigengenes(
         &p.counts().cells(),
+        &p.cells(),
         &Planted::sets(),
         TARGET,
         10.0,
@@ -147,6 +153,7 @@ fn test_no_batch_has_no_corrected_eigengenes() {
     let p = Planted::new(120, 3, true, 5);
     let me = single_cell_module_eigengenes(
         &p.counts().cells(),
+        &p.cells(),
         &Planted::sets(),
         TARGET,
         10.0,
@@ -300,9 +307,16 @@ fn test_small_and_constant_modules_keep_their_uncorrected_eigengene() {
         params: None,
         seed: 1,
     };
-    let me =
-        single_cell_module_eigengenes(&p.counts().cells(), &sets, TARGET, 10.0, None, Some(&batch))
-            .unwrap();
+    let me = single_cell_module_eigengenes(
+        &p.counts().cells(),
+        &p.cells(),
+        &sets,
+        TARGET,
+        10.0,
+        None,
+        Some(&batch),
+    )
+    .unwrap();
     let corrected = me.corrected.as_ref().unwrap();
     for j in 0..2 {
         assert!(
@@ -327,6 +341,7 @@ fn run_with(
     };
     single_cell_module_eigengenes(
         &p.counts().cells(),
+        &p.cells(),
         &Planted::sets(),
         TARGET,
         10.0,
@@ -514,8 +529,16 @@ fn test_harmony_eigengenes_and_hubs_match_r_on_the_small_subset() {
         params: None,
         seed: 1,
     };
-    let me = single_cell_module_eigengenes(&reader, &sets, TARGET, 10.0, None, Some(&correction))
-        .unwrap();
+    let me = single_cell_module_eigengenes(
+        &reader,
+        &(0..n_cells).collect::<Vec<_>>(),
+        &sets,
+        TARGET,
+        10.0,
+        None,
+        Some(&correction),
+    )
+    .unwrap();
     let corrected = me.corrected.as_ref().unwrap();
     let hme_cols = lines("hme_cols.txt");
     let hmes = le(
@@ -536,8 +559,9 @@ fn test_harmony_eigengenes_and_hubs_match_r_on_the_small_subset() {
 
     // kME over the INH cells (`group_name`), then reassignment and hubs
     let group: Vec<usize> = (0..n_cells).filter(|&c| cell_rows[c][1] == "INH").collect();
-    let group_me = faer::Mat::from_fn(group.len(), programmes.len(), |i, p| {
-        corrected[(group[i], p)]
+    // grey has no kME: the programmes after it, so column `k - 1` is programme `k`
+    let group_me = faer::Mat::from_fn(group.len(), programmes.len() - 1, |i, p| {
+        corrected[(group[i], p + 1)]
     });
     let kme = kme_from_store(&reader, &group, group_me.as_ref(), &net_genes, TARGET).unwrap();
     let after = reassign_modules(&labels, kme.as_ref()).unwrap();

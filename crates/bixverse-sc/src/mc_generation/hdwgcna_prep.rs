@@ -10,7 +10,6 @@
 //! [`aggregate_meta_cells`], so both share the store's definition of the normalised values
 //! (`norm_value`, `f32`).
 
-use bixverse_methods::methods::coremo::intersection_size_sorted;
 use faer::Mat;
 use faer::MatRef;
 use rayon::prelude::*;
@@ -92,19 +91,49 @@ pub struct Metacells {
     pub aggregated: CompressedSparseData2<u32, f32>,
 }
 
+/// Refuses a cell list with an index outside the store or a repeated cell.
+///
+/// ### Params
+///
+/// * `cells` - Store indices of the cells a pass keeps
+/// * `n_total` - Cells of the store
+///
+/// ### Returns
+///
+/// `Ok(())` when every cell is in range and listed once.
+pub(crate) fn check_cells(cells: &[usize], n_total: usize) -> Result<(), ScErrors> {
+    let mut seen = vec![false; n_total];
+    for &c in cells {
+        if c >= n_total {
+            return Err(CoreErrors::InvalidArgument(format!(
+                "cell index {c} is out of range for {n_total} cells"
+            ))
+            .into());
+        }
+        if std::mem::replace(&mut seen[c], true) {
+            return Err(
+                CoreErrors::InvalidArgument(format!("cell {c} is listed more than once")).into(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Genes detected in at least `round(fraction * n)` cells of any group.
 ///
 /// Equals `SelectNetworkGenes(gene_select = "fraction", group.by = ...)`: counts are binarised,
 /// the threshold is per group and uses R's round-half-to-even, and the groups are visited in order
 /// of first appearance. Genes come out grouped that way, ascending within a group, without repeats.
 ///
-/// Cells are read raw (the normalised layer is never touched) in one block per rayon thread, each
-/// block filling its own `groups x genes` detection counts that are summed at the end.
+/// Only `cells_to_keep` are read, raw (the normalised layer is never touched), in one block per
+/// rayon thread, each block filling its own `groups x genes` detection counts that are summed at
+/// the end.
 ///
 /// ### Params
 ///
 /// * `reader` - Cell-major raw counts
-/// * `group_of_cell` - Group id of every cell, one entry per cell of the reader; dense ids
+/// * `cells_to_keep` - Distinct store indices of the cells that passed QC
+/// * `group_of_cell` - Group id of every kept cell, aligned to `cells_to_keep`; dense ids
 ///   `0..n_groups`, as each block holds `n_groups x genes` counts
 /// * `fraction` - Fraction of a group's cells a gene must be detected in
 ///
@@ -113,18 +142,20 @@ pub struct Metacells {
 /// Gene indices in hdWGCNA's order.
 pub fn select_genes_by_fraction<S: SingleCellReading>(
     reader: &S,
+    cells_to_keep: &[usize],
     group_of_cell: &[usize],
     fraction: f64,
 ) -> Result<Vec<usize>, ScErrors> {
     let dims = reader.dims();
-    if group_of_cell.len() != dims.total_cells {
+    if group_of_cell.len() != cells_to_keep.len() {
         return Err(CoreErrors::InvalidArgument(format!(
-            "group_of_cell has {} entries for {} cells",
+            "group_of_cell has {} entries for {} kept cells",
             group_of_cell.len(),
-            dims.total_cells
+            cells_to_keep.len()
         ))
         .into());
     }
+    check_cells(cells_to_keep, dims.total_cells)?;
     if !(0.0..=1.0).contains(&fraction) {
         return Err(CoreErrors::InvalidArgument(
             "fraction must be between zero and one".to_owned(),
@@ -143,21 +174,26 @@ pub fn select_genes_by_fraction<S: SingleCellReading>(
     }
 
     // Group-major counts of cells with the gene detected, one accumulator per block.
-    let cells: Vec<usize> = (0..dims.total_cells).collect();
-    let block = cells.len().div_ceil(rayon::current_num_threads()).max(1);
-    let detected = cells
+    let block = cells_to_keep
+        .len()
+        .div_ceil(rayon::current_num_threads())
+        .max(1);
+    let detected = cells_to_keep
         .par_chunks(block)
-        .map(|block_cells| -> Result<Vec<u32>, ScErrors> {
-            reader.prefetch_cells(block_cells);
-            let mut acc = vec![0u32; n_groups * n_genes];
-            for &cell in block_cells {
-                let row = &mut acc[group_of_cell[cell] * n_genes..][..n_genes];
-                for &gene in &reader.read_cell_raw(cell)?.indices {
-                    row[gene as usize] += 1;
+        .zip(group_of_cell.par_chunks(block))
+        .map(
+            |(block_cells, block_groups)| -> Result<Vec<u32>, ScErrors> {
+                reader.prefetch_cells(block_cells);
+                let mut acc = vec![0u32; n_groups * n_genes];
+                for (&cell, &group) in block_cells.iter().zip(block_groups) {
+                    let row = &mut acc[group * n_genes..][..n_genes];
+                    for &gene in &reader.read_cell_raw(cell)?.indices {
+                        row[gene as usize] += 1;
+                    }
                 }
-            }
-            Ok(acc)
-        })
+                Ok(acc)
+            },
+        )
         .try_reduce_with(|mut a, b| {
             a.iter_mut().zip(&b).for_each(|(x, y)| *x += y);
             Ok(a)
@@ -179,40 +215,6 @@ pub fn select_genes_by_fraction<S: SingleCellReading>(
     Ok(genes)
 }
 
-/// Largest number of cells shared by two windows.
-///
-/// Parallel over the first window of each pair.
-///
-/// ### Params
-///
-/// * `windows` - Cells of every metacell
-///
-/// ### Returns
-///
-/// The largest pairwise intersection, `0` for fewer than two windows.
-pub fn max_pairwise_overlap(windows: &[Vec<usize>]) -> usize {
-    let sorted: Vec<Vec<usize>> = windows
-        .iter()
-        .map(|w| {
-            let mut w = w.clone();
-            w.sort_unstable();
-            w
-        })
-        .collect();
-    sorted
-        .par_iter()
-        .enumerate()
-        .map(|(i, a)| {
-            sorted[i + 1..]
-                .iter()
-                .map(|b| intersection_size_sorted(a, b))
-                .max()
-                .unwrap_or(0)
-        })
-        .max()
-        .unwrap_or(0)
-}
-
 /// Metacells within groups, as `MetacellsByGroups`.
 ///
 /// Groups under `min_cells` are dropped. Per group [`bootstrapped_metacells_on_store`] runs on the
@@ -224,10 +226,11 @@ pub fn max_pairwise_overlap(windows: &[Vec<usize>]) -> usize {
 /// ### Params
 ///
 /// * `f_path_cell` - Path to the cell-major `counts_cells.bin` store
-/// * `embedding` - Cells x dimensions, one row per cell of the store (hdWGCNA uses the harmony
-///   reduction)
-/// * `group_of_cell` - Group id of every cell, dense ids `0..n_groups` (memory grows with the
-///   largest id)
+/// * `cells_to_keep` - Distinct store indices of the cells that passed QC
+/// * `embedding` - Cells x dimensions, one row per kept cell, aligned to `cells_to_keep` (hdWGCNA
+///   uses the harmony reduction)
+/// * `group_of_cell` - Group id of every kept cell, aligned to `cells_to_keep`, dense ids
+///   `0..n_groups` (memory grows with the largest id)
 /// * `params` - See [`MetacellParams`]
 ///
 /// ### Returns
@@ -235,16 +238,18 @@ pub fn max_pairwise_overlap(windows: &[Vec<usize>]) -> usize {
 /// The metacells, groups in ascending id order.
 pub fn build_metacells(
     f_path_cell: &str,
+    cells_to_keep: &[usize],
     embedding: MatRef<f32>,
     group_of_cell: &[usize],
     params: &MetacellParams,
 ) -> Result<Metacells, ScErrors> {
     let dims = ParallelSparseReader::new(f_path_cell)?.dims();
-    if embedding.nrows() != dims.total_cells {
+    check_cells(cells_to_keep, dims.total_cells)?;
+    if embedding.nrows() != cells_to_keep.len() {
         return Err(CoreErrors::InvalidArgument(format!(
-            "the embedding has {} rows for {} cells in the store",
+            "the embedding has {} rows for {} kept cells",
             embedding.nrows(),
-            dims.total_cells
+            cells_to_keep.len()
         ))
         .into());
     }
@@ -265,7 +270,7 @@ pub fn build_metacells(
     }
     let n_groups = group_of_cell.iter().max().map_or(0, |&g| g + 1);
     let mut members = vec![Vec::new(); n_groups];
-    for (cell, &g) in group_of_cell.iter().enumerate() {
+    for (&cell, &g) in cells_to_keep.iter().zip(group_of_cell) {
         members[g].push(cell);
     }
     let bootstrap = BootstrappedMetaCellParams {
@@ -301,7 +306,7 @@ pub fn build_metacells(
             f_path_cell,
             None,
             Some(embedding),
-            None,
+            Some(cells_to_keep),
             Some(cells),
             &bootstrap,
             params.target_size,
