@@ -1158,7 +1158,8 @@ def nebula(
 
     Raises:
         ValueError: On missing columns, no cells left, both `coef` and
-            `contrast`, or a bad offset.
+            `contrast`, a bad offset, or a last design term with one level and
+            neither `coef` nor `contrast`.
 
     References:
         He, et al., Commun Biol, 2021.
@@ -1560,7 +1561,8 @@ def test_nhoods(
         `logCPM`, `F`, `PValue`, `FDR` and `SpatialFDR`.
 
     Raises:
-        ValueError: If the design rows and the samples do not match.
+        ValueError: If the design rows and the samples do not match, or the last
+            design term has one level and neither `coef` nor `contrast` is given.
 
     References:
         Dann, et al., Nat Biotechnol, 2022; Chen, Lun and Smyth,
@@ -2026,8 +2028,9 @@ def test_nhood_group_dge(
         See `run_edger_ql`, with `gene_id`.
 
     Raises:
-        ValueError: If `group_nhoods` has not run, or the design rows and the
-            samples do not match.
+        ValueError: If `group_nhoods` has not run, the design rows and the
+            samples do not match, or the last design term has one level and
+            neither `coef` nor `contrast` is given.
         BixverseError: If the group does not exist or too few samples are
             left for residual degrees of freedom.
 
@@ -2104,8 +2107,9 @@ def de_nhoods(
         The `MiloDe`.
 
     Raises:
-        ValueError: If the design rows and the samples do not match, or the
-            design is invalid.
+        ValueError: If the design rows and the samples do not match, the design
+            is invalid, or the last design term has one level and neither `coef`
+            nor `contrast` is given.
 
     References:
         Missarova, et al., Genome Biol, 2024.
@@ -2223,7 +2227,8 @@ def test_proportions(
     Raises:
         ValueError: On missing columns or values, design columns or a
             denominator that vary within a sample, a denominator below the
-            cells counted, or design rows that do not match the samples.
+            cells counted, design rows that do not match the samples, or a last
+            design term with one level and neither `coef` nor `contrast`.
 
     References:
         Chen and Smyth, edgeR 5.0 (`binQLFit`); McCarthy and Smyth,
