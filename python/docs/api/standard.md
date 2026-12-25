@@ -1,12 +1,20 @@
 # One-call steps
 
-![The steps of bixverse.standard in order, with what each writes or returns. Only load and filter_cells leave cells out.](../assets/standard.svg){ width="540" }
+<picture>
+  <source media="(max-width: 600px)" srcset="../../assets/standard-phone.svg">
+  <img src="../../assets/standard.svg" alt="What each bixverse.standard call does to the cells: load, clean, map and compare.">
+</picture>
 
 ::: bixverse.standard
     options:
       members: false
       show_root_heading: false
       show_root_toc_entry: false
+
+<picture>
+  <source media="(max-width: 600px)" srcset="../../assets/standard-results-phone.svg">
+  <img src="../../assets/standard-results.svg" alt="How bixverse.standard sits on Rust, where each call puts its result, and the argument names the calls share.">
+</picture>
 
 ## Load and filter
 
