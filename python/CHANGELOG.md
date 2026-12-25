@@ -66,6 +66,9 @@ from `raw.X` returns all raw genes.
   `min_samples_leaf`.
 - The GPU wheel's `scenic_grn` no longer drops nodes that could still split, and
   draws each TF at most once per node. Results differ.
+- `bv.io.save` raises `FileExistsError` instead of replacing saved results the
+  object never loaded, as on one opened with `bv.SingleCells(dir)`. Reopen a
+  saved experiment with `bv.io.load_existing`.
 
 ## 0.6.1
 
