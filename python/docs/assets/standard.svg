@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 550" width="540" height="550" role="img" font-family="system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif" fill="#0c1e36">
+<rect x=".5" y=".5" width="539" height="549" rx="8" fill="#fff" stroke="#dde3ea"/>
+<text x="24" y="38" font-size="19" font-weight="700">One call per step, one place per result</text>
+<text x="24" y="62" font-size="14" fill="#545a66">Only the two dashed steps leave cells out.</text>
+<g font-size="13" fill="#545a66"><text x="58" y="96" text-anchor="middle">cells</text><text x="112" y="96">bv.st.</text><text x="262" y="96">writes or returns</text></g>
+<polygon fill="#457596" fill-opacity=".22" stroke="#457596" stroke-width="1.5" points="22,112 22,123 28,139 28,237 38,253 38,492 78,492 78,253 88,237 88,139 94,123 94,112"/>
+<line x1="22" x2="94" y1="131" y2="131" stroke="#c4532f" stroke-width="3" stroke-dasharray="6 3"/>
+<text x="112" y="136" font-size="15" font-weight="700" fill="#c4532f" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">load</text>
+<rect x="262" y="120" width="50" height="22" rx="4" fill="#c4532f" stroke="#c4532f"/><text x="287" y="135.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">new</text>
+<text x="322" y="135.5" font-size="14" >an experiment on disk</text>
+<line x1="112" x2="516" y1="150" y2="150" stroke="#dde3ea"/>
+<text x="112" y="174" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">qc</text>
+<rect x="262" y="158" width="50" height="22" rx="4" fill="#457596" stroke="#457596"/><text x="287" y="173.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">obs</text>
+<text x="322" y="173.5" font-size="12.5" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">qc_outlier, _mito</text>
+<line x1="112" x2="516" y1="188" y2="188" stroke="#dde3ea"/>
+<text x="112" y="212" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">scrublet</text>
+<rect x="262" y="196" width="50" height="22" rx="4" fill="#457596" stroke="#457596"/><text x="287" y="211.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">obs</text>
+<text x="322" y="211.5" font-size="12.5" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">predicted_doublet, _score</text>
+<line x1="112" x2="516" y1="226" y2="226" stroke="#dde3ea"/>
+<line x1="22" x2="94" y1="245" y2="245" stroke="#c4532f" stroke-width="3" stroke-dasharray="6 3"/>
+<text x="112" y="250" font-size="15" font-weight="700" fill="#c4532f" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">filter_cells</text>
+<rect x="262" y="234" width="50" height="22" rx="4" fill="#c4532f" stroke="#c4532f"/><text x="287" y="249.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">cells</text>
+<text x="322" y="249.5" font-size="14" >the ones that stay</text>
+<line x1="112" x2="516" y1="264" y2="264" stroke="#dde3ea"/>
+<text x="112" y="288" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">hvg</text>
+<rect x="262" y="272" width="50" height="22" rx="4" fill="#457596" stroke="#457596"/><text x="287" y="287.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">map</text>
+<text x="322" y="287.5" font-size="12.5" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">hvg</text>
+<line x1="112" x2="516" y1="302" y2="302" stroke="#dde3ea"/>
+<text x="112" y="326" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">pca</text>
+<rect x="262" y="310" width="50" height="22" rx="4" fill="#457596" stroke="#457596"/><text x="287" y="325.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">cache</text>
+<text x="322" y="325.5" font-size="12.5" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">pca</text>
+<line x1="112" x2="516" y1="340" y2="340" stroke="#dde3ea"/>
+<text x="112" y="364" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">neighbours</text>
+<rect x="262" y="348" width="50" height="22" rx="4" fill="#457596" stroke="#457596"/><text x="287" y="363.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">cache</text>
+<text x="322" y="363.5" font-size="12.5" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">knn, connectivities</text>
+<line x1="112" x2="516" y1="378" y2="378" stroke="#dde3ea"/>
+<text x="112" y="402" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">cluster</text>
+<rect x="262" y="386" width="50" height="22" rx="4" fill="#457596" stroke="#457596"/><text x="287" y="401.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">obs</text>
+<text x="322" y="401.5" font-size="12.5" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">leiden</text>
+<line x1="112" x2="516" y1="416" y2="416" stroke="#dde3ea"/>
+<text x="112" y="440" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">umap</text>
+<rect x="262" y="424" width="50" height="22" rx="4" fill="#457596" stroke="#457596"/><text x="287" y="439.5" font-size="13" font-weight="600" text-anchor="middle" fill="#fff">cache</text>
+<text x="322" y="439.5" font-size="12.5" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">umap</text>
+<line x1="112" x2="516" y1="454" y2="454" stroke="#dde3ea"/>
+<text x="112" y="478" font-size="15" font-weight="700" fill="#0c1e36" font-family="SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace">markers</text>
+<rect x="262" y="462" width="50" height="22" rx="4" fill="none" stroke="#457596"/><text x="287" y="477.5" font-size="13" font-weight="600" text-anchor="middle" fill="#457596">table</text>
+<text x="322" y="477.5" font-size="14" >one group vs the rest</text>
+<text x="24" y="528" font-size="13" fill="#545a66">map is sc.map, cache is sc.cache. The band is not to scale.</text></svg>
