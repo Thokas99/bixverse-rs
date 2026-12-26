@@ -9,14 +9,15 @@
 //! cells x genes matrix. `ScaleData` stays sparse because a gene's zeros all take the value
 //! `z0 = -mean / sd`, which the upper clip cannot reach, so only the non-zero entries differ from
 //! it. The PCA then needs only the genes x genes cross-product of the scaled block, accumulated as
-//! a packed lower triangle.
+//! a packed lower triangle. A wide module keeps the sparse non-zero entries instead, see
+//! [`single_cell_module_eigengenes`].
 
 use std::ops::Range;
 
 use faer::{Mat, MatRef, Side};
 use rayon::prelude::*;
 
-use bixverse_core::core::math::sparse::thread_chunks;
+use bixverse_core::core::math::sparse::{sparse_svd_lanczos, thread_chunks};
 use bixverse_core::core::math::vector_helpers::mean_sd_f64;
 use bixverse_core::errors::CoreErrors;
 use bixverse_sc_data::store::chunk::norm_value;
@@ -61,6 +62,13 @@ const PROJECTION_BLOCK_BYTES: usize = 256 << 20;
 /// and about two more of solver workspace. The workspace is faer's own and is not exposed here,
 /// so this is an estimate, not a bound.
 const EIGEN_COPIES: usize = 4;
+
+/// Modules of at least this many genes are decomposed from the sparse matrix of their shifted
+/// values by Lanczos, not from their dense cross-product. Below it the dense solve is as fast.
+const SPARSE_SVD_MIN_GENES: usize = 3000;
+
+/// Seed of the Lanczos starting vector.
+const LANCZOS_SEED: u64 = 42;
 
 /// Cells read and shifted ahead of each round of cross-product updates. It bounds the entry
 /// buffers (16 bytes per entry and cell) while keeping every round large enough to feed all
@@ -313,6 +321,9 @@ fn gram_blocks(sizes: &[usize], block_elements: usize) -> Vec<GramBlock> {
 
 /// Lower triangle of `sum_cells shift shift'` per module, and `sum_cells shift` per gene.
 ///
+/// A module with a matrix in `sparse` gets its shifted values appended to it instead, one CSR row
+/// per cell; its cross-product stays empty and its totals zero.
+///
 /// The cells go through in tiles of [`GRAM_TILE_CELLS`], announced to the store in blocks of
 /// [`CELL_SCAN_BLOCK`]: a tile is read and shifted in parallel, then every block of rows of every
 /// cross-product is updated by one task from all cells of the tile. Each entry of the result is
@@ -328,10 +339,12 @@ fn gram_blocks(sizes: &[usize], block_elements: usize) -> Vec<GramBlock> {
 /// * `target_size` - `scale.factor` of `NormalizeData`
 /// * `shift` - A non-zero entry's departure from its gene's zero value, from `(slot, value)`
 /// * `block_elements` - Target packed entries per block, see [`gram_blocks`]
+/// * `sparse` - Per module, an empty cells x genes CSR matrix to fill, or `None`
 ///
 /// ### Returns
 ///
 /// The packed lower triangles, one vector per module, and the shift totals per slot.
+#[allow(clippy::too_many_arguments)]
 fn cross_products<S: SingleCellReading>(
     reader: &S,
     cells: &[usize],
@@ -340,9 +353,18 @@ fn cross_products<S: SingleCellReading>(
     target_size: f64,
     shift: impl Fn(u32, f64) -> f64 + Sync,
     block_elements: usize,
+    sparse: &mut [Option<CompressedSparseData2<f32>>],
 ) -> Result<(Vec<Vec<f64>>, Vec<f64>), ScErrors> {
-    let blocks = gram_blocks(sizes, block_elements);
-    let mut grams: Vec<Vec<f64>> = sizes.iter().map(|&m| vec![0.0; packed_len(m)]).collect();
+    let dense_sizes: Vec<usize> = sizes
+        .iter()
+        .zip(&*sparse)
+        .map(|(&m, matrix)| if matrix.is_some() { 0 } else { m })
+        .collect();
+    let blocks = gram_blocks(&dense_sizes, block_elements);
+    let mut grams: Vec<Vec<f64>> = dense_sizes
+        .iter()
+        .map(|&m| vec![0.0; packed_len(m)])
+        .collect();
     let mut total = vec![0.0; layout.module_of.len()];
     let mut tile: Vec<Vec<(u32, f64)>> = vec![Vec::new(); GRAM_TILE_CELLS.min(cells.len())];
     for scan in cells.chunks(CELL_SCAN_BLOCK) {
@@ -356,16 +378,33 @@ fn cross_products<S: SingleCellReading>(
                     Ok(())
                 },
             )?;
+            for (module, matrix) in sparse.iter_mut().enumerate() {
+                let Some(matrix) = matrix else { continue };
+                let (first, end) = (layout.start[module] as u32, layout.start[module + 1] as u32);
+                for entries in &tile[..n] {
+                    let lo = entries.partition_point(|e| e.0 < first);
+                    let run = &entries[lo..entries.partition_point(|e| e.0 < end)];
+                    matrix.indices.extend(run.iter().map(|e| e.0 - first));
+                    // f32, as the data layer itself
+                    matrix.data.extend(run.iter().map(|e| e.1 as f32));
+                    matrix.indptr.push(matrix.data.len() as u64);
+                }
+            }
             // One disjoint slice of the cross-products and the totals per block.
             let mut gram_rest: Vec<&mut [f64]> = grams.iter_mut().map(Vec::as_mut_slice).collect();
             let mut total_rest = total.as_mut_slice();
+            // slots before `total_rest`; sparse modules leave gaps
+            let mut done = 0;
             let mut jobs = Vec::with_capacity(blocks.len());
             for block in &blocks {
                 let elements = packed_len(block.rows.end) - packed_len(block.rows.start);
                 let (gram, rest) =
                     std::mem::take(&mut gram_rest[block.module]).split_at_mut(elements);
                 gram_rest[block.module] = rest;
-                let (totals, rest) = std::mem::take(&mut total_rest).split_at_mut(block.rows.len());
+                let at = layout.start[block.module] + block.rows.start;
+                let ahead = std::mem::take(&mut total_rest).split_at_mut(at - done).1;
+                let (totals, rest) = ahead.split_at_mut(block.rows.len());
+                done = at + block.rows.len();
                 total_rest = rest;
                 jobs.push((block, gram, totals));
             }
@@ -580,13 +619,17 @@ fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErro
 /// genes are all constant has an eigengene of rounding noise, about 1e-15 in absolute value.
 ///
 /// Memory: the cross-product pass keeps the packed lower triangle `m (m + 1) / 2` of every module
-/// once (not per thread) and, per module in turn, a dense `m x m` copy and its eigenvectors, so
-/// the widest module dominates: a large grey set costs about `32 m^2` bytes on top of its triangle,
-/// see `max_memory_bytes`. The projection pass holds the PC scores of a group of modules at a
-/// time (at most [`PROJECTION_BLOCK_BYTES`]), one extra pass over the cells per group; with
-/// Harmony each module's embedding is corrected as soon as its group is projected. The cells are
-/// streamed three times plus once per extra projection group. Seurat's irlba PC1 and this exact
-/// one agree to the irlba tolerance, measured in the tests.
+/// once (not per thread) and, per module in turn, a dense `m x m` copy and its eigenvectors, so the
+/// widest module dominates: a large grey set costs about `32 m^2` bytes on top of its triangle, see
+/// `max_memory_bytes`. A module of 3000 genes or more is instead held as a sparse matrix (8 bytes
+/// per non-zero entry, twice that when there are fewer cells than genes) and its leading
+/// eigenvectors are found by Lanczos. That matrix grows with the cell count; only a
+/// `max_memory_bytes` too small to hold it falls back to the dense solve. The two solves agree to
+/// the Lanczos tolerance. The projection pass holds the PC scores of a group of modules at a time
+/// (at most [`PROJECTION_BLOCK_BYTES`]), one extra pass over the cells per group; with Harmony each
+/// module's embedding is corrected as soon as its group is projected. The cells are streamed three
+/// times plus once per extra projection group. Seurat's irlba PC1 and this exact one agree to the
+/// irlba tolerance, measured in the tests.
 ///
 /// ### Params
 ///
@@ -596,17 +639,17 @@ fn check_batch(batch: &BatchCorrection<'_>, n_cells: usize) -> Result<(), ScErro
 /// * `target_size` - `scale.factor` of `NormalizeData`
 /// * `scale_max` - `scale.max` of `ScaleData`, `10` by default in Seurat
 /// * `max_memory_bytes` - Budget for the two large buffers, each counted on its own because they
-///   are never alive together, `None` for no limit. It is not a bound on the process's peak
-///   memory: reading buffers, the output matrices and Harmony's own working copies are outside it.
-///   The cross-product pass is estimated as `8 * (sum(m (m + 1) / 2 + m) + 4 max(m)^2)` bytes over
-///   the module sizes `m` (triangles, shift totals, dense copy, eigenvectors and solver workspace
-///   of the widest module), plus the tile of cells read ahead and the moment accumulators of at most one
-///   chunk per rayon thread; the call returns an error before reading any cell when that exceeds
-///   the budget, so the caller can split the module or raise the budget. The projection of one
-///   module needs
-///   `8 * n_cells * (d_m + 1)` bytes with `d_m = min(50, m - 1)` PCs under `batch` and one PC
-///   without; a module over the budget is an error naming both, and a smaller budget only means
-///   more modules per pass are split into further groups
+///   are never alive together, `None` for no limit. It is not a bound on the process's peak memory:
+///   reading buffers, the output matrices and Harmony's own working copies are outside it. The
+///   cross-product pass is estimated as `8 * (sum(m (m + 1) / 2 + m) + 4 max(m)^2)` bytes over the
+///   module sizes `m` (triangles, shift totals, dense copy, eigenvectors and solver workspace of
+///   the widest module), plus the tile of cells read ahead and the moment accumulators of at most
+///   one chunk per rayon thread; the call returns an error before reading any cell when that
+///   exceeds the budget, so the caller can split the module or raise the budget. The sparse matrix
+///   of a wide module comes out of the same budget, in place of its dense solve. The projection of
+///   one module needs `8 * n_cells * (d_m + 1)` bytes with `d_m = min(50, m - 1)` PCs under `batch`
+///   and one PC without; a module over the budget is an error naming both, and a smaller budget
+///   only means more modules per pass are split into further groups
 /// * `batch` - Batch variables, hdWGCNA's `group.by.vars`. Each module's PCs (up to 50, the
 ///   `RunPCA` default) go to [`harmony_v2`] as one embedding, and corrected PC1 is the module's
 ///   eigengene, signed like its uncorrected one. `None` gives no corrected eigengenes
@@ -691,21 +734,24 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     }
     groups.push(first..n_programmes);
 
-    // Pass 1: moments of the data layer. Zeros add nothing, so sparse sums are exact.
+    // Pass 1: moments of the data layer and the entry count of every module. Zeros add nothing, so
+    // sparse sums are exact.
     let moments = fold_cells(
         reader,
         cells_to_keep,
         &layout.slot,
         target_size,
-        2 * n_slots,
+        2 * n_slots + n_programmes,
         |acc, _, entries| {
             for &(j, x) in entries {
                 acc[j as usize] += x;
                 acc[n_slots + j as usize] += x * x;
+                acc[2 * n_slots + layout.module_of[j as usize] as usize] += 1.0;
             }
         },
     )?;
-    let (sum, sum_sq) = moments.split_at(n_slots);
+    let (sum, rest) = moments.split_at(n_slots);
+    let (sum_sq, entries_of) = rest.split_at(n_slots);
     let mean: Vec<f64> = sum.iter().map(|s| s / n).collect();
     let sd: Vec<f64> = (0..n_slots)
         .map(|j| {
@@ -727,6 +773,33 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     // Pass 2: Z'Z of z = zero + shift, as n zero zero' + zero S' + S zero' + sum shift shift'.
     // Only the lower triangle is accumulated, packed (see `cross_products`).
     let sizes: Vec<usize> = layout.start.windows(2).map(|w| w[1] - w[0]).collect();
+    // Entries (8 bytes each) the sparse matrices may hold: the budget less the triangles, tile and
+    // moments of the estimate checked above, so its solver share is theirs. No limit without one.
+    let mut room = max_memory_bytes.map_or(usize::MAX, |budget| {
+        let widest = sizes.iter().copied().max().unwrap_or(0);
+        let solver = EIGEN_COPIES * widest * widest * F64_BYTES;
+        (budget - cross_product_bytes(gene_sets, n_cells) + solver) / F64_BYTES
+    });
+    let mut sparse: Vec<Option<CompressedSparseData2<f32>>> = sizes
+        .iter()
+        .zip(entries_of)
+        .map(|(&m, &entries)| {
+            let entries = entries as usize;
+            // Lanczos transposes the matrix when there are fewer cells than genes
+            let cost = if n_cells < m { 2 * entries } else { entries };
+            (m >= SPARSE_SVD_MIN_GENES && cost <= room).then(|| {
+                room -= cost;
+                CompressedSparseData2 {
+                    data: Vec::with_capacity(entries),
+                    indices: Vec::with_capacity(entries),
+                    indptr: vec![0],
+                    cs_type: CompressedSparseFormat::Csr,
+                    data_2: None,
+                    shape: (n_cells, m),
+                }
+            })
+        })
+        .collect();
     let (mut grams, total_shift) = cross_products(
         reader,
         cells_to_keep,
@@ -735,6 +808,7 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
         target_size,
         shift,
         GRAM_BLOCK_ELEMENTS,
+        &mut sparse,
     )?;
 
     // Top right singular vectors of every module (`n_pcs` of them, largest first) and their
@@ -743,36 +817,61 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     let mut loading = vec![vec![0.0; n_slots]; n_pcs.iter().copied().max().unwrap_or(1).max(1)];
     let mut constant: Vec<Vec<f64>> = n_pcs.iter().map(|&d| vec![0.0; d]).collect();
     let mut flat = vec![false; n_programmes];
-    for module in 0..n_programmes {
+    // sparse modules first, so their matrices are dropped before any dense solve
+    let mut solve_order: Vec<usize> = (0..n_programmes).collect();
+    solve_order.sort_by_key(|&p| sparse[p].is_none());
+    for module in solve_order {
         let (offset, m) = (layout.start[module], sizes[module]);
         if m == 0 {
             continue;
         }
-        let mut g = std::mem::take(&mut grams[module]);
-        for a in 0..m {
-            for b in 0..=a {
-                g[packed_len(a) + b] += n * zero[offset + a] * zero[offset + b]
-                    + zero[offset + a] * total_shift[offset + b]
-                    + total_shift[offset + a] * zero[offset + b];
+        if let Some(matrix) = sparse[module].take() {
+            // z = zero + shift: PCA of the shifted values with `-zero` as the column means
+            let mean: Vec<f64> = zero[offset..offset + m].iter().map(|z| -z).collect();
+            let svd = sparse_svd_lanczos::<f32, f32, f64>(
+                &matrix,
+                n_pcs[module],
+                LANCZOS_SEED,
+                false,
+                Some(&mean),
+                None,
+                None,
+            )?;
+            flat[module] = svd.s.first().is_none_or(|s| s * s <= CONSTANT_TOL * n);
+            for (k, loading) in loading.iter_mut().enumerate().take(svd.v.ncols()) {
+                for a in 0..m {
+                    loading[offset + a] = svd.v[(a, k)];
+                }
+            }
+        } else {
+            let mut g = std::mem::take(&mut grams[module]);
+            for a in 0..m {
+                for b in 0..=a {
+                    g[packed_len(a) + b] += n * zero[offset + a] * zero[offset + b]
+                        + zero[offset + a] * total_shift[offset + b]
+                        + total_shift[offset + a] * zero[offset + b];
+                }
+            }
+            let dense = Mat::from_fn(m, m, |a, b| {
+                let (hi, lo) = (a.max(b), a.min(b));
+                g[packed_len(hi) + lo]
+            });
+            drop(g);
+            let eig = dense
+                .self_adjoint_eigen(Side::Lower)
+                .map_err(|_| CoreErrors::FaerEigenError)?;
+            drop(dense);
+            let mut order: Vec<usize> = (0..m).collect();
+            order.sort_by(|&a, &b| eig.S()[b].total_cmp(&eig.S()[a]));
+            // a module of constant genes has a gram at rounding level, well below one unit-variance gene
+            flat[module] = eig.S()[order[0]] <= CONSTANT_TOL * n;
+            for (k, &col) in order.iter().take(n_pcs[module]).enumerate() {
+                for a in 0..m {
+                    loading[k][offset + a] = eig.U()[(a, col)];
+                }
             }
         }
-        let dense = Mat::from_fn(m, m, |a, b| {
-            let (hi, lo) = (a.max(b), a.min(b));
-            g[packed_len(hi) + lo]
-        });
-        drop(g);
-        let eig = dense
-            .self_adjoint_eigen(Side::Lower)
-            .map_err(|_| CoreErrors::FaerEigenError)?;
-        drop(dense);
-        let mut order: Vec<usize> = (0..m).collect();
-        order.sort_by(|&a, &b| eig.S()[b].total_cmp(&eig.S()[a]));
-        // a module of constant genes has a gram at rounding level, well below one unit-variance gene
-        flat[module] = eig.S()[order[0]] <= CONSTANT_TOL * n;
-        for (k, &col) in order.iter().take(n_pcs[module]).enumerate() {
-            for a in 0..m {
-                loading[k][offset + a] = eig.U()[(a, col)];
-            }
+        for k in 0..n_pcs[module] {
             constant[module][k] = (0..m)
                 .map(|a| zero[offset + a] * loading[k][offset + a])
                 .sum();
@@ -1201,14 +1300,93 @@ mod tests {
             }
         }
         for block_elements in [1, 7, 64, usize::MAX] {
-            let (grams, total) =
-                cross_products(&reader, &cells, &layout, &sizes, 1e4, shift, block_elements)
-                    .unwrap();
+            let (grams, total) = cross_products(
+                &reader,
+                &cells,
+                &layout,
+                &sizes,
+                1e4,
+                shift,
+                block_elements,
+                &mut [None, None],
+            )
+            .unwrap();
             assert!(grams == expected, "block size {block_elements}");
             assert!(
                 total == expected_total,
                 "totals, block size {block_elements}"
             );
+        }
+    }
+
+    /// A module wide enough for the sparse Lanczos path, ahead of a small dense one, against a
+    /// dense SVD of the scaled matrix.
+    #[test]
+    fn test_wide_module_eigengene_matches_a_dense_svd() {
+        let (n_cells, wide, n_genes) = (60usize, SPARSE_SVD_MIN_GENES, SPARSE_SVD_MIN_GENES + 40);
+        let (mut values, mut indices, mut indptr) = (Vec::new(), Vec::new(), vec![0]);
+        for c in 0..n_cells {
+            for g in 0..n_genes {
+                // hashed noise, plus a step between the two halves of the cells on every other gene
+                let noise = (((c + 1) * 7919) ^ ((g + 1) * 104_729) ^ (c * g * 31)) % 3;
+                let count = noise as u32 + 2 * u32::from(c < n_cells / 2 && g % 2 == 0);
+                if count > 0 {
+                    values.push(count);
+                    indices.push(g as u32);
+                }
+            }
+            indptr.push(values.len());
+        }
+        let counts = InMemoryCounts::new(
+            &values,
+            &indices,
+            indptr.clone(),
+            true,
+            (n_cells, n_genes),
+            NormLayer::Derived { target_size: 1e4 },
+            None,
+        )
+        .unwrap();
+        let sets = vec![
+            (0..wide).collect::<Vec<_>>(),
+            (wide..n_genes).collect::<Vec<_>>(),
+        ];
+        let cells: Vec<usize> = (0..n_cells).collect();
+        let me =
+            single_cell_module_eigengenes(&counts.cells(), &cells, &sets, 1e4, 10.0, None, None)
+                .unwrap();
+
+        let mut data = Mat::<f64>::zeros(n_cells, n_genes);
+        for c in 0..n_cells {
+            let total: u32 = values[indptr[c]..indptr[c + 1]].iter().sum();
+            for k in indptr[c]..indptr[c + 1] {
+                data[(c, indices[k] as usize)] =
+                    f64::from(norm_value(values[k] as f32, total as f32, 1e4));
+            }
+        }
+        for (p, set) in sets.iter().enumerate() {
+            let mut z = Mat::<f64>::zeros(n_cells, set.len());
+            for (j, &g) in set.iter().enumerate() {
+                let (mean, sd) = mean_sd_f64((0..n_cells).map(|c| data[(c, g)]));
+                for c in 0..n_cells {
+                    z[(c, j)] = ((data[(c, g)] - mean) / sd).min(10.0);
+                }
+            }
+            let svd = z.thin_svd().unwrap();
+            let want: Vec<f64> = (0..n_cells).map(|c| svd.U()[(c, 0)] * svd.S()[0]).collect();
+            let got: Vec<f64> = (0..n_cells).map(|c| me.uncorrected[(c, p)]).collect();
+            let sign = got
+                .iter()
+                .zip(&want)
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+                .signum();
+            for (a, b) in got.iter().zip(&want) {
+                assert!(
+                    (a - sign * b).abs() < 1e-5 * svd.S()[0],
+                    "module {p}: {a} vs {b}"
+                );
+            }
         }
     }
 }
