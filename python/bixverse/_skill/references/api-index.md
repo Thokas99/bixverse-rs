@@ -47,6 +47,7 @@ Getting counts into an experiment directory, and back out.
 - `SyntheticData`: Synthetic counts with their obs and var tables.
 - `SyntheticDialogueData`: Synthetic counts with a planted multicellular programme.
 - `TenxH5Meta`: Layout and dimensions of a 10x h5 file, as `get_tenx_h5_metadata()`.
+- `add_to_anndata`: Put the results of an experiment on an AnnData object you already have.
 - `archive_sc_exp`: Archive the counts for cold storage.
 - `convert`: Convert a saved experiment directory to an h5ad file or Zarr store.
 - `detect_raw_count_slot`: Detect which slot of an h5ad file or Zarr store holds raw integer counts.

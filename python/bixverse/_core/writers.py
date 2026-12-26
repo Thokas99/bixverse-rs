@@ -25,6 +25,7 @@ from bixverse import _bixverse
 from bixverse._core.ingest import CsrLike, csr_buffers
 from bixverse._core.single_cells import Selection, SingleCells
 from bixverse._core.state import CsrMatrix
+from bixverse._core.subset import SingleCellsSubset
 from bixverse._validate import Verbose
 
 ###########
@@ -176,7 +177,9 @@ def _permute_square(m: CsrMatrix, order: np.ndarray) -> CsrMatrix:
 
 
 @beartype
-def _fresh(sc: SingleCells, label: str, n_rows: int, n_cells: int) -> bool:
+def _fresh(
+    sc: SingleCells | SingleCellsSubset, label: str, n_rows: int, n_cells: int
+) -> bool:
     """Whether a cached artefact may be exported; warns when it may not."""
     if n_rows != n_cells:
         warnings.warn(
@@ -194,7 +197,7 @@ def _fresh(sc: SingleCells, label: str, n_rows: int, n_cells: int) -> bool:
 
 @beartype
 def _export_cache(
-    sc: SingleCells, order: np.ndarray, gene_idx: np.ndarray | None
+    sc: SingleCells | SingleCellsSubset, order: np.ndarray, gene_idx: np.ndarray | None
 ) -> tuple[
     dict[str, np.ndarray],
     dict[str, np.ndarray],
@@ -209,7 +212,8 @@ def _export_cache(
     `obsm/X_<name>`, the neighbour graph to `obsp/connectivities` with the
     `uns/neighbors` block ScanPy looks for. Cached rows follow
     `cells_to_keep`; they are reordered to the ascending cell order of the
-    file. Loading rows follow the written genes.
+    file. Loading rows follow the written genes. The graph is left out unless
+    every kept cell is written.
 
     Args:
         sc: The experiment.
@@ -221,7 +225,7 @@ def _export_cache(
         `obsm`, `varm`, `obsp` and `uns`.
     """
     c = sc.cache
-    n_cells, n_genes = len(order), sc.n_genes
+    n_cells, n_genes = sc.n_cells, sc.n_genes
     obsm: dict[str, np.ndarray] = {}
     varm: dict[str, np.ndarray] = {}
     obsp: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
@@ -248,7 +252,8 @@ def _export_cache(
                 stacklevel=2,
             )
 
-    g = c.connectivities
+    # a slice of a kNN graph is not the kNN graph of those cells
+    g = c.connectivities if len(order) == n_cells else None
     if g is not None and _fresh(sc, "connectivities", g.shape[0], n_cells):
         g = _permute_square(g, order)
         # the h5ad obsp writer holds the graph as a u32-indexed sprs matrix
@@ -290,10 +295,11 @@ def _encode(frame: pl.DataFrame) -> list[H5adColumn]:
 
 @beartype
 def _prepare_export(
-    sc: SingleCells,
+    sc: SingleCells | SingleCellsSubset,
     *,
     assay: Literal["raw", "norm"],
     genes: Selection | None,
+    cells: Selection | None = None,
 ) -> tuple[
     np.ndarray,
     pl.DataFrame,
@@ -306,6 +312,8 @@ def _prepare_export(
 ]:
     """Everything the h5ad / Zarr writers and `to_anndata` share, but the counts.
 
+    `cells` narrows the kept cells; filtered-out ones are not brought back.
+
     Returns:
         The written cells (ascending store index), obs and var with their
         identifier first, the written genes (`None` for all), `obsm`,
@@ -313,22 +321,38 @@ def _prepare_export(
         the normalised assay).
 
     Raises:
-        ValueError: If obs / var do not match the store, or `genes` repeats
-            an entry.
+        ValueError: If obs / var do not match the store, `genes` repeats an
+            entry, or `cells` leaves no kept cell.
     """
     keep = sc.cells_to_keep
     order = np.argsort(keep, kind="stable")
-    cells = np.ascontiguousarray(keep[order], dtype=np.uint32)
+    if cells is not None:
+        order = order[np.isin(keep[order], sc._resolve_cells(cells))]
+        if order.size == 0:
+            raise ValueError("no kept cell among `cells`")
+    written = np.ascontiguousarray(keep[order], dtype=np.uint32)
 
     obs = sc.obs(filtered=True).sort("cell_idx")
+    if cells is not None:
+        obs = obs.filter(pl.col("cell_idx").is_in(written))
     obs = obs.select(
         "cell_id",
         *[c for c in obs.columns if c not in ("cell_idx", "cell_id", "to_keep")],
     )
     var = sc.var().sort("gene_idx").drop("gene_idx")
     var = var.select("gene_id", *[c for c in var.columns if c != "gene_id"])
-    if obs.height != len(cells) or var.height != sc.n_genes:
+    if obs.height != len(written) or var.height != sc.n_genes:
         raise ValueError("The obs / var tables do not match the cells being written.")
+    # shortcut: cluster columns are told by name, find_clusters records none
+    for name in obs.columns:
+        col = obs[name]
+        labels = col.dtype.is_integer() and col.null_count() < col.len()
+        if labels and name.startswith(("leiden", "louvain")):
+            levels = col.drop_nulls().unique().sort().cast(pl.String)
+            obs = obs.with_columns(col.cast(pl.String).cast(pl.Enum(levels)))
+    if sc.map.hvg is not None:
+        hvg = np.isin(np.arange(sc.n_genes), sc.map.hvg)
+        var = var.with_columns(pl.Series("highly_variable", hvg))
     gene_idx = None
     if genes is not None:
         gene_idx = np.ascontiguousarray(sc._resolve_genes(genes), dtype=np.uint32)
@@ -341,7 +365,7 @@ def _prepare_export(
         # scanpy's marker that X is natural-log log1p. Empty, not `{"base": None}`:
         # the writer has no null encoding and would store the base as NaN
         uns["log1p"] = {}
-    return cells, obs, var, gene_idx, obsm, varm, obsp, uns
+    return written, obs, var, gene_idx, obsm, varm, obsp, uns
 
 
 @beartype

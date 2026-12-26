@@ -83,6 +83,7 @@ Worked through in [Single-cell data I/O in bixverse](../vignettes/single_cell_io
         - save_h5ad
         - save_zarr
         - to_anndata
+        - add_to_anndata
         - convert
         - write_h5ad_sc
         - write_tenx_h5_sc
