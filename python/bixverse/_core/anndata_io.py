@@ -235,7 +235,7 @@ def add_to_anndata(sc: SingleCells | SingleCellsSubset, adata: AnnData) -> None:
     does not have (filtered-out cells among them) get missing values. The
     graph is added only when `adata` holds exactly the kept cells. Nothing
     `adata` already has is replaced: those entries are named in a warning, so
-    delete one first to refresh it.
+    delete one first to refresh it (`X_pca` and `PCs` together).
 
     Args:
         sc: The experiment or a subset of it.
@@ -291,6 +291,8 @@ def add_to_anndata(sc: SingleCells | SingleCellsSubset, adata: AnnData) -> None:
         # the loader snake_cased these names, so `cellType` is our `cell_type`
         names = list(map(str, getattr(adata, slot).columns))
         have = dict(zip(_bixverse.snake_case(names), names, strict=True))
+        # results named with capitals (`Leiden_2`) are not snake_cased
+        have.update(zip(names, names, strict=True))
         for name in frame.columns:
             if name in have:
                 kept.append(f"{slot}['{have[name]}']")

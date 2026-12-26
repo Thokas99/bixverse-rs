@@ -544,6 +544,16 @@ def test_to_anndata_leaves_an_empty_cluster_column_alone(data, tmp_path):
     assert bv.io.to_anndata(sc).obs["leiden"].isna().all()
 
 
+def test_add_to_anndata_keeps_a_column_whose_name_has_capitals(analysed):
+    graph.find_clusters(analysed, name="Leiden_2")
+    full = bv.io.to_anndata(analysed)
+    adata = _bare(full, np.arange(full.n_obs), np.arange(full.n_vars))
+    adata.obs["Leiden_2"] = "mine"
+    with pytest.warns(UserWarning, match="Leiden_2"):
+        bv.io.add_to_anndata(analysed, adata)
+    assert set(adata.obs["Leiden_2"]) == {"mine"}
+
+
 @pytest.mark.parametrize(
     "names, match",
     [(["a", "b"], "no cell"), (["a", "a"], "unique")],
