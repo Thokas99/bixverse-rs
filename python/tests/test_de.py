@@ -301,6 +301,29 @@ def test_nebula_checks(sc):
         de.nebula(sc, "sample_id", "~ condition", cells_to_use=["nope"])
 
 
+def test_missing_level_is_not_tested_as_another_column(sc):
+    obs = sc.obs(cols=["cell_id", "condition"], filtered=True)
+    ctr = obs.filter(pl.col("condition") == "ctr")["cell_id"].to_list()
+    for design in ("~ condition", "~ cell_idx + condition"):
+        with pytest.raises(ValueError, match="one level"):
+            de.nebula(sc, "sample_id", design, cells_to_use=ctr)
+    with pytest.raises(ValueError, match="one level"):
+        de.test_proportions(
+            sc,
+            "sample_id",
+            "pop",
+            "~ grp",
+            pl.DataFrame(
+                {"sample_id": [f"sample_{i}" for i in range(1, 7)], "grp": ["a"] * 6}
+            ),
+        )
+    # naming the column to test still works
+    kept = de.nebula(
+        sc, "sample_id", "~ condition", coef=0, cells_to_use=ctr, genes_to_use=[0, 1]
+    )
+    assert kept.params["tested"] == "(Intercept)"
+
+
 def test_nan_counts_as_missing(data, tmp_path):
     data, obs = data
     x = np.linspace(0, 1, obs.height)
@@ -388,6 +411,10 @@ def test_milo_test_and_annotate(sc, milo):
         de.add_nhoods_info(tested, ["x"])
     with pytest.raises(ValueError, match="don't match"):
         de.test_nhoods(milo, "~ condition", design_df.head(3))
+    with pytest.raises(ValueError, match="one level"):
+        de.test_nhoods(
+            milo, "~ condition", design_df.with_columns(condition=pl.lit("trt"))
+        )
 
 
 def test_milo_and_meld_need_a_knn(bare):
