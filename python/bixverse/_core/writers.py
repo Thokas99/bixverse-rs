@@ -343,11 +343,10 @@ def _prepare_export(
     var = var.select("gene_id", *[c for c in var.columns if c != "gene_id"])
     if obs.height != len(written) or var.height != sc.n_genes:
         raise ValueError("The obs / var tables do not match the cells being written.")
-    # shortcut: cluster columns are told by name, find_clusters records none
-    for name in obs.columns:
+    for name in sc._cluster_columns():
         col = obs[name]
-        labels = col.dtype.is_integer() and col.null_count() < col.len()
-        if labels and name.startswith(("leiden", "louvain")):
+        # merged subset labels may be strings, and an ENUM needs a level
+        if col.dtype.is_integer() and col.null_count() < col.len():
             levels = col.drop_nulls().unique().sort().cast(pl.String)
             obs = obs.with_columns(col.cast(pl.String).cast(pl.Enum(levels)))
     if sc.map.hvg is not None:

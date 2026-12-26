@@ -168,13 +168,15 @@ def sc(data, tmp_path_factory):
 @pytest.fixture(scope="module")
 def typed(data, tmp_path_factory):
     """An experiment whose obs holds every column kind."""
-    return bv.io.load_csr(
+    sc = bv.io.load_csr(
         tmp_path_factory.mktemp("typed") / "sc",
         data.counts,
         _typed_obs(data),
         data.var,
         qc=QC,
     )
+    sc._mark_clusters(["leiden"])
+    return sc
 
 
 @pytest.fixture(scope="module")
@@ -449,6 +451,52 @@ def test_to_anndata_cluster_ids_are_categories_in_number_order(typed):
     assert col.astype(int).tolist() == [i % 12 for i in range(N_CELLS)]
 
 
+def _clustered(tmp_path):
+    """An experiment of its own, for tests that write to obs."""
+    data = bv.io.generate_single_cell_test_data(
+        SyntheticDataParams(n_cells=200, n_genes=60, n_batches=1), seed=5
+    )
+    obs = data.obs.with_columns(leiden_score=pl.int_range(pl.len()))
+    sc = bv.io.load_csr(tmp_path / "sc", data.counts, obs, data.var, qc=QC)
+    pp.find_hvg(sc, hvg_no=30, verbose=False)
+    pp.calculate_pca(sc, no_pcs=5, verbose=False)
+    graph.find_neighbours(sc, verbose=False)
+    graph.find_clusters(sc, name="groups")
+    return sc
+
+
+def _is_category(sc, col: str) -> bool:
+    return isinstance(bv.io.to_anndata(sc).obs[col].dtype, pd.CategoricalDtype)
+
+
+def test_cluster_columns_are_told_by_record_not_by_name(tmp_path):
+    sc = _clustered(tmp_path)
+    assert _is_category(sc, "groups") and not _is_category(sc, "leiden_score")
+    # the record follows a rename and a reopen, without a save
+    sc.rename_obs_col("groups", "Final clusters")
+    sc = bv.SingleCells(tmp_path / "sc")
+    assert _is_category(sc, "Final clusters")
+    # numbers written over the labels are not clusters
+    sc.add_obs(pl.DataFrame({"Final clusters": np.arange(sc.n_cells)}))
+    assert not _is_category(sc, "Final clusters")
+
+
+def test_subsets_carry_the_cluster_record_both_ways(tmp_path):
+    sc = _clustered(tmp_path)
+    group = sc.obs(filtered=True)["cell_grp"][0]
+    sub = bv.SingleCellsSubset(sc, "cell_grp", group)
+    assert _is_category(sub, "groups")
+    sub.add_obs(pl.DataFrame({"groups": np.arange(sub.n_cells)}))
+    assert not _is_category(sub, "groups")
+
+    pp.find_hvg(sub, hvg_no=30, verbose=False)
+    pp.calculate_pca(sub, no_pcs=5, verbose=False)
+    graph.find_neighbours(sub, verbose=False)
+    graph.find_clusters(sub, name="fine")
+    bv.merge_subset_obs(sc, sub, cols=["fine"], new_names=["sub_fine"], verbose=False)
+    assert _is_category(sc, "sub_fine")
+
+
 ##################
 # add_to_anndata #
 ##################
@@ -541,6 +589,7 @@ def test_add_to_anndata_never_mixes_its_pca_with_yours(analysed, slot, key):
 def test_to_anndata_leaves_an_empty_cluster_column_alone(data, tmp_path):
     obs = data.obs.with_columns(pl.lit(None, pl.Int32).alias("leiden"))
     sc = bv.io.load_csr(tmp_path / "sc", data.counts, obs, data.var, qc=QC)
+    sc._mark_clusters(["leiden"])
     assert bv.io.to_anndata(sc).obs["leiden"].isna().all()
 
 

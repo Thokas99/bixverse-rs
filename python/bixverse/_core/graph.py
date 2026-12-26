@@ -431,7 +431,8 @@ def find_clusters(
     """Leiden or Louvain on the neighbour graph.
 
     The communities go to obs column `name` as 0-based integers, 0 the
-    largest. Depends on `seed` only, not on the thread count.
+    largest. Depends on `seed` only, not on the thread count. The column is
+    recorded as cluster labels, which the AnnData exports write as categories.
 
     Args:
         sc: The experiment, with a neighbour graph over the kept cells.
@@ -529,6 +530,7 @@ def _find_clusters(
         sc.add_obs(labels.to_frame())
         return
     sc.add_obs(pl.DataFrame({"cell_idx": sc.cells_to_keep}).with_columns(labels))
+    sc._mark_clusters([name])
 
 
 @beartype

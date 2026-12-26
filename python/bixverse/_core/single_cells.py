@@ -425,6 +425,17 @@ class SingleCells(ScBase):
         with db.connect(self.db_path) as con:
             db.add_data(con, "obs", frame)
 
+    def _cluster_columns(self) -> list[str]:
+        """The obs columns `find_clusters` wrote."""
+        with db.connect(self.db_path, read_only=True) as con:
+            return db.cluster_columns(con)
+
+    @beartype
+    def _mark_clusters(self, cols: list[str]) -> None:
+        """Record obs columns as cluster labels, until they are replaced."""
+        with db.connect(self.db_path) as con:
+            db.mark_clusters(con, cols)
+
     @beartype
     def add_var(self, frame: pl.DataFrame) -> None:
         """Add or replace var columns: one row per gene, or a 0-based `gene_idx`."""

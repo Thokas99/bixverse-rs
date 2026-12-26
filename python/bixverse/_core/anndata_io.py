@@ -146,9 +146,9 @@ def to_anndata(
     for it: the kept cells in ascending store order, `X` (log1p by default,
     as scanpy expects, with `uns["log1p"]` set), `layers["counts"]` raw, the
     obs / var tables and the cached embeddings and graph that still match
-    the cells. Highly variable genes are marked in `var`, and integer
-    `leiden*` / `louvain*` obs columns come out as categories. Needs the
-    `anndata` extra: `pip install "bixverse[anndata]"`.
+    the cells. Highly variable genes are marked in `var`, and the columns
+    `find_clusters` wrote come out as categories. Needs the `anndata` extra:
+    `pip install "bixverse[anndata]"`.
 
     The object is built in memory straight from the store, without a
     temporary file. To keep memory low for a large experiment, pass `genes=`,
