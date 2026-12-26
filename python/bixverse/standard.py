@@ -7,26 +7,21 @@ stores its result, so you can mix both on the same experiment.
 import bixverse as bv
 import polars as pl
 
-sc = bv.st.load("experiments/pbmc", "filtered_feature_bc_matrix.h5")
-bv.st.qc(sc)
-bv.st.scdblfinder(sc)
+sc = bv.st.load("experiments/pbmc", "pbmc.h5ad")  # obs names donor and lane
+bv.st.qc(sc, batch_key="donor")
+bv.st.scdblfinder(sc, batch_key="lane")  # the capture
 bv.st.filter_cells(sc, ~pl.col("qc_outlier") & ~pl.col("predicted_doublet"))
-bv.st.hvg(sc)
+bv.st.hvg(sc, batch_key="donor")
 bv.st.pca(sc)
-bv.st.neighbours(sc)
+bv.integrate.harmony(sc, "donor")  # correct the embedding across donors
+bv.st.neighbours(sc, use_rep="harmony")
 bv.st.cluster(sc)
 bv.st.umap(sc)
 res = bv.st.markers(sc, "leiden")
 ```
 
-**Several samples.** Pass `batch_key`: the sample to `qc` and `hvg`, the capture
-(lane) to the doublet step. After the PCA, correct the embedding and use it for
-the neighbours:
-
-```python
-bv.integrate.harmony(sc, "donor")
-bv.st.neighbours(sc, use_rep="harmony")
-```
+**One sample, one capture.** Leave out every `batch_key`, the `harmony` line and
+`use_rep`.
 
 **Doublets.** `scdblfinder` trains a classifier on simulated doublets, `scrublet`
 scores each cell by its simulated neighbours and is quicker. Both take the same
