@@ -24,6 +24,7 @@ from typing import Any, Literal, Protocol, cast, runtime_checkable
 import duckdb
 import numpy as np
 import polars as pl
+import polars.selectors as cs
 from beartype import BeartypeConf, beartype
 
 from bixverse import _bixverse
@@ -299,7 +300,10 @@ def _multi_var(
 ) -> None:
     """var of a multi-file load, with the gene columns a single load keeps.
 
-    A gene takes its row from the first file that holds it.
+    A gene takes each value from the first file that has one. Columns on which
+    the files disagree are named in a warning: text keeps that first value,
+    numbers and flags are per-file statistics and are dropped, as are those a
+    file lacks.
 
     Args:
         con: Open connection to the target.
@@ -309,16 +313,10 @@ def _multi_var(
             table of the connection.
     """
     frames: list[pl.DataFrame] = []
-    seen: set[int] = set()
     try:
         for task in prescan.file_tasks:
             local = cast(list[int | None], task["gene_local_to_universe"])
-            kept = {
-                i: u for i, u in enumerate(local) if u is not None and u not in seen
-            }
-            if not kept:
-                continue
-            seen.update(kept.values())
+            kept = {i: u for i, u in enumerate(local) if u is not None}
             with duckdb.connect() as scratch:
                 read(scratch, task, np.array(list(kept), dtype=np.uint32))
                 var = db.get_table(scratch, "var")
@@ -329,7 +327,9 @@ def _multi_var(
             ).equals(ids):
                 var = var.rename({"gene_id": "var_index"})
             var = var.drop("gene_idx", "gene_id", strict=False)
-            frames.append(var.insert_column(0, ids))
+            frames.append(
+                var.insert_column(0, ids).unique("gene_id", maintain_order=True)
+            )
     except Exception as e:  # the counts are fine: never fail a load over var
         warnings.warn(
             f"Could not read the gene columns ({e}); var holds gene_id only.",
@@ -337,7 +337,29 @@ def _multi_var(
         )
         db.populate_var_minimal(con, genes)
         return
-    db.populate_var_reordered(con, db.rbind_fill(frames), genes)
+    # only the genes in the store: the rest must not count as disagreements
+    var = db.rbind_fill(frames).filter(pl.col("gene_id").is_in(genes))
+    text = var.select(cs.by_dtype(pl.String, pl.Categorical, pl.Enum)).columns
+    by_gene = var.group_by("gene_id", maintain_order=True)
+    counts = by_gene.agg(pl.all().drop_nulls().n_unique() > 1).drop("gene_id")
+    differ = {c: n for c, n in counts.sum().row(0, named=True).items() if n}
+    # a number or flag is a per-file statistic unless every file has it and agrees
+    dropped = [
+        c
+        for c in var.columns
+        if c not in text and (c in differ or any(c not in f.columns for f in frames))
+    ]
+    if differ or dropped:
+        listed = ", ".join(f"{c} ({n} genes)" for c, n in differ.items())
+        warnings.warn(
+            "Genes are matched on gene_id only. Var columns the files disagree on "
+            f"(text keeps the first value): {listed or 'none'}. Numbers and flags "
+            f"dropped: {', '.join(dropped) or 'none'}.",
+            stacklevel=3,
+        )
+    # first value that is not empty, in file order
+    var = by_gene.agg(pl.all().drop_nulls().first()).drop(dropped)
+    db.populate_var_reordered(con, var, genes)
 
 
 @beartype
@@ -677,7 +699,9 @@ def load_multi_h5ad(
 
     Gene QC is global across files and cells are indexed file after file.
     obs gains `exp_id` and `cell_id` is prefixed with it; var keeps the gene
-    columns of the files, as `load_h5ad` does.
+    columns of the files, as `load_h5ad` does. Genes are matched on `gene_id`
+    only. A warning names the columns the files disagree on: text keeps the
+    first value, numbers and flags are dropped.
 
     Args:
         directory: The experiment directory, created if missing.
@@ -922,6 +946,8 @@ def load_multi_mtx(
 ) -> SingleCells:
     """Load several mtx directories into one experiment.
 
+    var keeps the gene columns of the files, as in `load_multi_h5ad`.
+
     Args:
         directory: The experiment directory, created if missing.
         prescan: Output of `prescan_mtx_dirs`.
@@ -1083,6 +1109,8 @@ def load_multi_tenx_h5(
     verbose: Verbose = True,
 ) -> SingleCells:
     """Load several 10x h5 files into one experiment.
+
+    var keeps the gene columns of the files, as in `load_multi_h5ad`.
 
     Args:
         directory: The experiment directory, created if missing.

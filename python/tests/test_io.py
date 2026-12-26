@@ -151,14 +151,19 @@ def test_multi_h5ad_keeps_gene_columns_from_the_first_file_holding_a_gene(
     a, b = _anndata(data), _anndata(data)
     a.var["symbol"] = [f"S{i}" for i in range(40)]
     b.var["symbol"] = [f"other{i}" for i in range(40)]
+    a.var["n_cells"], b.var["n_cells"] = 1, 2
+    b.var["biotype"], b.var["length"] = "coding", 5
     a[:, :30].copy().write_h5ad(tmp_path / "a.h5ad")
     b.write_h5ad(tmp_path / "b.h5ad")
     prescan = bv.io.prescan_h5ad_files(
         {"a": tmp_path / "a.h5ad", "b": tmp_path / "b.h5ad"}, gene_universe="union"
     )
 
-    var = bv.io.load_multi_h5ad(tmp_path / "sc", prescan, qc=QC).var()
+    with pytest.warns(UserWarning, match=r"symbol \(30 genes\), n_cells \(30"):
+        var = bv.io.load_multi_h5ad(tmp_path / "sc", prescan, qc=QC).var()
 
+    assert "n_cells" not in var.columns and "length" not in var.columns
+    assert var["biotype"].to_list() == ["coding"] * 40
     symbols = dict(zip(var["gene_id"], var["symbol"], strict=True))
     truth = data.var["gene_id"].to_list()
     assert symbols[truth[0]] == "S0"
