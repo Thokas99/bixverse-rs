@@ -503,7 +503,7 @@ def test_add_to_anndata_partial_cells_get_no_graph(analysed):
     assert not adata.obsp and "neighbors" not in adata.uns
 
 
-def test_add_to_anndata_keeps_existing_columns_unless_overwrite(typed):
+def test_add_to_anndata_keeps_existing_columns(typed):
     full = bv.io.to_anndata(typed)
     adata = _bare(full, np.arange(full.n_obs), np.arange(full.n_vars))
     adata.obs["tag"] = "mine"
@@ -511,8 +511,6 @@ def test_add_to_anndata_keeps_existing_columns_unless_overwrite(typed):
     with pytest.warns(UserWarning, match=r"obs\[.tag.\], obs\[.nameNull.\]"):
         bv.io.add_to_anndata(typed, adata)
     assert set(adata.obs["tag"]) == {"mine"} and "name_null" not in adata.obs
-    bv.io.add_to_anndata(typed, adata, overwrite=True)
-    assert adata.obs["tag"].tolist() == full.obs["tag"].tolist()
 
 
 @pytest.mark.parametrize("values", [["a", "b"], [True, None]])

@@ -225,9 +225,7 @@ def to_anndata(
 
 
 @no_type_check  # beartype cannot resolve the typing-only anndata import
-def add_to_anndata(
-    sc: SingleCells | SingleCellsSubset, adata: AnnData, *, overwrite: bool = False
-) -> None:
+def add_to_anndata(sc: SingleCells | SingleCellsSubset, adata: AnnData) -> None:
     """Put the results of an experiment on an AnnData object you already have.
 
     Cells are matched by id (`adata.obs_names` against `cell_id`), genes by
@@ -235,13 +233,13 @@ def add_to_anndata(
     would carry in obs, var, `obsm`, `varm`, `obsp` and `uns["neighbors"]`;
     `X` and the layers are left as they are. Cells and genes the experiment
     does not have (filtered-out cells among them) get missing values. The
-    graph is added only when `adata` holds exactly the kept cells.
+    graph is added only when `adata` holds exactly the kept cells. Nothing
+    `adata` already has is replaced: those entries are named in a warning, so
+    delete one first to refresh it.
 
     Args:
         sc: The experiment or a subset of it.
         adata: The object to add to, changed in place.
-        overwrite: Replace entries `adata` already has. Otherwise they are
-            left alone and named in a warning.
 
     Raises:
         ValueError: If ids repeat, or no cell of `adata` is in the experiment.
@@ -265,7 +263,7 @@ def add_to_anndata(
     kept: list[str] = []
 
     def free(slot: str, key: str) -> bool:
-        if overwrite or key not in getattr(adata, slot):
+        if key not in getattr(adata, slot):
             return True
         kept.append(f"{slot}['{key}']")
         return False
@@ -273,7 +271,7 @@ def add_to_anndata(
     # scores and loadings are one result: never pair ours with the caller's
     theirs = [("obsm", "X_pca"), ("varm", "PCs")]
     theirs = [(slot, key) for slot, key in theirs if key in getattr(adata, slot)]
-    if theirs and not overwrite:
+    if theirs:
         kept += [f"{slot}['{key}']" for slot, key in theirs]
         obsm.pop("X_pca", None)
         varm.pop("PCs", None)
@@ -294,11 +292,11 @@ def add_to_anndata(
         names = list(map(str, getattr(adata, slot).columns))
         have = dict(zip(_bixverse.snake_case(names), names, strict=True))
         for name in frame.columns:
-            if name in have and not overwrite:
+            if name in have:
                 kept.append(f"{slot}['{have[name]}']")
                 continue
             target = getattr(adata, slot)
-            target[have.get(name, name)] = _aligned(frame[name], take, target.index)
+            target[name] = _aligned(frame[name], take, target.index)
     for slot, values, take in matrices:
         for key, value in values.items():
             if free(slot, key):
@@ -316,7 +314,7 @@ def add_to_anndata(
                     adata.uns["neighbors"] = uns["neighbors"]
     if kept:
         warnings.warn(
-            f"left what adata already has (overwrite=True replaces): {', '.join(kept)}",
+            f"left what adata already has: {', '.join(kept)}",
             stacklevel=2,
         )
 
