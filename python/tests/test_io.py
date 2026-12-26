@@ -6,6 +6,7 @@ the archive, and the download cache.
 
 import gzip
 import json
+import os
 import shutil
 import sys
 import urllib.request
@@ -858,3 +859,21 @@ def test_read_mtx_csr_matches_the_truth_and_the_dtype(data, tmp_path, gz):
     np.testing.assert_array_equal(csr.scipy_csr().toarray(), _truth(data))
     with pytest.raises(FileNotFoundError):
         bv.io.read_mtx_csr(tmp_path / "missing.mtx")
+
+
+def test_a_save_cut_off_between_the_two_files_does_not_load_silently(
+    data, tmp_path, monkeypatch
+):
+    sc = _load_with_memory(data, tmp_path / "sc")
+    replace = os.replace
+
+    def interrupted(src, dst):
+        if str(dst).endswith(".json"):
+            raise KeyboardInterrupt
+        replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        bv.io.save(sc)
+    with pytest.raises(FileNotFoundError, match="delete the one left"):
+        bv.io.load_existing(tmp_path / "sc")
