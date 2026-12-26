@@ -206,6 +206,22 @@ def test_neighbours_wants_a_choice_after_harmony(fresh):
     np.testing.assert_array_equal(ours, sc.cache.embeddings["umap"])
 
 
+def test_neighbours_takes_the_knn_method(fresh, monkeypatch):
+    sc = fresh("knn_method")
+    bv.st.hvg(sc, n_top_genes=40, verbose=False)
+    bv.st.pca(sc, n_comps=10, verbose=False)
+    seen = []
+    monkeypatch.setattr(
+        "bixverse._core.standard.find_neighbours",
+        lambda sc, **kw: seen.append(kw["neighbours_params"]),
+    )
+    bv.st.neighbours(sc)
+    bv.st.neighbours(sc, knn_method="hnsw", neighbours_params=NeighboursParams(m=32))
+    bv.st.neighbours(sc, neighbours_params=NeighboursParams(knn_method="annoy"))
+    assert [p.knn_method for p in seen] == ["kmknn", "hnsw", "annoy"]
+    assert seen[1].m == 32
+
+
 def test_filter_cells_narrows_and_clears_the_hvgs(fresh):
     sc = fresh("filter")
     bv.st.hvg(sc, n_top_genes=40, verbose=False)

@@ -7,6 +7,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import numpy as np
@@ -539,6 +540,10 @@ def neighbours(
     *,
     use_rep: str | None = None,
     n_neighbors: int | None = None,
+    knn_method: Literal[
+        "kmknn", "hnsw", "annoy", "nndescent", "pipnn", "ivf", "exhaustive"
+    ]
+    | None = None,
     neighbours_params: NeighboursParams | None = None,
     seed: int = 42,
     verbose: Verbose = True,
@@ -552,6 +557,10 @@ def neighbours(
             choose.
         n_neighbors: Neighbours per cell, the cell itself not counted. `None` is
             the `k` of `neighbours_params`, 15 by default.
+        knn_method: How the neighbours are searched. `"kmknn"` (the default) and
+            `"exhaustive"` are exact; `"hnsw"`, `"annoy"`, `"nndescent"`,
+            `"pipnn"` and `"ivf"` are approximate, with their tuning in
+            `neighbours_params`. `None` keeps the one of `neighbours_params`.
         neighbours_params: The parameters. `None` uses the defaults.
         seed: Seed.
         verbose: `0` (`False`) silent, `1` (`True`) progress, `2` extra detail where the
@@ -563,7 +572,7 @@ def neighbours(
 
     Examples:
         >>> bv.integrate.harmony(sc, "sample_id")
-        >>> bv.st.neighbours(sc, use_rep="harmony")
+        >>> bv.st.neighbours(sc, use_rep="harmony", knn_method="hnsw")
     """
     if n_neighbors is not None:
         if neighbours_params is None:
@@ -573,6 +582,9 @@ def neighbours(
                 f"n_neighbors={n_neighbors} but neighbours_params has "
                 f"k={neighbours_params.k}. Set one of the two."
             )
+    neighbours_params = _override(
+        neighbours_params or NeighboursParams(), knn_method=knn_method
+    )
     corrected = [x for x in CORRECTED if x in sc.cache.embeddings]
     if use_rep is None and corrected:
         raise ValueError(
