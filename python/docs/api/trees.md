@@ -10,22 +10,20 @@ Worked through in [Cell trees with Bonsai](../vignettes/bonsai.ipynb).
 
 ## Building a tree
 
-::: bixverse.trees
+::: bixverse.trees.bonsai
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - bonsai
-        - BonsaiTree
+
+::: bixverse.trees.BonsaiTree
+    options:
+      heading_level: 3
 
 ## Layout and embedding
 
-::: bixverse.trees
+::: bixverse.trees.relayout_bonsai
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - relayout_bonsai
-        - set_bonsai_embedding
+
+::: bixverse.trees.set_bonsai_embedding
+    options:
+      heading_level: 3

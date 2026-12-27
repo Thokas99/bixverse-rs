@@ -10,40 +10,58 @@ Worked through in [Multi-modal single cell analysis with bixverse](../vignettes/
 
 ## ADT counts
 
-::: bixverse.mm
+::: bixverse.mm.add_adt_counts
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - add_adt_counts
-        - new_adt_counts_clr
-        - new_adt_counts_dsb
-        - AdtCounts
-        - DsbInfo
-        - get_adt_counts
-        - get_adt_names
-        - get_adt_feature_info
-        - get_adt_sample_info
+
+::: bixverse.mm.new_adt_counts_clr
+    options:
+      heading_level: 3
+
+::: bixverse.mm.new_adt_counts_dsb
+    options:
+      heading_level: 3
+
+::: bixverse.mm.AdtCounts
+    options:
+      heading_level: 3
+
+::: bixverse.mm.DsbInfo
+    options:
+      heading_level: 3
+
+::: bixverse.mm.get_adt_counts
+    options:
+      heading_level: 3
+
+::: bixverse.mm.get_adt_names
+    options:
+      heading_level: 3
+
+::: bixverse.mm.get_adt_feature_info
+    options:
+      heading_level: 3
+
+::: bixverse.mm.get_adt_sample_info
+    options:
+      heading_level: 3
 
 ## ADT PCA
 
-::: bixverse.mm
+::: bixverse.mm.calculate_pca_adt
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - calculate_pca_adt
 
 ## Weighted nearest neighbours
 
-::: bixverse.mm
+::: bixverse.mm.generate_wnn_graph
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - generate_wnn_graph
-        - WnnSlot
-        - get_wnn_weights
+
+::: bixverse.mm.WnnSlot
+    options:
+      heading_level: 3
+
+::: bixverse.mm.get_wnn_weights
+    options:
+      heading_level: 3

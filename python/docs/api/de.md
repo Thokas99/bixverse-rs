@@ -10,83 +10,128 @@ Worked through in [Differential expression with donor structure](../vignettes/di
 
 ## Markers
 
-::: bixverse.de
+::: bixverse.de.find_all_markers
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - find_all_markers
-        - find_markers
-        - find_specific_markers
-        - ScSpecificMarkers
-        - get_marker_summary
-        - get_marker_comparisons
+
+::: bixverse.de.find_markers
+    options:
+      heading_level: 3
+
+::: bixverse.de.find_specific_markers
+    options:
+      heading_level: 3
+
+::: bixverse.de.ScSpecificMarkers
+    options:
+      heading_level: 3
+
+::: bixverse.de.get_marker_summary
+    options:
+      heading_level: 3
+
+::: bixverse.de.get_marker_comparisons
+    options:
+      heading_level: 3
 
 ## Pseudobulk edgeR
 
-::: bixverse.de
+::: bixverse.de.pseudobulk_dge
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - pseudobulk_dge
-        - get_pseudobulked
-        - PseudoBulked
-        - run_edger_ql
+
+::: bixverse.de.get_pseudobulked
+    options:
+      heading_level: 3
+
+::: bixverse.de.PseudoBulked
+    options:
+      heading_level: 3
+
+::: bixverse.de.run_edger_ql
+    options:
+      heading_level: 3
 
 ## NEBULA
 
-::: bixverse.de
+::: bixverse.de.nebula
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - nebula
-        - ScNebula
+
+::: bixverse.de.ScNebula
+    options:
+      heading_level: 3
 
 ## Milo
 
-::: bixverse.de
+::: bixverse.de.get_milor_abundances
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - get_milor_abundances
-        - MiloRParams
-        - MiloR
-        - test_nhoods
-        - add_nhoods_info
-        - get_differential_abundance_res
-        - get_index_cells
-        - get_params
-        - filter_nhoods
-        - de_nhoods
-        - MiloDe
-        - group_nhoods
-        - find_nhood_group_markers
-        - test_nhood_group_dge
+
+::: bixverse.de.MiloRParams
+    options:
+      heading_level: 3
+
+::: bixverse.de.MiloR
+    options:
+      heading_level: 3
+
+::: bixverse.de.test_nhoods
+    options:
+      heading_level: 3
+
+::: bixverse.de.add_nhoods_info
+    options:
+      heading_level: 3
+
+::: bixverse.de.get_differential_abundance_res
+    options:
+      heading_level: 3
+
+::: bixverse.de.get_index_cells
+    options:
+      heading_level: 3
+
+::: bixverse.de.get_params
+    options:
+      heading_level: 3
+
+::: bixverse.de.filter_nhoods
+    options:
+      heading_level: 3
+
+::: bixverse.de.de_nhoods
+    options:
+      heading_level: 3
+
+::: bixverse.de.MiloDe
+    options:
+      heading_level: 3
+
+::: bixverse.de.group_nhoods
+    options:
+      heading_level: 3
+
+::: bixverse.de.find_nhood_group_markers
+    options:
+      heading_level: 3
+
+::: bixverse.de.test_nhood_group_dge
+    options:
+      heading_level: 3
 
 ## Proportions
 
-::: bixverse.de
+::: bixverse.de.test_proportions
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - test_proportions
 
 ## MELD
 
-::: bixverse.de
+::: bixverse.de.meld
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - meld
-        - MeldRes
+
+::: bixverse.de.MeldRes
+    options:
+      heading_level: 3

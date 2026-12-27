@@ -10,64 +10,86 @@ Worked through in [Batch correction with bixverse](../vignettes/single_cell_batc
 
 ## Embedding corrections
 
-::: bixverse.integrate
+::: bixverse.integrate.harmony
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - harmony
-        - harmony_v1
-        - fast_mnn
-        - seurat_cca
-        - seurat_rpca
+
+::: bixverse.integrate.harmony_v1
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.fast_mnn
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.seurat_cca
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.seurat_rpca
+    options:
+      heading_level: 3
 
 ## Batch-balanced neighbours
 
-::: bixverse.integrate
+::: bixverse.integrate.bbknn
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - bbknn
 
 ## All metrics in one table
 
-::: bixverse.integrate
+::: bixverse.integrate.calculate_integration_metrics
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - calculate_integration_metrics
 
 ## Batch mixing
 
-::: bixverse.integrate
+::: bixverse.integrate.calculate_kbet
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - calculate_kbet
-        - KbetScores
-        - calculate_lisi
-        - LisiScores
-        - calculate_batch_asw
-        - BatchSilhouetteScores
-        - calculate_pcr
-        - PcrScores
+
+::: bixverse.integrate.KbetScores
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.calculate_lisi
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.LisiScores
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.calculate_batch_asw
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.BatchSilhouetteScores
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.calculate_pcr
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.PcrScores
+    options:
+      heading_level: 3
 
 ## Biological conservation
 
-::: bixverse.integrate
+::: bixverse.integrate.calculate_cell_type_asw
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - calculate_cell_type_asw
-        - CellTypeAswScores
-        - calculate_graph_connectivity
-        - GraphConnectivityScores
+
+::: bixverse.integrate.CellTypeAswScores
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.calculate_graph_connectivity
+    options:
+      heading_level: 3
+
+::: bixverse.integrate.GraphConnectivityScores
+    options:
+      heading_level: 3

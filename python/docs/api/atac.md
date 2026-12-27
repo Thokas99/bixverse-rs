@@ -13,84 +13,98 @@ Worked through in [Joint RNA and ATAC](../vignettes/atac_multiome.ipynb) and
 
 ## Adding the counts
 
-::: bixverse.atac
+::: bixverse.atac.add_atac_tenx
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - add_atac_tenx
-        - add_atac_fragments
-        - AtacInfo
+
+::: bixverse.atac.add_atac_fragments
+    options:
+      heading_level: 3
+
+::: bixverse.atac.AtacInfo
+    options:
+      heading_level: 3
 
 ## Barcodes and fragment files
 
-::: bixverse.atac
+::: bixverse.atac.barcode_fragment_counts
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - barcode_fragment_counts
-        - read_cellranger_barcodes
-        - merge_fragments
+
+::: bixverse.atac.read_cellranger_barcodes
+    options:
+      heading_level: 3
+
+::: bixverse.atac.merge_fragments
+    options:
+      heading_level: 3
 
 ## QC and multiplets
 
-::: bixverse.atac
+::: bixverse.atac.fragment_qc
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - fragment_qc
-        - fragment_profiles
-        - amulet
+
+::: bixverse.atac.fragment_profiles
+    options:
+      heading_level: 3
+
+::: bixverse.atac.amulet
+    options:
+      heading_level: 3
 
 ## Peaks
 
-::: bixverse.atac
+::: bixverse.atac.call_peaks
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - call_peaks
-        - remove_blacklisted
-        - annotate_peaks
+
+::: bixverse.atac.remove_blacklisted
+    options:
+      heading_level: 3
+
+::: bixverse.atac.annotate_peaks
+    options:
+      heading_level: 3
 
 ## TF-IDF and LSI
 
-::: bixverse.atac
+::: bixverse.atac.run_tfidf
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_tfidf
-        - find_top_features
-        - calculate_lsi
-        - get_lsi_depth_cor
+
+::: bixverse.atac.find_top_features
+    options:
+      heading_level: 3
+
+::: bixverse.atac.calculate_lsi
+    options:
+      heading_level: 3
+
+::: bixverse.atac.get_lsi_depth_cor
+    options:
+      heading_level: 3
 
 ## Gene activity and links
 
-::: bixverse.atac
+::: bixverse.atac.gene_activity
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - gene_activity
-        - get_gene_activity
-        - peak_to_gene
+
+::: bixverse.atac.get_gene_activity
+    options:
+      heading_level: 3
+
+::: bixverse.atac.peak_to_gene
+    options:
+      heading_level: 3
 
 ## Mapping and integration
 
-::: bixverse.atac
+::: bixverse.atac.project_lsi
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - project_lsi
-        - run_rlsi
+
+::: bixverse.atac.run_rlsi
+    options:
+      heading_level: 3

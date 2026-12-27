@@ -10,95 +10,142 @@ Worked through in [Gene set analysis and GRN inference on PBMCs](../vignettes/ba
 
 ## Gene set scores
 
-::: bixverse.pathways
+::: bixverse.pathways.aucell
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - aucell
-        - ucell
-        - module_scores
-        - smooth_scores
-        - ScMatrixRes
-        - get_data
+
+::: bixverse.pathways.ucell
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.module_scores
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.smooth_scores
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.ScMatrixRes
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.get_data
+    options:
+      heading_level: 3
 
 ## VISION signatures
 
-::: bixverse.pathways
+::: bixverse.pathways.vision
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - vision
-        - vision_w_autocor
-        - VisionAutocorRes
-        - generate_null_perm_gs
+
+::: bixverse.pathways.vision_w_autocor
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.VisionAutocorRes
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.generate_null_perm_gs
+    options:
+      heading_level: 3
 
 ## TF activity from a network
 
-::: bixverse.pathways
+::: bixverse.pathways.lm_activity
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - lm_activity
-        - lm_activity_matrix
-        - LmActivityRes
-        - prep_lm_network
+
+::: bixverse.pathways.lm_activity_matrix
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.LmActivityRes
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.prep_lm_network
+    options:
+      heading_level: 3
 
 ## HotSpot gene modules
 
-::: bixverse.pathways
+::: bixverse.pathways.hotspot_autocor
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - hotspot_autocor
-        - hotspot_gene_cor
-        - Hotspot
-        - generate_hotspot_membership
-        - get_hotspot_membership
+
+::: bixverse.pathways.hotspot_gene_cor
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.Hotspot
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.generate_hotspot_membership
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.get_hotspot_membership
+    options:
+      heading_level: 3
 
 ## SCENIC network inference
 
-::: bixverse.pathways
+::: bixverse.pathways.scenic_gene_filter
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - scenic_gene_filter
-        - scenic_grn
-        - ScenicGrn
-        - get_params
-        - identify_tf_to_genes
-        - tf_to_genes_correlations
-        - get_tf_to_gene
+
+::: bixverse.pathways.scenic_grn
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.ScenicGrn
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.get_params
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.identify_tf_to_genes
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.tf_to_genes_correlations
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.get_tf_to_gene
+    options:
+      heading_level: 3
 
 ## Motif enrichment
 
-::: bixverse.pathways
+::: bixverse.pathways.run_cistarget
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_cistarget
-        - tf_to_genes_motif_enrichment
-        - get_cistarget_res
+
+::: bixverse.pathways.tf_to_genes_motif_enrichment
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.get_cistarget_res
+    options:
+      heading_level: 3
 
 ## Regulons
 
-::: bixverse.pathways
+::: bixverse.pathways.build_regulons
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - build_regulons
-        - binarise_regulon_activity
-        - RegulonBinarisation
+
+::: bixverse.pathways.binarise_regulon_activity
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.RegulonBinarisation
+    options:
+      heading_level: 3

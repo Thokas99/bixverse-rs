@@ -10,22 +10,20 @@ Worked through in [Multicellular programmes with DIALOGUE](../vignettes/dialogue
 
 ## Running DIALOGUE
 
-::: bixverse.dialogue
+::: bixverse.dialogue.dialogue
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - dialogue
 
 ## Reading the result
 
-::: bixverse.dialogue
+::: bixverse.dialogue.DialogueResult
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - DialogueResult
-        - get_results
-        - get_params
+
+::: bixverse.dialogue.get_results
+    options:
+      heading_level: 3
+
+::: bixverse.dialogue.get_params
+    options:
+      heading_level: 3

@@ -5,221 +5,306 @@ module that takes them; `Shared` goes to more than one.
 
 ## Shared
 
-::: bixverse.params
+::: bixverse.params.BbknnParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - BbknnParams
-        - FastmnnParams
-        - HarmonyParams
-        - HarmonyV2Params
-        - HvgParams
-        - KnnParams
-        - NeighboursParams
-        - PcaParams
-        - WnnParams
+
+::: bixverse.params.FastmnnParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.HarmonyParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.HarmonyV2Params
+    options:
+      heading_level: 3
+
+::: bixverse.params.HvgParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.KnnParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.NeighboursParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.PcaParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.WnnParams
+    options:
+      heading_level: 3
 
 ## Input and output
 
-::: bixverse.params
+::: bixverse.params.MtxIoParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - MtxIoParams
-        - SyntheticCellsweepParams
-        - SyntheticDataAdtParams
-        - SyntheticDataParams
-        - SyntheticDialogueParams
+
+::: bixverse.params.SyntheticCellsweepParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.SyntheticDataAdtParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.SyntheticDataParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.SyntheticDialogueParams
+    options:
+      heading_level: 3
 
 ## Preprocessing
 
-::: bixverse.params
+::: bixverse.params.AprParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - AprParams
-        - HvgDefaults
-        - HvgScranDefaults
-        - MagicParams
-        - PcaDefaults
-        - SctransformParams
+
+::: bixverse.params.HvgDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.HvgScranDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.MagicParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.PcaDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.SctransformParams
+    options:
+      heading_level: 3
 
 ## Neighbours and clusters
 
-::: bixverse.params
+::: bixverse.params.FastClusterParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - FastClusterParams
 
 ## Batch correction
 
-::: bixverse.params
+::: bixverse.params.SeuratCcaParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - SeuratCcaParams
-        - SeuratRpcaParams
+
+::: bixverse.params.SeuratRpcaParams
+    options:
+      heading_level: 3
 
 ## Doublets and ambient RNA
 
-::: bixverse.params
+::: bixverse.params.BoostParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - BoostParams
-        - CellsweepParams
-        - EmptyDropletsParams
-        - MinQualityParams
-        - NormDoubletsDefaults
-        - ScdblfinderParams
-        - ScrubletParams
+
+::: bixverse.params.CellsweepParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.EmptyDropletsParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.MinQualityParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.NormDoubletsDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScdblfinderParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScrubletParams
+    options:
+      heading_level: 3
 
 ## Differential expression and abundance
 
-::: bixverse.params
+::: bixverse.params.EdgerQlParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - EdgerQlParams
-        - MeldParams
-        - NebulaParams
+
+::: bixverse.params.MeldParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.NebulaParams
+    options:
+      heading_level: 3
 
 ## Annotation
 
-::: bixverse.params
+::: bixverse.params.SctypeCellsParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - SctypeCellsParams
-        - SymphonyMapParams
+
+::: bixverse.params.SymphonyMapParams
+    options:
+      heading_level: 3
 
 ## Meta cells
 
-::: bixverse.params
+::: bixverse.params.BtMetacellsParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - BtMetacellsParams
-        - KnnDefaults
-        - Metacells2DacParams
-        - Metacells2Params
-        - SeacellsParams
-        - SupercellParams
+
+::: bixverse.params.KnnDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.Metacells2DacParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.Metacells2Params
+    options:
+      heading_level: 3
+
+::: bixverse.params.SeacellsParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.SupercellParams
+    options:
+      heading_level: 3
 
 ## Trajectories
 
-::: bixverse.params
+::: bixverse.params.BranchSelectionParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - BranchSelectionParams
-        - GeneTrendsParams
-        - PalantirParams
-        - ScSlideParams
-        - SampleDmParams
+
+::: bixverse.params.GeneTrendsParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.PalantirParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScSlideParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.SampleDmParams
+    options:
+      heading_level: 3
 
 ## Cell trees
 
-::: bixverse.params
+::: bixverse.params.BonsaiParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - BonsaiParams
 
 ## Copy number inference
 
-::: bixverse.params
+::: bixverse.params.CnvParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - CnvParams
 
 ## Gene sets and regulons
 
-::: bixverse.params
+::: bixverse.params.AucellParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - AucellParams
-        - CistargetParams
-        - HotspotParams
-        - LmActivityParams
-        - ScenicBinariseParams
-        - ScenicExtraTreesDefaults
-        - ScenicGradientBoostingDefaults
-        - ScenicParams
-        - ScenicRandomForestDefaults
-        - UcellParams
-        - VisionParams
+
+::: bixverse.params.CistargetParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.HotspotParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.LmActivityParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScenicBinariseParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScenicExtraTreesDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScenicGradientBoostingDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScenicParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.ScenicRandomForestDefaults
+    options:
+      heading_level: 3
+
+::: bixverse.params.UcellParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.VisionParams
+    options:
+      heading_level: 3
 
 ## NMF
 
-::: bixverse.params
+::: bixverse.params.NmfConsensusParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - NmfConsensusParams
-        - NmfHalsParams
+
+::: bixverse.params.NmfHalsParams
+    options:
+      heading_level: 3
 
 ## Multi-modal
 
-::: bixverse.params
+::: bixverse.params.DsbParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - DsbParams
-        - KnnGraphDefaults
+
+::: bixverse.params.KnnGraphDefaults
+    options:
+      heading_level: 3
 
 ## Ligand-receptor
 
-::: bixverse.params
+::: bixverse.params.CellphonedbParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - CellphonedbParams
-        - LigandTargetParams
+
+::: bixverse.params.LigandTargetParams
+    options:
+      heading_level: 3
 
 ## DIALOGUE
 
-::: bixverse.params
+::: bixverse.params.DialogueHlmParams
     options:
-      show_root_toc_entry: false
-      show_root_heading: false
       heading_level: 3
-      members:
-        - DialogueHlmParams
-        - DialoguePmdParams
-        - DialogueRefineParams
+
+::: bixverse.params.DialoguePmdParams
+    options:
+      heading_level: 3
+
+::: bixverse.params.DialogueRefineParams
+    options:
+      heading_level: 3

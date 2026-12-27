@@ -10,39 +10,54 @@ Worked through in [Analysing PBMCs with bixverse](../vignettes/pbmc_single_cell.
 
 ## UMAP and densMAP
 
-::: bixverse.embed
+::: bixverse.embed.umap
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - umap
-        - umap_defaults
-        - densmap
-        - densmap_defaults
+
+::: bixverse.embed.umap_defaults
+    options:
+      heading_level: 3
+
+::: bixverse.embed.densmap
+    options:
+      heading_level: 3
+
+::: bixverse.embed.densmap_defaults
+    options:
+      heading_level: 3
 
 ## t-SNE and den-SNE
 
-::: bixverse.embed
+::: bixverse.embed.tsne
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - tsne
-        - tsne_defaults
-        - densne
-        - densne_defaults
+
+::: bixverse.embed.tsne_defaults
+    options:
+      heading_level: 3
+
+::: bixverse.embed.densne
+    options:
+      heading_level: 3
+
+::: bixverse.embed.densne_defaults
+    options:
+      heading_level: 3
 
 ## Trajectory and graph layouts
 
-::: bixverse.embed
+::: bixverse.embed.phate
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - phate
-        - phate_defaults
-        - forceatlas2
-        - forceatlas2_defaults
+
+::: bixverse.embed.phate_defaults
+    options:
+      heading_level: 3
+
+::: bixverse.embed.forceatlas2
+    options:
+      heading_level: 3
+
+::: bixverse.embed.forceatlas2_defaults
+    options:
+      heading_level: 3

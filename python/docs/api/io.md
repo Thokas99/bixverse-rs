@@ -10,131 +10,252 @@ Worked through in [Single-cell data I/O in bixverse](../vignettes/single_cell_io
 
 ## Loading one file
 
-::: bixverse.io
+::: bixverse.io.load_csr
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - load_csr
-        - load_h5ad
-        - load_h5ad_norm
-        - stream_h5ad
-        - load_tenx_h5
-        - load_atac_fragments
-        - load_atac_tenx
-        - load_mtx
-        - read_mtx_csr
-        - get_cell_ranger_params
+
+::: bixverse.io.load_h5ad
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_h5ad_norm
+    options:
+      heading_level: 3
+
+::: bixverse.io.stream_h5ad
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_tenx_h5
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_atac_fragments
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_atac_tenx
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_mtx
+    options:
+      heading_level: 3
+
+::: bixverse.io.read_mtx_csr
+    options:
+      heading_level: 3
+
+::: bixverse.io.get_cell_ranger_params
+    options:
+      heading_level: 3
 
 ## Loading several files
 
-::: bixverse.io
+::: bixverse.io.prescan_h5ad_files
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - prescan_h5ad_files
-        - prescan_tenx_h5_files
-        - prescan_mtx_dirs
-        - Prescan
-        - load_multi_h5ad
-        - load_multi_tenx_h5
-        - load_multi_mtx
-        - merge_sc_experiments
+
+::: bixverse.io.prescan_tenx_h5_files
+    options:
+      heading_level: 3
+
+::: bixverse.io.prescan_mtx_dirs
+    options:
+      heading_level: 3
+
+::: bixverse.io.Prescan
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_multi_h5ad
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_multi_tenx_h5
+    options:
+      heading_level: 3
+
+::: bixverse.io.load_multi_mtx
+    options:
+      heading_level: 3
+
+::: bixverse.io.merge_sc_experiments
+    options:
+      heading_level: 3
 
 ## Looking at a file first
 
-::: bixverse.io
+::: bixverse.io.detect_raw_count_slot
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - detect_raw_count_slot
-        - get_array_dtype
-        - get_h5ad_dimensions
-        - H5adDims
-        - read_h5ad_metadata
-        - get_tenx_h5_metadata
-        - TenxH5Meta
-        - read_tenx_h5_metadata
+
+::: bixverse.io.get_array_dtype
+    options:
+      heading_level: 3
+
+::: bixverse.io.get_h5ad_dimensions
+    options:
+      heading_level: 3
+
+::: bixverse.io.H5adDims
+    options:
+      heading_level: 3
+
+::: bixverse.io.read_h5ad_metadata
+    options:
+      heading_level: 3
+
+::: bixverse.io.get_tenx_h5_metadata
+    options:
+      heading_level: 3
+
+::: bixverse.io.TenxH5Meta
+    options:
+      heading_level: 3
+
+::: bixverse.io.read_tenx_h5_metadata
+    options:
+      heading_level: 3
 
 ## Saving and reopening
 
-::: bixverse.io
+::: bixverse.io.save
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - save
-        - load_existing
+
+::: bixverse.io.load_existing
+    options:
+      heading_level: 3
 
 ## Exporting
 
-::: bixverse.io
+::: bixverse.io.save_h5ad
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - save_h5ad
-        - save_zarr
-        - to_anndata
-        - add_to_anndata
-        - convert
-        - write_h5ad_sc
-        - write_tenx_h5_sc
-        - write_cellranger_output
+
+::: bixverse.io.save_zarr
+    options:
+      heading_level: 3
+
+::: bixverse.io.to_anndata
+    options:
+      heading_level: 3
+
+::: bixverse.io.add_to_anndata
+    options:
+      heading_level: 3
+
+::: bixverse.io.convert
+    options:
+      heading_level: 3
+
+::: bixverse.io.write_h5ad_sc
+    options:
+      heading_level: 3
+
+::: bixverse.io.write_tenx_h5_sc
+    options:
+      heading_level: 3
+
+::: bixverse.io.write_cellranger_output
+    options:
+      heading_level: 3
 
 ## Store maintenance
 
-::: bixverse.io
+::: bixverse.io.archive_sc_exp
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - archive_sc_exp
-        - upgrade_sc_store
+
+::: bixverse.io.upgrade_sc_store
+    options:
+      heading_level: 3
 
 ## Synthetic data
 
-::: bixverse.io
+::: bixverse.io.generate_single_cell_test_data
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - generate_single_cell_test_data
-        - SyntheticData
-        - generate_single_cell_test_data_adt
-        - SyntheticAdtData
-        - generate_cellsweep_test_data
-        - SyntheticCellsweepData
-        - generate_dialogue_test_data
-        - SyntheticDialogueData
+
+::: bixverse.io.SyntheticData
+    options:
+      heading_level: 3
+
+::: bixverse.io.generate_single_cell_test_data_adt
+    options:
+      heading_level: 3
+
+::: bixverse.io.SyntheticAdtData
+    options:
+      heading_level: 3
+
+::: bixverse.io.generate_cellsweep_test_data
+    options:
+      heading_level: 3
+
+::: bixverse.io.SyntheticCellsweepData
+    options:
+      heading_level: 3
+
+::: bixverse.io.generate_dialogue_test_data
+    options:
+      heading_level: 3
+
+::: bixverse.io.SyntheticDialogueData
+    options:
+      heading_level: 3
 
 ## Example data sets
 
-::: bixverse.io
+::: bixverse.io.download_pbmc3k
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - download_pbmc3k
-        - download_pbmc8k
-        - download_pbmc_1k_5p
-        - download_pbmc_batches
-        - download_pbmc_multiome
-        - download_pbmc_totalseq_data
-        - download_kang_pbmc
-        - download_demuxlet_pbmc
-        - download_cd34_data
-        - download_marrow_cd34
-        - download_dialogue_uc
-        - download_ahern_covid
-        - download_thymus_ageing
+
+::: bixverse.io.download_pbmc8k
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_pbmc_1k_5p
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_pbmc_batches
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_pbmc_multiome
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_pbmc_totalseq_data
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_kang_pbmc
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_demuxlet_pbmc
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_cd34_data
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_marrow_cd34
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_dialogue_uc
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_ahern_covid
+    options:
+      heading_level: 3
+
+::: bixverse.io.download_thymus_ageing
+    options:
+      heading_level: 3

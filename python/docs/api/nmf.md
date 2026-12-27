@@ -10,78 +10,108 @@ Worked through in [Gene set analysis and GRN inference on PBMCs](../vignettes/ba
 
 ## Choosing k
 
-::: bixverse.nmf
+::: bixverse.nmf.nmf_k_sweep
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - nmf_k_sweep
-        - NmfKSweepResult
+
+::: bixverse.nmf.NmfKSweepResult
+    options:
+      heading_level: 3
 
 ## Consensus NMF
 
-::: bixverse.nmf
+::: bixverse.nmf.consensus_nmf
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - consensus_nmf
-        - ConsensusNmfResult
-        - get_stability
+
+::: bixverse.nmf.ConsensusNmfResult
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.get_stability
+    options:
+      heading_level: 3
 
 ## Single and repeated runs
 
-::: bixverse.nmf
+::: bixverse.nmf.nmf
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - nmf
-        - NmfResult
-        - stabilised_nmf
-        - StabilisedNmfResult
-        - get_best_run
+
+::: bixverse.nmf.NmfResult
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.stabilised_nmf
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.StabilisedNmfResult
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.get_best_run
+    options:
+      heading_level: 3
 
 ## Reading the programmes
 
-::: bixverse.nmf
+::: bixverse.nmf.spectra_score
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - spectra_score
-        - SpectraScoreResult
-        - get_scores
-        - get_top_genes
+
+::: bixverse.nmf.SpectraScoreResult
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.get_scores
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.get_top_genes
+    options:
+      heading_level: 3
 
 ## Comparing programmes
 
-::: bixverse.nmf
+::: bixverse.nmf.usage_test
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - usage_test
-        - UsageTestResult
-        - match_programmes
-        - ProgrammeMatchResult
-        - meta_programmes
-        - MetaProgrammesResult
+
+::: bixverse.nmf.UsageTestResult
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.match_programmes
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.ProgrammeMatchResult
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.meta_programmes
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.MetaProgrammesResult
+    options:
+      heading_level: 3
 
 ## Reading results
 
-::: bixverse.nmf
+::: bixverse.nmf.get_w
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - get_w
-        - get_h
-        - get_data
-        - get_params
+
+::: bixverse.nmf.get_h
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.get_data
+    options:
+      heading_level: 3
+
+::: bixverse.nmf.get_params
+    options:
+      heading_level: 3

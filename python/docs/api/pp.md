@@ -10,46 +10,48 @@ Worked through in [Analysing PBMCs with bixverse](../vignettes/pbmc_single_cell.
 
 ## Highly variable genes
 
-::: bixverse.pp
+::: bixverse.pp.find_hvg
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - find_hvg
-        - get_hvg_data
-        - find_hvg_batch_aware
-        - BatchHvg
+
+::: bixverse.pp.get_hvg_data
+    options:
+      heading_level: 3
+
+::: bixverse.pp.find_hvg_batch_aware
+    options:
+      heading_level: 3
+
+::: bixverse.pp.BatchHvg
+    options:
+      heading_level: 3
 
 ## PCA
 
-::: bixverse.pp
+::: bixverse.pp.calculate_pca
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - calculate_pca
 
 ## Residuals and scTransform
 
-::: bixverse.pp
+::: bixverse.pp.fit_residuals
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - fit_residuals
-        - ResidualFit
-        - sct_corrected_counts
-        - CorrectedCounts
+
+::: bixverse.pp.ResidualFit
+    options:
+      heading_level: 3
+
+::: bixverse.pp.sct_corrected_counts
+    options:
+      heading_level: 3
+
+::: bixverse.pp.CorrectedCounts
+    options:
+      heading_level: 3
 
 ## MAGIC imputation
 
-::: bixverse.pp
+::: bixverse.pp.run_magic
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_magic

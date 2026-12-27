@@ -8,12 +8,14 @@
 
 ## Inference
 
-::: bixverse.cnv
+::: bixverse.cnv.infer_cnv
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - infer_cnv
-        - CnvResult
-        - LOG_ODDS_COLUMNS
+
+::: bixverse.cnv.CnvResult
+    options:
+      heading_level: 3
+
+::: bixverse.cnv.LOG_ODDS_COLUMNS
+    options:
+      heading_level: 3

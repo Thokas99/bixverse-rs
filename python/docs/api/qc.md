@@ -10,38 +10,50 @@ Worked through in [Analysing PBMCs with bixverse](../vignettes/pbmc_single_cell.
 
 ## Per-cell metrics
 
-::: bixverse.qc
+::: bixverse.qc.gene_set_proportions
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - gene_set_proportions
-        - top_genes_perc
-        - get_available_features
+
+::: bixverse.qc.top_genes_perc
+    options:
+      heading_level: 3
+
+::: bixverse.qc.get_available_features
+    options:
+      heading_level: 3
 
 ## Outlier calls
 
-::: bixverse.qc
+::: bixverse.qc.run_cell_qc
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_cell_qc
-        - run_cell_qc_fixed
-        - CellQc
-        - get_data
-        - per_cell_qc_outlier
-        - MadOutlier
+
+::: bixverse.qc.run_cell_qc_fixed
+    options:
+      heading_level: 3
+
+::: bixverse.qc.CellQc
+    options:
+      heading_level: 3
+
+::: bixverse.qc.get_data
+    options:
+      heading_level: 3
+
+::: bixverse.qc.per_cell_qc_outlier
+    options:
+      heading_level: 3
+
+::: bixverse.qc.MadOutlier
+    options:
+      heading_level: 3
 
 ## Adjusting the calls
 
-::: bixverse.qc
+::: bixverse.qc.flag_cells
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - flag_cells
-        - rescue_cells
+
+::: bixverse.qc.rescue_cells
+    options:
+      heading_level: 3
