@@ -24,6 +24,8 @@ results differ. `load_h5ad` from `raw.X` returns all raw genes.
   or anndata Zarr store.
 - The loaders take `overwrite=False` to refuse a directory that already holds an
   experiment.
+- `bv.de.nebula` (and the GPU wheel's) takes cell indices in `cells_to_use`, next to
+  ids.
 - `bv.io.verify` checks every chunk of a store against its checksum.
 - `bv.pathways.lm_activity_matrix`: ULM and MLM scores of a matrix or a named
   statistic, such as a DE result.
@@ -49,6 +51,8 @@ results differ. `load_h5ad` from `raw.X` returns all raw genes.
 - A failed load leaves the experiment that was in the directory untouched.
 - Looking up a gene or cell id that occurs more than once raises. It returned
   the last copy.
+- `cells_to_use` of `bv.de.nebula` raises on an id that occurs more than once. It
+  fitted every copy.
 - Integer columns of `obs` and `var` beyond 32 bits are kept as 64-bit integers.
   They were null before. A column with values beyond 64 bits is skipped.
 - The `bv.nmf` fits are faster. Results do not change.
@@ -88,12 +92,18 @@ results differ. `load_h5ad` from `raw.X` returns all raw genes.
   design columns that share a name.
 - A failed rewrite of a gene activity store leaves the old one untouched, and an
   interrupted `bv.io.save` no longer leaves files that load as valid.
+- The `bv.pl` extracts and plots keep one row per cell when cell ids repeat. Cells
+  were drawn more than once, some with the values of another.
 - `bv.io.save` raises `FileExistsError` instead of replacing saved results the
   object never loaded, as on one opened with `bv.SingleCells(dir)`. Reopen a
   saved experiment with `bv.io.load_existing`.
 - `bv.de.nebula` (and the GPU wheel's), `bv.de.test_proportions` and the Milo
   tests raise when the last design term has one level and neither `coef` nor
   `contrast` is given. They tested another column.
+
+**Docs**
+
+- The docs site is built with Zensical, and has a vignette for `bixverse.standard`.
 
 ## 0.6.1
 
