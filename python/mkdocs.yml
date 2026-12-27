@@ -52,6 +52,7 @@ nav:
           - Design choices: vignettes/design_single_cell.ipynb
           - Thinking the bixverse way: vignettes/thinking_single_cell.ipynb
           - Data I/O: vignettes/single_cell_io.ipynb
+          - The standard workflow: vignettes/standard_workflow.ipynb
           - Analysing PBMCs: vignettes/pbmc_single_cell.ipynb
           - Plotting: vignettes/single_cell_visualisation.ipynb
           - Scaling to millions of cells: vignettes/single_cell_big_data.ipynb

@@ -60,7 +60,8 @@ bv.embed.umap(sc)
 ```
 
 Prefer one call per step with the usual defaults? That is
-[`bixverse.standard`](api/standard.md), or `bv.st`.
+[`bixverse.standard`](api/standard.md), or `bv.st`, worked through in
+[the standard workflow](vignettes/standard_workflow.ipynb).
 
 Building an experiment from MTX, h5ad, 10x h5 or an in-memory matrix is in the
 [quickstart](quickstart.md). The [vignettes](vignettes/pbmc_single_cell.ipynb)
