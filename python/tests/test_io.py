@@ -160,7 +160,9 @@ def test_multi_h5ad_keeps_gene_columns_from_the_first_file_holding_a_gene(
         {"a": tmp_path / "a.h5ad", "b": tmp_path / "b.h5ad"}, gene_universe="union"
     )
 
-    with pytest.warns(UserWarning, match=r"symbol \(30 genes\), n_cells \(30"):
+    # either order: it follows how the anndata version stores strings
+    both = r"(?=.*symbol \(30 genes\)).*n_cells \(30 genes\)"
+    with pytest.warns(UserWarning, match=both):
         var = bv.io.load_multi_h5ad(tmp_path / "sc", prescan, qc=QC).var()
 
     assert "n_cells" not in var.columns and "length" not in var.columns
