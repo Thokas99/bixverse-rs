@@ -108,18 +108,15 @@ def _obs_rows(sc: ScOrMc, cols: Sequence[str]) -> pl.DataFrame:
 
 @beartype
 def _with_obs(
-    frame: pl.DataFrame, sc: ScOrMc, cols: Sequence[str] | None
+    frame: pl.DataFrame, sc: ScOrMc, cols: Sequence[str] | None, rows: np.ndarray
 ) -> pl.DataFrame:
-    """`frame` with obs columns joined on `cell_id`, its row order kept."""
+    """`frame` with obs columns attached; `rows` are the positions of its rows
+    among those of `_row_ids`. By position, as cell ids can repeat."""
+    cols = [c for c in dict.fromkeys(cols or ()) if c != "cell_id"]
     if not cols:
         return frame
-    cols = [c for c in dict.fromkeys(cols) if c != "cell_id"]
-    obs = pl.concat(
-        [pl.DataFrame({"cell_id": _row_ids(sc)}), _obs_rows(sc, cols)],
-        how="horizontal",
-    )
-    return frame.drop([c for c in cols if c in frame.columns]).join(
-        obs, on="cell_id", how="left", maintain_order="left"
+    return frame.drop([c for c in cols if c in frame.columns]).hstack(
+        _obs_rows(sc, cols)[rows]
     )
 
 
@@ -341,7 +338,7 @@ def extract_embedding_data(
         {"cell_id": _row_ids(sc)}
         | {f"dim_{i + 1}": embd[:, i].astype(np.float64) for i in range(embd.shape[1])}
     )
-    return _with_obs(frame, sc, obs_cols)
+    return _with_obs(frame, sc, obs_cols, np.arange(frame.height))
 
 
 ##############
@@ -414,29 +411,33 @@ def extract_gene_expression(
             f: _scale_in_memory(mat[:, i], clip) if scale else mat[:, i]
             for i, f in enumerate(feats)
         }
-    frame = pl.DataFrame({"cell_id": _expr_ids(sc, modality)} | columns)
-    return _with_obs(frame, sc, obs_cols)
+    rows = _expr_rows(sc, modality)
+    frame = pl.DataFrame({"cell_id": _row_ids(sc)[rows]} | columns)
+    return _with_obs(frame, sc, obs_cols, rows)
 
 
 @beartype
-def _expr_ids(sc: ScOrMc, modality: ExprModality) -> np.ndarray:
-    """Ids of the expression rows: the ADT matrix can miss kept cells."""
+def _expr_rows(sc: ScOrMc, modality: ExprModality) -> np.ndarray:
+    """Positions of the expression rows among those of `_row_ids`: the ADT
+    matrix can miss kept cells."""
+    ids = _row_ids(sc)
     if modality == "adt":
         assert isinstance(sc, SingleCellsMultiModal)
-        return require_adt(sc).cell_ids[adt_rows(sc, None, True)]
-    return _row_ids(sc)
+        held = set(require_adt(sc).cell_ids)
+        return np.flatnonzero([c in held for c in ids])
+    return np.arange(len(ids))
 
 
 @beartype
 def _groups_for(
-    sc: ScOrMc, ids: np.ndarray, grouping_variable: str
+    sc: ScOrMc, rows: np.ndarray, grouping_variable: str
 ) -> tuple[np.ndarray, list[str]]:
-    """Group codes for the rows `ids` (-1 when missing) and the levels.
+    """Group codes for the `rows` of `_row_ids` (-1 when missing) and the levels.
 
     Raises:
         ValueError: If the column is entirely missing.
     """
-    col = _with_obs(pl.DataFrame({"cell_id": ids}), sc, [grouping_variable])
+    col = _obs_rows(sc, [grouping_variable])[rows]
     codes, levels = _as_factor(col[grouping_variable])
     if (codes < 0).all():
         raise ValueError(f"Grouping variable `{grouping_variable}` is entirely NA.")
@@ -478,7 +479,7 @@ def extract_dot_plot_data(
         >>> dots = bv.pl.extract_dot_plot_data(sc, genes, "leiden")
     """
     check_modality(sc, modality)
-    codes, levels = _groups_for(sc, _expr_ids(sc, modality), grouping_variable)
+    codes, levels = _groups_for(sc, _expr_rows(sc, modality), grouping_variable)
     keep = codes >= 0
     codes, levels = _drop_levels(codes[keep], levels)
     n_groups = len(levels)
@@ -577,6 +578,10 @@ def extract_feature_plot_data(
     Returns:
         `cell_id`, `dim_*`, the obs columns, `gene` (Enum) and `expression`.
 
+    Raises:
+        ValueError: If `expr_sc` is another object and cell ids repeat in
+            either.
+
     Examples:
         >>> long = bv.pl.extract_feature_plot_data(sc, genes, "umap", scale=True)
     """
@@ -592,7 +597,17 @@ def extract_feature_plot_data(
         sc, embedding, obs_cols=obs_cols, modality=embd_modality
     )
     feats = [c for c in expr.columns if c != "cell_id"]
-    merged = embd.join(expr, on="cell_id", how="inner", maintain_order="left")
+    if expr_sc is None or expr_sc is sc:
+        merged = embd[_expr_rows(sc, expr_modality)].hstack(expr.select(feats))
+    else:
+        if (
+            embd["cell_id"].is_duplicated().any()
+            or expr["cell_id"].is_duplicated().any()
+        ):
+            raise ValueError(
+                "Cell ids repeat, so the cells of sc and expr_sc cannot be matched."
+            )
+        merged = embd.join(expr, on="cell_id", how="inner", maintain_order="left")
     return _melt(merged, embd.columns, feats)
 
 
@@ -631,7 +646,7 @@ def extract_gene_violin_data(
         sc, features, scale=scale, clip=clip, modality=modality, layer=layer
     )
     feats = [c for c in expr.columns if c != "cell_id"]
-    codes, levels = _groups_for(sc, expr["cell_id"].to_numpy(), grouping_variable)
+    codes, levels = _groups_for(sc, _expr_rows(sc, modality), grouping_variable)
     expr = expr.with_columns(
         _enum([levels[c] if c >= 0 else None for c in codes], levels, "group")
     )
@@ -692,8 +707,12 @@ def extract_feature_pair(
     e2 = extract_gene_expression(
         sc, [id_2], scale=scale, clip=clip, modality=mod_2, layer=layer
     ).rename({id_2: "feature_2"})
-    pair = e1.join(e2, on="cell_id", how="inner", maintain_order="left")
-    return _with_obs(pair, sc, obs_cols)
+    rows_1, rows_2 = _expr_rows(sc, mod_1), _expr_rows(sc, mod_2)
+    rows = np.intersect1d(rows_1, rows_2)
+    pair = e1[np.flatnonzero(np.isin(rows_1, rows))].hstack(
+        e2[np.flatnonzero(np.isin(rows_2, rows))].select("feature_2")
+    )
+    return _with_obs(pair, sc, obs_cols, rows)
 
 
 #########################
