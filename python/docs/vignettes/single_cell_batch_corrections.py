@@ -113,8 +113,8 @@ sc
 # ### Quality control
 #
 # Before batch correction, we filter out low-quality cells using mitochondrial
-# gene proportions and library complexity metrics. In a multi file import the
-# additional var columns are dropped, so the gene symbols come from one of the
+# gene proportions and library complexity metrics. Genes are matched
+# on `gene_id` across the files, and here the gene symbols come from one of the
 # h5ad files.
 
 # %%

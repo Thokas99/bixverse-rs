@@ -144,6 +144,9 @@ sc = bv.io.load_multi_h5ad("exp/pooled", prescan)
   `"intersection"` or `"union"`. `prescan_mtx_dirs(dirs, exp_ids)` always
   intersects. All need two or more inputs with unique ids.
 - obs gains `exp_id`, and `cell_id` is prefixed with it.
+- Genes are matched on `gene_id` only. var keeps the gene columns of the files.
+  Where they disagree, text keeps the first file's value, numbers and flags are
+  dropped, and a warning names the columns.
 - `merge_sc_experiments(directory, inputs, exp_ids)` combines loaded
   experiments: shared genes, kept cells, no cache.
 
@@ -191,8 +194,11 @@ from the genes the PCA ran on, only alongside `X_pca`) and
 `obsp/connectivities`. Stale artefacts are skipped with a warning.
 `bv.io.save_zarr(sc, path)` writes the same to an AnnData Zarr store, with the
 same arguments. `bv.io.to_anndata(sc)` builds the same as an `AnnData` in
-memory (`anndata` extra), and `bv.io.convert(directory, out)` writes a saved
-experiment directory to `.h5ad` or `.zarr`.
+memory (`anndata` extra); it also takes `cells=`, a subset, and `lazy=True` for
+dask arrays that read the store when computed. `bv.io.add_to_anndata(sc, adata)`
+puts the results on an existing `AnnData`, matched by id, and replaces nothing
+already there. `bv.io.convert(directory, out)` writes a saved experiment
+directory to `.h5ad` or `.zarr`.
 
 `write_h5ad_sc()` holds the whole matrix in memory and writes `X` as `float32`
 CSR, the first obs / var column as index. It converts its input to contiguous

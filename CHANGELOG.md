@@ -5,8 +5,9 @@
 Faster SCENIC on the CPU and GPU, and fixes to its GRN step and to cisTarget.
 SCENIC importances differ at the same seed for all three learners. Faster NMF
 on the CPU, cNMF gene scores, and comparisons of NMF programmes between groups,
-fits and samples. NMF results do not change. hdWGCNA networks. AnnData loads
-read the genes of their own slot and refuse damaged input.
+fits and samples. NMF results do not change. hdWGCNA networks and single cell
+module eigengenes. AnnData loads read the genes of their own slot and refuse
+damaged input. ann-search-rs 0.15.1.
 
 ### Breaking
 
@@ -32,6 +33,9 @@ read the genes of their own slot and refuse damaged input.
 
 - `methods::hdwgcna`: soft-power table, network construction, module eigengenes
   and kME as hdWGCNA and WGCNA compute them, on `f32` or `f64`.
+- `mc_generation::hdwgcna_prep` and `hdwgcna_modules`: hdWGCNA's gene selection
+  and metacells, and module eigengenes (with optional Harmony) and kME streamed
+  from the store.
 - `methods::dynamic_tree_cut`: dynamicTreeCut's hybrid cut, without the PAM
   stage.
 - `methods::module_programmes`: kME, eigengene order, reassignment, hub genes
@@ -54,6 +58,7 @@ read the genes of their own slot and refuse damaged input.
 
 ### Changed
 
+- ann-search-rs 0.15.1. Results are unchanged.
 - `RandomForestConfig` and `ExtraTreesConfig` default to `max_depth` 8, was 10,
   as in R and Python. Results differ on the defaults.
 - `calc_tom` allocates one matrix instead of two. Results are unchanged.
@@ -69,8 +74,9 @@ read the genes of their own slot and refuse damaged input.
 - NMF on sparse input is faster on the CPU, most of all with random restarts,
   which share their passes over the matrix. More restarts can be in memory at
   once (`NmfInput::runs_per_pass`). Results are unchanged.
-- ULM / MLM p-values no longer slow down after a parallel matrix product, and
-  `lm_activity` on a store needs less memory. Results are unchanged.
+- Matrix products and decompositions no longer slow down the code after them on
+  x86-64, ULM / MLM p-values included. Results are unchanged.
+- `lm_activity` on a store needs less memory. Results are unchanged.
 
 ### Fixes
 

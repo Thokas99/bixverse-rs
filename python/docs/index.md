@@ -59,6 +59,9 @@ bv.graph.find_clusters(sc, res=1.0, name="leiden_clusters")
 bv.embed.umap(sc)
 ```
 
+Prefer one call per step with the usual defaults? That is
+[`bixverse.standard`](api/standard.md), or `bv.st`.
+
 Building an experiment from MTX, h5ad, 10x h5 or an in-memory matrix is in the
 [quickstart](quickstart.md). The [vignettes](vignettes/pbmc_single_cell.ipynb)
 walk through the rest of the suite, the [API reference](api/core.md) has
