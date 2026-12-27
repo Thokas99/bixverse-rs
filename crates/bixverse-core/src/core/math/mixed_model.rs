@@ -14,6 +14,8 @@ use crate::core::math::distributions::t_pval_two_sided;
 use crate::core::math::linear_algebra::spd_log_det;
 use crate::core::math::optimise::brent_fmin;
 use crate::prelude::*;
+use crate::utils::faer_parallelism;
+use crate::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -183,6 +185,7 @@ impl RandomInterceptStats {
         let group_s = Mat::<f64>::from_fn(kept.len(), p, |i, j| sums[(kept[i], j)]);
 
         let xtx = xf.transpose() * &xf;
+        clear_upper_vector_state(faer_parallelism());
         let xty: Vec<f64> = (0..p)
             .map(|j| (0..n).map(|i| xf[(i, j)] * yf[i]).sum())
             .collect();
@@ -279,6 +282,8 @@ fn gls_solve(s: &RandomInterceptStats, lambda: f64) -> Result<GlsFit, CoreErrors
 
     let lu: PartialPivLu<f64> = a.partial_piv_lu();
     let a_inv = lu.inverse();
+    // p x p, too small for faer to use the workers
+    clear_upper_vector_state(faer::Par::Seq);
 
     let beta: Vec<f64> = (0..p)
         .map(|i| (0..p).map(|j| a_inv[(i, j)] * b[j]).sum())

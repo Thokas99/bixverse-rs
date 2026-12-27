@@ -30,7 +30,7 @@ use crate::prelude::*;
 use bixverse_core::core::math::matrix_helpers::scale_matrix_col;
 use bixverse_core::core::math::vector_helpers::pearson_correlation;
 use bixverse_core::utils::faer_parallelism;
-use bixverse_core::utils::gemm::gemm;
+use bixverse_core::utils::gemm::{clear_upper_vector_state, gemm};
 
 ////////////
 // Consts //
@@ -453,6 +453,7 @@ fn svd_init<T: BixverseFloat>(block: MatRef<T>, n_comp: usize) -> Result<Mat<T>,
     let svd = block
         .thin_svd()
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
+    clear_upper_vector_state(faer_parallelism());
     let v = svd.V();
     let p = block.ncols();
     let available = v.ncols();

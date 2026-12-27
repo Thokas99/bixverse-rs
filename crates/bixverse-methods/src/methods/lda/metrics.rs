@@ -11,7 +11,7 @@
 //!
 //! Mimno et al., Optimizing Semantic Coherence in Topic Models, EMNLP, 2011
 
-use bixverse_core::utils::gemm::gemm;
+use bixverse_core::utils::gemm::{clear_upper_vector_state, gemm};
 use faer::{Accum, Mat};
 use rayon::prelude::*;
 
@@ -235,6 +235,7 @@ where
     let svd = topic_region
         .thin_svd()
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
+    clear_upper_vector_state(faer_parallelism());
     let mut cm1: Vec<f64> = svd
         .S()
         .column_vector()

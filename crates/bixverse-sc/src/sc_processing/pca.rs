@@ -15,6 +15,8 @@ use bixverse_core::core::math::pca_svd::randomised_sparse_svd;
 use bixverse_core::core::math::pca_svd::*;
 use bixverse_core::core::math::sparse::sparse_svd_lanczos;
 use bixverse_core::core::math::{MAX_OVERSAMPLING_SINGLE_CELL, N_POWER_ITERS_SINGLE_CELL};
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 use bixverse_core::utils::simd::{sum_squared_dev_widen_simd_f32, sum_widen_simd_f32};
 
 ////////////
@@ -252,6 +254,7 @@ pub(crate) fn solve_dense_pca(
             let svd = scaled
                 .thin_svd()
                 .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
+            clear_upper_vector_state(faer_parallelism());
             RandomSvdResults {
                 u: svd.U().to_owned(),
                 v: svd.V().to_owned(),

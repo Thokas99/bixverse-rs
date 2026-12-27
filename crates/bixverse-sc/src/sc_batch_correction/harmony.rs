@@ -10,6 +10,8 @@ use thousands::*;
 use crate::prelude::parse_verbosity_level;
 use crate::prelude::*;
 use bixverse_core::ml::clustering::k_means::{KMeansParamsWrappers, KMeansSpec};
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 use super::batch_utils::par_for_each_col_mut;
 use super::harmony_core::{
@@ -308,6 +310,7 @@ pub fn create_batch_infos(
 /// Distance matrix (K x N)
 pub fn compute_cosine_distances(centroids: MatRef<f32>, data_cos: MatRef<f32>) -> Mat<f32> {
     let mut dist = centroids * data_cos.transpose();
+    clear_upper_vector_state(faer_parallelism());
     par_for_each_col_mut(&mut dist, |_, col| {
         col.iter_mut().for_each(|x| *x = 2.0 * (1.0 - *x));
     });

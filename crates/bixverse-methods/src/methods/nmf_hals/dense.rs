@@ -1,7 +1,7 @@
 //! Dense backend for NMF. Borrows V as a faer `MatRef` and routes both data
 //! products through `utils::gemm::gemm`.
 
-use bixverse_core::utils::gemm::gemm;
+use bixverse_core::utils::gemm::{clear_upper_vector_state, gemm};
 use faer::{Accum, Mat, MatRef};
 
 use super::NmfInput;
@@ -120,6 +120,7 @@ impl<F: BixverseFloat> NmfInput<F> for DenseInput<'_, F> {
                 .v
                 .thin_svd()
                 .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
+            clear_upper_vector_state(faer_parallelism());
 
             let u_full = svd.U();
             let v_full = svd.V();

@@ -15,6 +15,8 @@ use crate::prelude::*;
 use bixverse_core::core::math::linear_algebra::nnls_gram;
 use bixverse_core::core::math::sparse::{RowBlock, accumulate_rows};
 use bixverse_core::core::math::vector_helpers::top_n;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 use bixverse_methods::methods::nmf_hals::usage_totals;
 use bixverse_sc_data::store::chunk::{INDEX_DROPPED, gene_subset_map};
 
@@ -332,6 +334,7 @@ where
 
     let (pinv, usage_rank) = symmetric_pinv(gram_of_rows(rows, n, k, width).as_ref())?;
     let gram_norm = gram_of_rows(&rows[k..], n, k, width);
+    clear_upper_vector_state(faer_parallelism());
 
     let n_genes = gene_reader.dims().total_genes;
     let all_genes: Vec<usize> = (0..n_genes).collect();
@@ -509,6 +512,7 @@ where
         }
     }
     let gram = &spectra * spectra.transpose();
+    clear_upper_vector_state(faer_parallelism());
 
     // data divided by the sample SD (ddof 1), added up cell range by cell range
     let chunks = gene_reader.read_gene_parallel_raw(&usable)?;

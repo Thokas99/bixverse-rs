@@ -1,7 +1,7 @@
 //! Sparse matrix formats, sparse operations and helpers to transform different
 //! formats into each other.
 
-use crate::utils::gemm::gemm;
+use crate::utils::gemm::{clear_upper_vector_state, gemm};
 use crate::utils::simd::{SimdLevel, detect_simd_level};
 use faer::{Accum, Mat, MatMut, MatRef, Par};
 use num_traits::ToPrimitive;
@@ -1409,6 +1409,7 @@ pub(crate) fn symmetric_eigen_descending(
     let eig = block
         .self_adjoint_eigen(faer::Side::Lower)
         .map_err(|_| CoreErrors::FaerEigenError)?;
+    clear_upper_vector_state(faer_parallelism());
 
     let raw_values = eig.S();
     let raw_vectors = eig.U();
@@ -1872,6 +1873,7 @@ where
     basis
         .subcols_mut(0, b)
         .copy_from(start.qr().compute_thin_Q());
+    clear_upper_vector_state(faer_parallelism());
 
     // Residual block of the last cycle, `A V = V H + resid_q resid_r E^T`.
     let mut resid_q = Mat::<f64>::zeros(n, b);

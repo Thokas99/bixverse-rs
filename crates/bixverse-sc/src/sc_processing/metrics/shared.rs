@@ -20,6 +20,7 @@ use thousands::*;
 
 use crate::prelude::*;
 use bixverse_core::core::math::vector_helpers::median;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -557,6 +558,7 @@ pub fn silhouette_width(
                         1.0,
                         Par::Seq,
                     );
+                    clear_upper_vector_state(Par::Seq);
                     for jj in 0..ct {
                         let col = c0 + jj;
                         let l_j = sub_labels[col];

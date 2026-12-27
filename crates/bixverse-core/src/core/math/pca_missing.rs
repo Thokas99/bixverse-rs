@@ -17,6 +17,7 @@ use rayon::prelude::*;
 
 use crate::prelude::*;
 use crate::utils::faer_parallelism;
+use crate::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -451,7 +452,10 @@ fn spd_inverse(a: MatRef<f64>) -> Result<(Mat<f64>, f64), CoreErrors> {
             .iter()
             .map(|v| v.ln())
             .sum::<f64>();
-    Ok((llt.inverse(), logdet))
+    let inv = llt.inverse();
+    // also runs once per row inside a parallel loop
+    clear_upper_vector_state(faer::Par::Seq);
+    Ok((inv, logdet))
 }
 
 /// Cumulative R^2 of the rank-1..k reconstructions `scores %*% t(loadings)`.
@@ -642,6 +646,7 @@ fn ppca_fit(
     let yc = gemm(MatRef::from_row_major_slice(&prep.y, n, d), c.as_ref());
     let mut x = &yc * spd_inverse(ctc.as_ref())?.0;
     let xtx = x.transpose() * &x;
+    clear_upper_vector_state(faer_parallelism());
     let resid_all =
         y_obs_sq - 2.0 * frob_dot(yc.as_ref(), x.as_ref()) + frob_dot(xtx.as_ref(), ctc.as_ref());
     let miss_sq = if prep.n_missing > 0 {
@@ -674,6 +679,7 @@ fn ppca_fit(
         let ytx = gemm(y_mat.transpose(), x.as_ref());
         c = &ytx * spd_inverse((&xtx + &sx * nf).as_ref())?.0;
         ctc = c.transpose() * &c;
+        clear_upper_vector_state(faer_parallelism());
 
         let resid =
             y_sq - 2.0 * frob_dot(ytx.as_ref(), c.as_ref()) + frob_dot(xtx.as_ref(), ctc.as_ref());
@@ -681,6 +687,7 @@ fn ppca_fit(
         // takes the trace. Kept for parity; imputation RMSE agreed to five
         // significant digits between the two on three test shapes.
         let ctc_sx = &ctc * &sx;
+        clear_upper_vector_state(faer_parallelism());
         let ctc_sx_sum: f64 = ctc_sx.col_iter().map(|col| col.iter().sum::<f64>()).sum();
         ss = (resid + nf * ctc_sx_sum + n_miss * ss_old) / (nf * df);
 
@@ -737,6 +744,7 @@ fn ppca_fit(
     let u = eig.U();
     let vecs = Mat::from_fn(k, k, |i, j| u[(i, k - 1 - j)]);
     let loadings = &c_orth * &vecs;
+    clear_upper_vector_state(faer_parallelism());
     let scores = gemm(y_mat, loadings.as_ref());
 
     let r2 = r2_cum(&prep.y, None, d, scores.as_ref(), loadings.as_ref());
@@ -879,6 +887,7 @@ fn bpca_init(prep: &PreppedData, k: usize) -> Result<BpcaState, CoreErrors> {
     let svd = yc
         .thin_svd()
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
+    clear_upper_vector_state(faer_parallelism());
     let s = svd.S().column_vector();
     let v = svd.V();
     let eig: Vec<f64> = (0..k).map(|l| s[l] * s[l] / (nf - 1.0)).collect();
@@ -938,6 +947,7 @@ fn bpca_step(
     let eye = Mat::<f64>::identity(k, k);
 
     let ptp = state.pa.transpose() * &state.pa;
+    clear_upper_vector_state(faer_parallelism());
     let rx = &eye + &ptp * tau + &state.sig_w;
     let (rx_inv, _) = spd_inverse(rx.as_ref())?;
     let base = &eye + &state.sig_w;
@@ -1042,6 +1052,7 @@ fn bpca_step(
     let dw = &rx_inv + (t.transpose() * &state.pa * &rx_inv) * tau + alpha_diag;
     let dw_inv = dw.partial_piv_lu().inverse();
     state.pa = &t * &dw_inv;
+    clear_upper_vector_state(faer_parallelism());
 
     let tr_tpa = frob_dot(t.as_ref(), state.pa.as_ref());
     state.tau = (df + 2.0 * BPCA_GTAU0 / nf)

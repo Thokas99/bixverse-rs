@@ -26,6 +26,8 @@ use crate::mc_generation::hdwgcna_prep::check_cells;
 use crate::prelude::*;
 use crate::sc_batch_correction::harmony_v2::{HarmonyParamsV2, harmony_v2};
 use crate::sc_processing::utils_doublets::CELL_SCAN_BLOCK;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 /// Unassigned gene.
 const NONE: u32 = u32::MAX;
@@ -862,6 +864,7 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
             let eig = dense
                 .self_adjoint_eigen(Side::Lower)
                 .map_err(|_| CoreErrors::FaerEigenError)?;
+            clear_upper_vector_state(faer_parallelism());
             drop(dense);
             let mut order: Vec<usize> = (0..m).collect();
             order.sort_by(|&a, &b| eig.S()[b].total_cmp(&eig.S()[a]));

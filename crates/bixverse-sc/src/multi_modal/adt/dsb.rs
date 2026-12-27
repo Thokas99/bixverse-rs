@@ -20,6 +20,8 @@ use serde::Deserialize;
 
 use crate::prelude::*;
 use bixverse_core::ml::clustering::k_means::*;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////////////
 // Structs, Enums //
@@ -450,6 +452,7 @@ fn pc1_scores(noise_rows: &[Vec<f64>]) -> Result<Vec<f64>, ScErrors> {
     let svd = mat
         .thin_svd()
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
+    clear_upper_vector_state(faer_parallelism());
     let u = svd.U();
     let s = svd.S();
 

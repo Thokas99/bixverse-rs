@@ -10,6 +10,8 @@ use rayon::prelude::*;
 
 use super::*;
 use crate::prelude::*;
+use crate::utils::faer_parallelism;
+use crate::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -198,6 +200,7 @@ where
     assert_symmetric_mat!(matrix);
 
     let eigendecomp = matrix.eigen().map_err(|_| CoreErrors::FaerEigenError)?;
+    clear_upper_vector_state(faer_parallelism());
 
     let s = eigendecomp.S();
     let u = eigendecomp.U();
@@ -282,6 +285,7 @@ where
         .thin_svd()
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
     let u = q * svd.U();
+    clear_upper_vector_state(faer_parallelism());
 
     Ok(RandomSvdResults {
         u,
@@ -362,8 +366,11 @@ where
         .thin_svd()
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
 
+    let u = q * svd.U();
+    clear_upper_vector_state(faer_parallelism());
+
     Ok(RandomSvdResults {
-        u: q * svd.U(),
+        u,
         v: svd.V().cloned(),
         s: svd.S().column_vector().iter().copied().collect(),
     })
@@ -558,6 +565,7 @@ where
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
 
     let u = &q * svd.U();
+    clear_upper_vector_state(faer_parallelism());
     let s: Vec<F> = svd.S().column_vector().iter().copied().collect();
     let v = svd.V().to_owned();
 
@@ -630,10 +638,12 @@ fn orthonormalise<F: BixverseFloat>(y: Mat<F>) -> Mat<F> {
         Some(y * l_inv.transpose())
     }
 
-    match cholesky_qr(&y).and_then(|q1| cholesky_qr(&q1)) {
+    let q = match cholesky_qr(&y).and_then(|q1| cholesky_qr(&q1)) {
         Some(q) => q,
         None => y.qr().compute_thin_Q(),
-    }
+    };
+    clear_upper_vector_state(faer_parallelism());
+    q
 }
 
 /// `Y^T Y` for a tall-skinny `Y`, parallel over row chunks
@@ -725,6 +735,7 @@ pub fn dense_covariance_svd(
     } else {
         x * &known
     };
+    clear_upper_vector_state(faer_parallelism());
     for (c, &s_c) in s.iter().enumerate() {
         let inv = if s_c > 0.0 { 1.0 / s_c } else { 0.0 };
         other.col_mut(c).iter_mut().for_each(|x| *x *= inv);
@@ -1012,6 +1023,7 @@ where
     let eig = MatRef::from_column_major_slice(&gram, m, m)
         .self_adjoint_eigen(faer::Side::Lower)
         .map_err(|_| CoreErrors::FaerEigenError)?;
+    clear_upper_vector_state(faer_parallelism());
     drop(gram);
     let (eig_vals, eig_vecs) = (eig.S(), eig.U());
     let mut top: Vec<usize> = (0..m).collect();

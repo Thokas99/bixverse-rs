@@ -18,6 +18,8 @@ use serde::{Deserialize, Deserializer, de::Error as _};
 
 use crate::prelude::*;
 use bixverse_core::core::math::distributions::t_pval_two_sided;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 /// decoupler's guard in `t = r sqrt(df / ((1 - r) (1 + r)))`. Kept so a
 /// perfect correlation gives the same large finite t as the reference.
@@ -384,19 +386,6 @@ impl ObsCrossProducts {
 // Models //
 ////////////
 
-/// Clear the upper vector state of the current thread
-///
-/// faer's x86 GEMM kernels are hand-written asm that leave it dirty on the
-/// threads they ran on, and the SSE maths behind the p-values then runs much
-/// slower there, also in later calls (ULM after an MLM).
-fn clear_upper_vector_state() {
-    #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("avx") {
-        // SAFETY: AVX is present
-        unsafe { std::arch::x86_64::_mm256_zeroupper() }
-    }
-}
-
 /// Per-set statistics for ULM
 #[derive(Clone, Debug)]
 struct UlmModel {
@@ -596,6 +585,7 @@ impl MlmModel {
         let du_inv = Mat::<f64>::from_fn(p, p, |i, j| d[i] * u[(i, j)] / lambda[j]);
         let du = Mat::<f64>::from_fn(p, p, |i, j| d[i] * u[(i, j)]);
         let g = &du_inv * du.transpose();
+        clear_upper_vector_state(faer_parallelism());
 
         Ok(Self {
             g,
@@ -630,10 +620,10 @@ impl MlmModel {
         let xty = MatRef::from_row_major_slice(&cp.xty, n_obs, n_sets);
         // the intercept row of G is added per observation below
         let beta_sets = xty * self.g.subrows(1, n_sets);
+        clear_upper_vector_state(faer_parallelism());
         let g = &self.g;
 
         let score_row = |o: usize, es_row: &mut [f64], mut pv_row: Option<&mut [f64]>| {
-            clear_upper_vector_state();
             let sum = cp.sum[o];
             let xty_row = &cp.xty[o * n_sets..(o + 1) * n_sets];
             let beta = |j: usize| beta_sets[(o, j)] + sum * g[(0, j)];
@@ -762,7 +752,6 @@ impl LmScorer {
             LmModel::Ulm(m) => {
                 let score_row = |o: usize, e: &mut [f64], p: Option<&mut [f64]>| {
                     let xty = &cp.xty[o * n_sets..(o + 1) * n_sets];
-                    clear_upper_vector_state();
                     m.score_obs(xty, cp.sum[o], cp.sum_sq[o], self.stat, e, p);
                 };
                 match pv.as_deref_mut() {

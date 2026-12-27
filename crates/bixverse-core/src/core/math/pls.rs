@@ -10,6 +10,8 @@ use faer::{Mat, MatRef};
 use rayon::prelude::*;
 
 use crate::prelude::*;
+use crate::utils::faer_parallelism;
+use crate::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -146,6 +148,7 @@ where
     let eig = m
         .self_adjoint_eigen(faer::Side::Lower)
         .map_err(|_| CoreErrors::FaerEigenError)?;
+    clear_upper_vector_state(faer_parallelism());
     let (vals, vecs) = (eig.S(), eig.U());
     let top = (0..m.nrows())
         .max_by(|&a, &b| vals[a].total_cmp(&vals[b]))

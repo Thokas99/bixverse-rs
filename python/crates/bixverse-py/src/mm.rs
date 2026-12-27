@@ -7,6 +7,8 @@
 
 use bixverse_core::core::math::matrix_helpers::scale_matrix_col;
 use bixverse_core::core::math::pca_svd::randomised_svd;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 use bixverse_sc::multi_modal::adt::clr::adt_clr as clr;
 use bixverse_sc::multi_modal::adt::dsb::{
     DsbParamsSpec, dsb_normalise, parse_scale_factor, prepare_background_source,
@@ -184,6 +186,7 @@ pub fn adt_pca<'py>(
                     .thin_svd()
                     .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
                 let scores = &scaled * svd.V();
+                clear_upper_vector_state(faer_parallelism());
                 let denom = ((view.nrows() as f64) - 1.0).sqrt();
                 let s: Vec<f64> = svd
                     .S()

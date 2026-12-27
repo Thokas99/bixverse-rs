@@ -49,7 +49,7 @@ bixverse-rs = { path = "crates/bixverse-rs", version = "0.16.0", default-feature
 
 # External
 approx = "0.7.0"
-ann-search-rs = { version = "0.15.0", default-features = false }
+ann-search-rs = { version = "0.15.1", default-features = false }
 # 3.0.0 is an intentional compile_error release; 2.0.1 is the last usable codec.
 bincode = { version = "2.0.1", features = ["serde"] }
 bonsai-rs = { version = "0.5.1", features = ["sanity"] }

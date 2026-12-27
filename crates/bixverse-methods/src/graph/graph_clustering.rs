@@ -7,6 +7,8 @@ use super::graph_structures::{adjacency_to_laplacian, get_knn_graph_adj};
 
 use crate::prelude::*;
 use bixverse_core::ml::clustering::k_means::*;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////////////
 // Main functions //
@@ -44,6 +46,7 @@ where
     let eigendecomp = laplacian
         .self_adjoint_eigen(faer::Side::Lower)
         .map_err(|_| CoreErrors::FaerEigenError)?;
+    clear_upper_vector_state(faer_parallelism());
     let eigenvectors = eigendecomp.U();
 
     let mut features = Mat::zeros(similarities.nrows(), n_clusters);

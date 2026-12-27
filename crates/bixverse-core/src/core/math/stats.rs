@@ -12,6 +12,7 @@ use crate::core::math::distributions::{chisq_sf, f_sf, norm_sf, t_pval_two_sided
 use crate::core::math::special::digamma;
 use crate::core::math::vector_helpers::*;
 use crate::prelude::*;
+use crate::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -435,6 +436,8 @@ where
         );
         let e_inv = self.sscp_within.partial_piv_lu().inverse();
         let prod = &e_inv * &self.sscp_between;
+        // p x p with p contrasts, too small for faer to use the workers
+        clear_upper_vector_state(faer::Par::Seq);
         let trace: T = prod.diagonal().column_vector().iter().copied().sum::<T>();
         // Numerical noise can make this slightly negative for ill-conditioned E.
         trace.max(T::zero())
