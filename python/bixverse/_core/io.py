@@ -102,6 +102,8 @@ def save(sc: SingleCells) -> None:
     with tmp_npz.open("wb") as fh:
         np.savez(fh, **arrays)  # ty: ignore[invalid-argument-type]
     tmp_js.write_text(json.dumps(meta, indent=1))
+    # a cut-off save must leave no pair: a new npz beside old stamps reads as fresh
+    js.unlink(missing_ok=True)
     os.replace(tmp_npz, npz)
     os.replace(tmp_js, js)
     sc._owns_memory = True
@@ -208,7 +210,10 @@ def load_existing(directory: Path | str, *, multi_modal: bool = False) -> Single
             SingleCellsMultiModal(directory) if multi_modal else SingleCells(directory)
         )
     if not (npz.exists() and js.exists()):
-        raise FileNotFoundError(f"need both {MEMORY_NPZ} and {MEMORY_JSON}")
+        raise FileNotFoundError(
+            f"need both {MEMORY_NPZ} and {MEMORY_JSON} in {directory}; delete the "
+            "one left to load without saved results"
+        )
 
     meta = json.loads(js.read_text())
     if meta.get("format") != MEMORY_FORMAT:

@@ -195,7 +195,9 @@ class ScBase:
         """0-based cell indices from indices or ids."""
         arr = np.asarray(cells)
         if arr.dtype.kind in "USO":
-            return self.cell_indices([str(c) for c in arr])
+            # tolist() of a "U" array is already str, and far faster than str()
+            names = arr.tolist() if arr.dtype.kind == "U" else [str(c) for c in arr]
+            return self.cell_indices(names)
         return _check_range(arr, self.dims[0], "cells")
 
     @beartype
@@ -424,6 +426,17 @@ class SingleCells(ScBase):
             )
         with db.connect(self.db_path) as con:
             db.add_data(con, "obs", frame)
+
+    def _cluster_columns(self) -> list[str]:
+        """The obs columns `find_clusters` wrote."""
+        with db.connect(self.db_path, read_only=True) as con:
+            return db.cluster_columns(con)
+
+    @beartype
+    def _mark_clusters(self, cols: list[str]) -> None:
+        """Record obs columns as cluster labels, until they are replaced."""
+        with db.connect(self.db_path) as con:
+            db.mark_clusters(con, cols)
 
     @beartype
     def add_var(self, frame: pl.DataFrame) -> None:
