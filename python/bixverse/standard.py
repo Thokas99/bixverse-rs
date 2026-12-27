@@ -18,10 +18,15 @@ bv.st.neighbours(sc, use_rep="harmony")
 bv.st.cluster(sc)
 bv.st.umap(sc)
 res = bv.st.markers(sc, "leiden")
+bv.pl.embedding_plot(sc, "umap", "leiden", discrete=True, label_by="leiden")
 ```
 
 **One sample, one capture.** Leave out every `batch_key`, the `harmony` line and
 `use_rep`.
+
+**Reopen.** `bv.io.save(sc)` keeps the cell filter, HVGs, PCA, graph and UMAP, and
+`bv.io.load_existing("experiments/pbmc")` brings them back. `load` with
+`overwrite=True` starts over, without your obs columns.
 
 **Doublets.** `scdblfinder` trains a classifier on simulated doublets, `scrublet`
 scores each cell by its simulated neighbours and is quicker. Both take the same
@@ -66,8 +71,24 @@ res = bv.st.nebula(
 | `cluster` | obs `leiden` |
 | `markers`, `pseudobulk_de`, `nebula` | nothing, returns a polars frame |
 
+**Same thing, other names.** The explicit calls underneath, and their errors, spell
+some arguments differently:
+
+| Here | Explicit `bv` call |
+|---|---|
+| `n_top_genes` | `hvg_no` |
+| `batch_key` | `batch_column` for HVGs, `group_by` in `bv.doublets` |
+| `subject_key` | `subject_col` |
+| `n_comps` | `no_pcs` |
+| `use_rep` | `embd_to_use` |
+| `n_neighbors`, `knn_method` | `k`, `knn_method` of `NeighboursParams` |
+| `resolution` | `res` |
+| `key_added` | `name`, or `slot_name` for the UMAP |
+| `groupby` in `markers` | `column_of_interest` |
+
 **Gotchas.** `load`, `qc` and the doublet steps refuse to replace what is there
-unless `overwrite=True`. `filter_cells` clears the HVG selection, so run `hvg`
+unless `overwrite=True` (the `bv.io` loaders replace by default). Plots take
+`gene_id`, not `gene_name`. `filter_cells` clears the HVG selection, so run `hvg`
 after it. `umap` needs `pip install bixverse[embed]`. For interactions, several
 contrasts or a continuous variable of interest, build the design yourself and use
 `bv.de.pseudobulk_dge` or `bv.de.nebula`.

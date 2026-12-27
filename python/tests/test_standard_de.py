@@ -64,6 +64,20 @@ def same(res, ref):
     assert res.select(ref.columns).equals(ref)
 
 
+def test_an_integer_design_column_is_a_slope_and_says_so(sc):
+    with pytest.warns(UserWarning, match="donor: an integer column"):
+        bv.st.pseudobulk_de(
+            sc, "run", compare=COMPARE, design="~ donor + stim", verbose=False
+        )
+
+
+def test_compare_may_be_a_list_of_three(sc):
+    res = bv.st.pseudobulk_de(sc, **PAIRED, compare=list(COMPARE), verbose=False)
+    same(res, by_hand(sc))
+    with pytest.raises(ValueError, match="column, level, reference"):
+        bv.st.pseudobulk_de(sc, **PAIRED, compare=["stim", "stim"])
+
+
 def test_pseudobulk_de_is_pseudobulk_dge(sc):
     before, state = sc.obs(), repr(sc)
     res = bv.st.pseudobulk_de(sc, **PAIRED, compare=COMPARE, verbose=False)

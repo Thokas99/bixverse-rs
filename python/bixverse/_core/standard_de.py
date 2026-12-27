@@ -27,12 +27,18 @@ from bixverse._validate import Verbose
 from bixverse.params import EdgerQlParams, NebulaParams
 
 
+def _three(compare: Sequence[str]) -> Sequence[str]:
+    if len(compare) != 3:
+        raise ValueError("compare needs (column, level, reference).")
+    return compare
+
+
 @beartype
 def _compared_obs(
     sc: ScOrScSubset,
     keys: Sequence[str],
     formula: str,
-    compare: tuple[str, str, str],
+    compare: tuple[str, ...] | list[str],
     categories: Sequence[str] = (),
 ) -> pl.DataFrame:
     """The kept cells with every column a comparison reads, missing values out.
@@ -43,7 +49,7 @@ def _compared_obs(
         ValueError: On a missing column or level, or a compared column that is
             numeric or not in the design.
     """
-    column, level, reference = compare
+    column, level, reference = _three(compare)
     terms = _formula_terms(formula)
     if column not in terms:
         raise ValueError(f"The design {formula!r} does not hold {column!r}.")
@@ -64,6 +70,12 @@ def _compared_obs(
         )
     if complete[column].dtype.is_numeric():
         raise ValueError(f"{column!r} is numeric; compare takes a categorical column.")
+    if ints := [c for c in terms if complete[c].dtype.is_integer()]:
+        warnings.warn(
+            f"{', '.join(ints)}: an integer column enters the design as a slope. "
+            "Cast it to text to use it as a category.",
+            stacklevel=3,
+        )
     levels = complete[column].cast(pl.String).unique().sort().to_list()
     if absent := {level, reference} - set(levels):
         raise ValueError(f"{sorted(absent)} not in {column!r}, which holds {levels}.")
@@ -75,7 +87,7 @@ def pseudobulk_de(
     sc: ScOrScSubset,
     sample_key: str | Sequence[str],
     *,
-    compare: tuple[str, str, str],
+    compare: tuple[str, ...] | list[str],
     design: str | None = None,
     groupby: str | None = None,
     subject_key: str | None = None,
@@ -132,7 +144,7 @@ def pseudobulk_de(
         ...     subject_key="donor",
         ... )
     """
-    column, level, reference = compare
+    column, level, reference = _three(compare)
     if min_subjects < 1 or min_cells < 1:
         raise ValueError("min_subjects and min_cells must be at least 1.")
     sample = [sample_key] if isinstance(sample_key, str) else list(sample_key)
@@ -216,6 +228,7 @@ def pseudobulk_de(
                 verbose=verbose,
             )
         except BixverseError as e:
+            # shortcut: matched on the Rust message, until it has its own error type
             if "No genes survived" not in str(e):
                 raise
             skipped.append(f"{name}: {e}")
@@ -270,7 +283,7 @@ def nebula(
     sc: ScOrScSubset,
     subject_key: str,
     *,
-    compare: tuple[str, str, str],
+    compare: tuple[str, ...] | list[str],
     design: str | None = None,
     groupby: str | None = None,
     genes_to_use: Selection | None = None,
@@ -341,7 +354,7 @@ def nebula(
         ...     groupby="cell_type",
         ... )
     """
-    column, level, reference = compare
+    column, level, reference = _three(compare)
     formula = f"~ {column}" if design is None else design
     if min_subjects < 1 or min_cells < 1:
         raise ValueError("min_subjects and min_cells must be at least 1.")
@@ -411,6 +424,7 @@ def nebula(
                 verbose=verbose,
             ).results
         except BixverseError as e:
+            # shortcut: matched on the Rust message, until it has its own error type
             if "passed the expression filter" not in str(e):
                 raise
             skipped.append(f"{name}: {e}")

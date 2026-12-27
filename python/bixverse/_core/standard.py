@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 SYMBOL_COLUMNS = ("gene_name", "gene_symbols", "symbol", "feature_name", "column1")
 
 # the batch-corrected embeddings `bv.integrate` and `bv.annotate` write
+# shortcut: a fixed list, an embedding under another name is not asked about
 CORRECTED = ("harmony", "harmony_v1", "mnn", "cca", "rpca", "symphony")
 
 ###############
@@ -84,7 +85,7 @@ def load(
 
     Raises:
         FileExistsError: If `directory` holds an experiment and `overwrite` is
-            false.
+            false. `bv.io.load_existing(directory)` reopens it.
         ValueError: On an unknown file type, or 10x output without gene expression.
 
     Examples:
@@ -92,9 +93,10 @@ def load(
     """
     path = Path(path).expanduser()
     kwargs = {"qc": qc_params, "overwrite": overwrite, "verbose": verbose}
-    if path.suffix in (".h5ad", ".zarr"):
+    suffix = path.suffix.lower()
+    if suffix in (".h5ad", ".zarr"):
         return load_h5ad(directory, path, **kwargs)
-    if path.suffix == ".h5":
+    if suffix == ".h5":
         return load_tenx_h5(directory, path, **kwargs)
     if not path.is_dir():
         raise ValueError(
@@ -142,8 +144,8 @@ def _claim_obs(sc: ScOrScSubset, names: Sequence[str], overwrite: bool) -> pl.Da
     have = [c for c in sc.obs_columns() if c.lower() in lower]
     if have and not (overwrite and set(have) <= set(names)):
         raise ValueError(
-            f"obs already holds {', '.join(have)}. Pass another key_added, or "
-            "overwrite=True to replace the values of the kept cells."
+            f"obs already holds {', '.join(have)}. Pass another key_added"
+            + ("." if overwrite else ", or overwrite=True to replace the kept cells.")
         )
     kept = pl.Series(sc.cells_to_keep).implode()
     return sc.obs(cols=["cell_idx", *have]).filter(~pl.col("cell_idx").is_in(kept))
@@ -224,7 +226,8 @@ def qc(
         sc: The experiment.
         batch_key: obs column to run the MAD within, such as the sample.
         mito_prefix: Symbol prefix of the mitochondrial genes, any case. `None`
-            leaves the metric out.
+            leaves the metric out, for data without mitochondrial genes (some
+            nuclei or pre-filtered data).
         gene_symbols: var column with the symbols. `None` looks in the usual ones
             and then the gene ids.
         threshold: MADs from the median beyond which a cell is flagged.
@@ -488,19 +491,25 @@ def hvg(
     Examples:
         >>> bv.st.hvg(sc, batch_key="sample_id")
     """
-    if batch_key is None:
-        find_hvg(sc, hvg_no=n_top_genes, hvg_params=hvg_params, verbose=verbose)
-        return
     if not 1 <= n_top_genes <= sc.n_genes:
         raise ValueError(f"n_top_genes must be in [1, {sc.n_genes}].")
-    sc.map.hvg = find_hvg_batch_aware(
-        sc,
-        batch_key,
-        hvg_no=n_top_genes,
-        gene_comb_method="average",
-        hvg_params=hvg_params,
-        verbose=verbose,
-    ).hvg_gene_idx
+    if batch_key is None:
+        find_hvg(sc, hvg_no=n_top_genes, hvg_params=hvg_params, verbose=verbose)
+    else:
+        sc.map.hvg = find_hvg_batch_aware(
+            sc,
+            batch_key,
+            hvg_no=n_top_genes,
+            gene_comb_method="average",
+            hvg_params=hvg_params,
+            verbose=verbose,
+        ).hvg_gene_idx
+    used = sc.cache.pca_genes
+    if used is not None and not np.array_equal(np.sort(used), np.sort(sc.map.hvg)):
+        warnings.warn(
+            "The cached PCA was built on other genes. Run bv.st.pca(sc) again.",
+            stacklevel=3,
+        )
 
 
 @beartype
@@ -630,19 +639,26 @@ def cluster(
         seed: Seed.
 
     Raises:
-        ValueError: If the graph is absent or stale, or `key_added` holds values
-            for cells outside the current selection.
+        ValueError: If the graph is absent or stale, or `key_added` is a column
+            that clustering did not write or holds values for cells outside the current
+            selection.
 
     Examples:
         >>> bv.st.cluster(sc, resolution=0.5)
     """
     if sc.cache.connectivities is None:
         raise ValueError("No neighbour graph cached. Run bv.st.neighbours(sc) first.")
+    if key_added in sc.obs_columns() and key_added not in sc._cluster_columns():
+        raise ValueError(
+            f"obs column {key_added!r} was not written by clustering. "
+            "Pass another key_added."
+        )
     rest = _claim_obs(sc, [key_added], overwrite=True)
     if key_added in rest.columns and rest[key_added].count():
         raise ValueError(
             f"obs column {key_added!r} holds values for {rest[key_added].count()} "
-            "cells outside the current selection. Pass another key_added."
+            "cells outside the current selection. Pass another key_added, or drop "
+            "the column with sc.drop_obs_cols."
         )
     find_clusters(sc, res=float(resolution), name=key_added, seed=seed)
 
@@ -699,13 +715,14 @@ def markers(
     sc: ScOrScSubset,
     groupby: str,
     *,
-    min_prop: float = 0.05,
+    min_prop: float | int = 0.05,
     verbose: Verbose = True,
 ) -> pl.DataFrame:
     """Marker genes of every group against the rest, by Wilcoxon test.
 
     Cells count as replicates here, so this describes clusters. To compare
-    conditions use `pseudobulk_de`.
+    conditions use `pseudobulk_de`. The test is one-sided, for genes up in the
+    group: genes that are down mostly get p-values near 1.
 
     Args:
         sc: The experiment or a subset.
@@ -715,13 +732,19 @@ def markers(
             method has it.
 
     Returns:
-        See `bv.de.find_all_markers`, with `gene_name` when var has the symbols.
+        The table of `bv.de.find_all_markers`: `grp`, `gene_id`, `lfc` (the
+        difference of the mean log-normalised values, not log2), `prop1`, `prop2`,
+        `mean1`, `mean2`, `z_scores`, `p_values` and `fdr`, with `gene_name` when var
+        has the symbols.
 
     Examples:
         >>> res = bv.st.markers(sc, "leiden")
     """
+    _require_columns(sc, [groupby])
+    if sc.obs(cols=[groupby])[groupby].dtype.is_float():
+        raise ValueError(f"{groupby!r} is a float column, not a grouping.")
     return _add_gene_names(
-        sc, find_all_markers(sc, groupby, min_prop=min_prop, verbose=verbose)
+        sc, find_all_markers(sc, groupby, min_prop=float(min_prop), verbose=verbose)
     )
 
 
