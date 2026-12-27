@@ -7,7 +7,7 @@ import warnings
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 from uuid import uuid4
 
 import numpy as np
@@ -39,6 +39,9 @@ from bixverse.params import (
     ScdblfinderParams,
     ScrubletParams,
 )
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    import manifolds_rs as mf
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +95,11 @@ def load(
         >>> sc = bv.st.load("experiments/pbmc", "filtered_feature_bc_matrix.h5")
     """
     path = Path(path).expanduser()
-    kwargs = {"qc": qc_params, "overwrite": overwrite, "verbose": verbose}
+    kwargs: dict[str, Any] = {
+        "qc": qc_params,
+        "overwrite": overwrite,
+        "verbose": verbose,
+    }
     suffix = path.suffix.lower()
     if suffix in (".h5ad", ".zarr"):
         return load_h5ad(directory, path, **kwargs)
@@ -691,7 +698,13 @@ def umap(
 
     if sc.cache.knn is None:
         raise ValueError("No neighbours cached. Run bv.st.neighbours(sc) first.")
-    embed_umap(sc, embd_to_use=_knn_source(sc), slot_name=key_added, params=umap_params)
+    embed_umap(
+        sc,
+        embd_to_use=_knn_source(sc),
+        slot_name=key_added,
+        # `object` in the signature: manifolds_rs is an optional extra
+        params=cast("mf.UMAP | None", umap_params),
+    )
 
 
 @beartype

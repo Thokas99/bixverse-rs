@@ -330,7 +330,13 @@ def _multi_var(
             frames.append(
                 var.insert_column(0, ids).unique("gene_id", maintain_order=True)
             )
-    except Exception as e:  # the counts are fine: never fail a load over var
+    except (  # the counts are fine: do not fail the load over var
+        _bixverse.BixverseError,
+        duckdb.Error,
+        pl.exceptions.PolarsError,
+        OSError,
+        ValueError,
+    ) as e:
         warnings.warn(
             f"Could not read the gene columns ({e}); var holds gene_id only.",
             stacklevel=3,

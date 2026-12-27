@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import polars as pl
@@ -169,7 +169,7 @@ def pseudobulk_de(
         *(pl.col(t).first() for t in fixed),
         *(pl.col(t).n_unique().alias(f"n_unique {t}") for t in fixed),
     )
-    varying = [t for t in fixed if units[f"n_unique {t}"].max() > 1]
+    varying = [t for t in fixed if (units[f"n_unique {t}"] > 1).any()]
     if varying:
         raise ValueError(
             f"{', '.join(varying)} vary within a sample of {', '.join(sample)}. "
@@ -198,7 +198,7 @@ def pseudobulk_de(
         sides = [pop.filter(pl.col(column) == x) for x in (level, reference)]
         n_samples = [x.height for x in sides]
         n_subjects = (
-            [x[subject_key].n_unique() for x in sides] if subject else n_samples
+            [x[subject_key].n_unique() for x in sides] if subject_key else n_samples
         )
         mm, names = (
             _model_matrix(pop, formula) if pop.height else (np.empty((0, 1)), [])
@@ -399,16 +399,17 @@ def nebula(
             {str(i): cells.to_numpy() for i, cells in enumerate(units["cell_idx"])},
             verbose=False,
         )
+        counts = cast(np.ndarray, bulk.counts)  # dense is the default format
         scale = None
         if offset == "adjusted":
-            shared = (bulk.counts > 0).all(axis=0)
+            shared = (counts > 0).all(axis=0)
             if shared.sum() < 10:
                 skipped.append(
                     f"{name}: {shared.sum()} genes seen in every sample, too few for "
                     "the adjusted offset"
                 )
                 continue
-            units = units.with_columns(_factor=_median_ratio(bulk.counts, shared))
+            units = units.with_columns(_factor=_median_ratio(counts, shared))
             scale = pop.join(units, on=sample, how="left", maintain_order="left")
             scale = (scale["lib_size"] * scale["_factor"]).to_numpy()
         try:
@@ -432,10 +433,10 @@ def nebula(
         n_all = pop[subject_key].n_unique()
         if n_all <= 30 and not subjects[0] & subjects[1]:
             few.append(f"{name}: {n_all}")
-        failed += (res["convergence"] <= NEBULA_FAILED_CONVERGENCE).sum()
+        failed += res.filter(pl.col("convergence") <= NEBULA_FAILED_CONVERGENCE).height
 
         rows = [(text == x).to_numpy() for x in compare[1:]]
-        n_seen = np.sum([bulk.counts[i].any(axis=0) for i in rows], axis=0)
+        n_seen = np.sum([counts[i].any(axis=0) for i in rows], axis=0)
         single, neither = (bulk.gene_ids[n_seen == n].tolist() for n in (1, 0))
         to_log2 = pl.col("log_fc", "effect_se") / np.log(2)
         res = res.with_columns(to_log2).rename(
