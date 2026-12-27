@@ -19,11 +19,12 @@ import warnings
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Literal, Protocol, runtime_checkable
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 
 import duckdb
 import numpy as np
 import polars as pl
+import polars.selectors as cs
 from beartype import BeartypeConf, beartype
 
 from bixverse import _bixverse
@@ -288,6 +289,77 @@ def _tenx_obs_var(
             out = Path(tmp) / f"{frame}.parquet"
             info = _bixverse.tenx_obs_var_to_parquet(h5_path, version, frame, keep, out)
             db.parquet_to_duckdb(con, frame, out, _parquet_info(info))
+
+
+@beartype
+def _multi_var(
+    con: duckdb.DuckDBPyConnection,
+    prescan: Prescan,
+    genes: list[str],
+    read: Callable[[duckdb.DuckDBPyConnection, dict[str, object], np.ndarray], None],
+) -> None:
+    """var of a multi-file load, with the gene columns a single load keeps.
+
+    A gene takes each value from the first file that has one. Columns on which
+    the files disagree are named in a warning: text keeps that first value,
+    numbers and flags are per-file statistics and are dropped, as are those a
+    file lacks.
+
+    Args:
+        con: Open connection to the target.
+        prescan: The prescan the load ran on.
+        genes: Gene ids in store order.
+        read: Loads the given 0-based genes of one file's task into the `var`
+            table of the connection.
+    """
+    frames: list[pl.DataFrame] = []
+    try:
+        for task in prescan.file_tasks:
+            local = cast(list[int | None], task["gene_local_to_universe"])
+            kept = {i: u for i, u in enumerate(local) if u is not None}
+            with duckdb.connect() as scratch:
+                read(scratch, task, np.array(list(kept), dtype=np.uint32))
+                var = db.get_table(scratch, "var")
+            ids = pl.Series("gene_id", [prescan.universe[u] for u in kept.values()])
+            # a `var_index` other than the file's index: keep what the index held
+            if "var_index" not in var.columns and not var["gene_id"].cast(
+                pl.String
+            ).equals(ids):
+                var = var.rename({"gene_id": "var_index"})
+            var = var.drop("gene_idx", "gene_id", strict=False)
+            frames.append(
+                var.insert_column(0, ids).unique("gene_id", maintain_order=True)
+            )
+    except Exception as e:  # the counts are fine: never fail a load over var
+        warnings.warn(
+            f"Could not read the gene columns ({e}); var holds gene_id only.",
+            stacklevel=3,
+        )
+        db.populate_var_minimal(con, genes)
+        return
+    # only the genes in the store: the rest must not count as disagreements
+    var = db.rbind_fill(frames).filter(pl.col("gene_id").is_in(genes))
+    text = var.select(cs.by_dtype(pl.String, pl.Categorical, pl.Enum)).columns
+    by_gene = var.group_by("gene_id", maintain_order=True)
+    counts = by_gene.agg(pl.all().drop_nulls().n_unique() > 1).drop("gene_id")
+    differ = {c: n for c, n in counts.sum().row(0, named=True).items() if n}
+    # a number or flag is a per-file statistic unless every file has it and agrees
+    dropped = [
+        c
+        for c in var.columns
+        if c not in text and (c in differ or any(c not in f.columns for f in frames))
+    ]
+    if differ or dropped:
+        listed = ", ".join(f"{c} ({n} genes)" for c, n in differ.items())
+        warnings.warn(
+            "Genes are matched on gene_id only. Var columns the files disagree on "
+            f"(text keeps the first value): {listed or 'none'}. Numbers and flags "
+            f"dropped: {', '.join(dropped) or 'none'}.",
+            stacklevel=3,
+        )
+    # first value that is not empty, in file order
+    var = by_gene.agg(pl.all().drop_nulls().first()).drop(dropped)
+    db.populate_var_reordered(con, var, genes)
 
 
 @beartype
@@ -626,8 +698,10 @@ def load_multi_h5ad(
     """Load several h5ad files into one experiment.
 
     Gene QC is global across files and cells are indexed file after file.
-    obs gains `exp_id` and `cell_id` is prefixed with it; var holds only
-    `gene_id`.
+    obs gains `exp_id` and `cell_id` is prefixed with it; var keeps the gene
+    columns of the files, as `load_h5ad` does. Genes are matched on `gene_id`
+    only. A warning names the columns the files disagree on: text keeps the
+    first value, numbers and flags are dropped.
 
     Args:
         directory: The experiment directory, created if missing.
@@ -676,9 +750,23 @@ def load_multi_h5ad(
                     warn_skipped(info["skipped"], "/obs")
                     parts.append(db.ParquetPart(out, _parquet_info(info), f["exp_id"]))
                 db.parquet_parts_to_duckdb(con, "obs", parts)
-            db.populate_var_minimal(
-                con, _final_genes(prescan, res["global_gene_indices"])
-            )
+
+            def read_var(
+                scratch: duckdb.DuckDBPyConnection,
+                task: dict[str, object],
+                keep: np.ndarray,
+            ) -> None:
+                group = _var_group(cast(str | None, task["raw_slot"]))
+                with tempfile.TemporaryDirectory() as var_tmp:
+                    out = Path(var_tmp) / "var.parquet"
+                    info = _bixverse.h5ad_obs_var_to_parquet(
+                        Path(str(task["h5_path"])), group, keep, None, out
+                    )
+                    warn_skipped(info["skipped"], f"/{group}")
+                    db.parquet_to_duckdb(scratch, "var", out, _parquet_info(info))
+
+            genes = _final_genes(prescan, res["global_gene_indices"])
+            _multi_var(con, prescan, genes, read_var)
 
         nnz, lib = _per_file_qc(per_file)
         _finish(
@@ -858,6 +946,8 @@ def load_multi_mtx(
 ) -> SingleCells:
     """Load several mtx directories into one experiment.
 
+    var keeps the gene columns of the files, as in `load_multi_h5ad`.
+
     Args:
         directory: The experiment directory, created if missing.
         prescan: Output of `prescan_mtx_dirs`.
@@ -911,9 +1001,22 @@ def load_multi_mtx(
                 for t, f in zip(prescan.file_tasks, per_file, strict=True)
             ]
             db.obs_from_multi_plain_text(con, parts)
-            db.populate_var_minimal(
-                con, _final_genes(prescan, res["global_gene_indices"])
-            )
+
+            def read_var(
+                scratch: duckdb.DuckDBPyConnection,
+                task: dict[str, object],
+                keep: np.ndarray,
+            ) -> None:
+                db.plain_text_to_duckdb(
+                    scratch,
+                    Path(str(task["features_path"])),
+                    has_hdr=bool(task["has_hdr"]),
+                    keep=keep,
+                    table="var",
+                )
+
+            genes = _final_genes(prescan, res["global_gene_indices"])
+            _multi_var(con, prescan, genes, read_var)
 
         nnz, lib = _per_file_qc(per_file)
         _finish(
@@ -1007,6 +1110,8 @@ def load_multi_tenx_h5(
 ) -> SingleCells:
     """Load several 10x h5 files into one experiment.
 
+    var keeps the gene columns of the files, as in `load_multi_h5ad`.
+
     Args:
         directory: The experiment directory, created if missing.
         prescan: Output of `prescan_tenx_h5_files`.
@@ -1056,9 +1161,25 @@ def load_multi_tenx_h5(
                     )
                     parts.append(db.ParquetPart(out, _parquet_info(info), f["exp_id"]))
                 db.parquet_parts_to_duckdb(con, "obs", parts)
-            db.populate_var_minimal(
-                con, _final_genes(prescan, res["global_gene_indices"])
-            )
+
+            def read_var(
+                scratch: duckdb.DuckDBPyConnection,
+                task: dict[str, object],
+                keep: np.ndarray,
+            ) -> None:
+                with tempfile.TemporaryDirectory() as var_tmp:
+                    out = Path(var_tmp) / "var.parquet"
+                    info = _bixverse.tenx_obs_var_to_parquet(
+                        Path(str(task["h5_path"])),
+                        str(task["version"]),
+                        "var",
+                        keep,
+                        out,
+                    )
+                    db.parquet_to_duckdb(scratch, "var", out, _parquet_info(info))
+
+            genes = _final_genes(prescan, res["global_gene_indices"])
+            _multi_var(con, prescan, genes, read_var)
 
         nnz, lib = _per_file_qc(per_file)
         _finish(
