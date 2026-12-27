@@ -219,7 +219,7 @@ uv run python dev/gen_skill_api_index.py                                     # a
 uv sync --group dev --group vignettes && uv run --no-sync python dev/vignettes.py check
 ```
 
-CI (`python-test.yml`) runs Python 3.11 and 3.13 with the `sparse`, `torch`, `mlx`, `jax`, `embed` and `plots` extras, and no GPU wheel. The docs site is `python/mkdocs.yml`, styled by the shared bixverse stylesheet from `bixverse/.github`.
+CI (`python-test.yml`) runs Python 3.11 and 3.13 with the `sparse`, `torch`, `mlx`, `jax`, `embed` and `plots` extras, and no GPU wheel. The docs site is built with Zensical from `python/mkdocs.yml` (`zensical build --clean --strict`), styled by the shared bixverse stylesheet from `bixverse/.github`.
 
 ## Style guides
 

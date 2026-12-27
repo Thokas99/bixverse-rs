@@ -10,61 +10,74 @@ Worked through in [Meta cells with bixverse](../vignettes/meta_cells.ipynb).
 
 ## Generating meta cells
 
-::: bixverse.metacells
+::: bixverse.metacells.generate_bt_meta_cells
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - generate_bt_meta_cells
-        - generate_seacells
-        - generate_supercells
-        - generate_metacells2
+
+::: bixverse.metacells.generate_seacells
+    options:
+      heading_level: 3
+
+::: bixverse.metacells.generate_supercells
+    options:
+      heading_level: 3
+
+::: bixverse.metacells.generate_metacells2
+    options:
+      heading_level: 3
 
 ## The MetaCells object
 
-::: bixverse.metacells
+::: bixverse.metacells.MetaCells
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - MetaCells
-        - MetaCellAssignment
+
+::: bixverse.metacells.MetaCellAssignment
+    options:
+      heading_level: 3
 
 ## Label purity
 
-::: bixverse.metacells
+::: bixverse.metacells.calc_meta_cell_purity
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - calc_meta_cell_purity
-        - get_meta_cell_purity
+
+::: bixverse.metacells.get_meta_cell_purity
+    options:
+      heading_level: 3
 
 ## Diffusion map and manifold metrics
 
-::: bixverse.metacells
+::: bixverse.metacells.calc_diffusion_coordinates
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - calc_diffusion_coordinates
-        - calc_manifold_metrics
-        - calc_meta_cell_compactness
-        - calc_meta_cell_separation
+
+::: bixverse.metacells.calc_manifold_metrics
+    options:
+      heading_level: 3
+
+::: bixverse.metacells.calc_meta_cell_compactness
+    options:
+      heading_level: 3
+
+::: bixverse.metacells.calc_meta_cell_separation
+    options:
+      heading_level: 3
 
 ## Merging and saving
 
-::: bixverse.metacells
+::: bixverse.metacells.meta_cells_per_group
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - meta_cells_per_group
-        - merge_meta_cells
-        - save_metacells
-        - load_metacells
+
+::: bixverse.metacells.merge_meta_cells
+    options:
+      heading_level: 3
+
+::: bixverse.metacells.save_metacells
+    options:
+      heading_level: 3
+
+::: bixverse.metacells.load_metacells
+    options:
+      heading_level: 3

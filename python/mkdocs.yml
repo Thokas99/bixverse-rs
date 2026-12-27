@@ -20,23 +20,28 @@ theme:
     - content.action.edit
     - toc.follow
   palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
-      primary: custom
-      accent: custom
-      toggle:
-        icon: material/weather-night
-        name: Dark mode
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
+    - scheme: slate
       primary: custom
       accent: custom
       toggle:
         icon: material/weather-sunny
-        name: Light mode
+        name: Light theme
+    - scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/language-rust
+        name: Rust theme
+    - scheme: rust
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Dark theme
 
 extra_css:
-  - https://cdn.jsdelivr.net/gh/bixverse/.github@v1/assets/mkdocs/bixverse.css
+  - https://cdn.jsdelivr.net/gh/bixverse/.github@2/assets/mkdocs/bixverse.css
+  - stylesheets/extra.css
 
 nav:
   - Home: index.md
@@ -47,6 +52,7 @@ nav:
           - Design choices: vignettes/design_single_cell.ipynb
           - Thinking the bixverse way: vignettes/thinking_single_cell.ipynb
           - Data I/O: vignettes/single_cell_io.ipynb
+          - The standard workflow: vignettes/standard_workflow.ipynb
           - Analysing PBMCs: vignettes/pbmc_single_cell.ipynb
           - Plotting: vignettes/single_cell_visualisation.ipynb
           - Scaling to millions of cells: vignettes/single_cell_big_data.ipynb
@@ -135,6 +141,7 @@ markdown_extensions:
 
 plugins:
   - search
+  # Zensical reads this block itself, the plugin is not installed.
   # The `.ipynb` carry their outputs (`dev/vignettes.py execute`); the `.py`
   # sources stay out of the site.
   - mkdocs-jupyter:
@@ -147,9 +154,10 @@ plugins:
           paths: [".", "gpu"]
           options:
             docstring_style: google
-            # The `Args:` sections carry one row per parameter, which is the
-            # whole point of writing them out; a table is how that reads.
-            docstring_section_style: table
+            # Otherwise every wrapped line under Returns becomes its own entry.
+            docstring_options:
+              returns_multiple_items: false
+            docstring_section_style: list
             # Constructor signature and class docstring render as one block,
             # so a reader sees the defaults next to what they mean.
             merge_init_into_class: true
@@ -163,9 +171,10 @@ plugins:
             show_symbol_type_heading: true
             show_symbol_type_toc: true
             heading_level: 2
+            line_length: 40
             filters: ["!^_"]
 
-# `mkdocs serve` picks up a docstring edit without a restart.
+# `zensical serve` picks up a docstring edit without a restart.
 watch:
   - bixverse
   - gpu/bixverse_gpu

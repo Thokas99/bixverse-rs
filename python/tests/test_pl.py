@@ -120,6 +120,35 @@ def test_extract_feature_pair_suffixes(sc):
     assert pair.columns == ["cell_id", "feature_1", "feature_2", "cell_grp"]
 
 
+def test_extracts_hold_with_repeated_cell_ids(sc, tmp_path):
+    """The same cells under barcodes that each occur twice."""
+    barcode = pl.format("bc{}", pl.int_range(pl.len()) % 150)
+    with pytest.warns(UserWarning, match="cell ids are not unique"):
+        twin = bv.io.load_csr(
+            tmp_path / "twin",
+            bv.get_counts(sc, use_cells_to_keep=False).scipy_csr(),
+            sc.obs().select("cell_id", "cell_grp").with_columns(cell_id=barcode),
+            sc.var().select("gene_id"),
+            qc=QC,
+        )
+    twin.set_cells_to_keep(sc.cells_to_keep)
+    twin.cache.pca_factors = sc.cache.pca_factors
+    cols = ["cell_grp"]
+    pair = ("gene_03", "gene_01")
+    for call in (
+        lambda x: bvpl.extract_embedding_data(x, "pca", obs_cols=cols),
+        lambda x: bvpl.extract_gene_expression(x, GENES, obs_cols=cols),
+        lambda x: bvpl.extract_feature_plot_data(x, GENES, "pca", obs_cols=cols),
+        lambda x: bvpl.extract_gene_violin_data(x, GENES, "cell_grp"),
+        lambda x: bvpl.extract_feature_pair(x, *pair, obs_cols=cols),
+    ):
+        assert call(twin).drop("cell_id").equals(call(sc).drop("cell_id"))
+    dot = bvpl.extract_dot_plot_data(twin, GENES, "cell_grp")
+    assert dot.equals(bvpl.extract_dot_plot_data(sc, GENES, "cell_grp"))
+    with pytest.raises(ValueError, match="Cell ids repeat"):
+        bvpl.extract_feature_plot_data(twin, GENES, "pca", expr_sc=sc)
+
+
 def test_extract_milo_edges_are_shared_cells(sc, milo):
     data = bvpl.extract_milo_plot_data(sc, milo, embedding="pca", overlap=2)
     nhoods = milo.nhoods

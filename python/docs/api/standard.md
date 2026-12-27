@@ -16,6 +16,8 @@
   <img src="../../assets/standard-results.svg" alt="How bixverse.standard sits on Rust, where each call puts its result, and the argument names the calls share.">
 </picture>
 
+Worked through in [The standard workflow](../vignettes/standard_workflow.ipynb).
+
 ## Load and filter
 
 ::: bixverse.standard.load

@@ -419,7 +419,7 @@ def nebula(
                 formula,
                 contrast=contrast,
                 genes_to_use=genes_to_use,
-                cells_to_use=pop["cell_id"].to_list(),
+                cells_to_use=pop["cell_idx"].to_numpy(),
                 offset=scale,
                 nebula_params=nebula_params,
                 verbose=verbose,

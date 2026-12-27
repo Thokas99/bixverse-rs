@@ -1141,7 +1141,7 @@ def nebula(
     coef: int | str | None = None,
     contrast: np.ndarray | Sequence[float] | None = None,
     genes_to_use: Selection | None = None,
-    cells_to_use: Sequence[str] | None = None,
+    cells_to_use: Selection | None = None,
     offset: np.ndarray | Sequence[float] | None = None,
     nebula_params: NebulaParams | None = None,
     verbose: Verbose = True,
@@ -1162,8 +1162,8 @@ def nebula(
             or its name. `None` takes the last column.
         contrast: One weight per design column. Exclusive with `coef`.
         genes_to_use: 0-based gene indices or ids. `None` fits every gene.
-        cells_to_use: Cell ids to fit. `None` takes the kept cells; ids that
-            are not kept warn and drop.
+        cells_to_use: 0-based cell indices or ids to fit. `None` takes the kept
+            cells; cells that are not kept warn and drop.
         offset: Strictly positive scaling per cell, aligned to the cells that
             survive the design. `None` uses the library sizes.
         nebula_params: The parameters. `None` uses the defaults.
@@ -1174,9 +1174,10 @@ def nebula(
         The `ScNebula`.
 
     Raises:
-        ValueError: On missing columns, no cells left, both `coef` and
-            `contrast`, a bad offset, or a last design term with one level and
-            neither `coef` nor `contrast`.
+        ValueError: On missing columns, no cells left, an id in `cells_to_use`
+            that occurs more than once, both `coef` and `contrast`, a bad offset,
+            or a last design term with one level and neither `coef` nor
+            `contrast`.
 
     References:
         He, et al., Commun Biol, 2021.
@@ -1211,7 +1212,7 @@ def _nebula(
     coef: int | str | None = None,
     contrast: np.ndarray | Sequence[float] | None = None,
     genes_to_use: Selection | None = None,
-    cells_to_use: Sequence[str] | None = None,
+    cells_to_use: Selection | None = None,
     offset: np.ndarray | Sequence[float] | None = None,
     nebula_params: object = None,
     verbose: Verbose = True,
@@ -1228,14 +1229,14 @@ def _nebula(
     )
 
     if cells_to_use is not None:
-        keep = obs["cell_id"].is_in(list(cells_to_use))
+        wanted = np.unique(sc._resolve_cells(cells_to_use))
+        keep = pl.Series(np.isin(obs["cell_idx"].to_numpy(), wanted))
         if not keep.any():
-            raise ValueError("None of the provided ids could be matched.")
-        n_missing = len(set(cells_to_use)) - int(keep.sum())
-        if n_missing > 0:
+            raise ValueError("None of the cells_to_use are kept cells.")
+        n_dropped = len(wanted) - int(keep.sum())
+        if n_dropped > 0:
             warnings.warn(
-                f"{n_missing} of the provided ids could not be matched and are "
-                "ignored.",
+                f"{n_dropped} of the cells_to_use are not kept and are ignored.",
                 stacklevel=2,
             )
         obs = obs.filter(keep)

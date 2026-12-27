@@ -59,6 +59,9 @@ damaged input. ann-search-rs 0.15.1.
 ### Changed
 
 - ann-search-rs 0.15.1. Results are unchanged.
+- edge-rs 0.6.1, with fixes to the NEBULA dispersion shrinkage and to robust
+  edgeR and limma fits, MiloDE and the binomial test included. Results can
+  differ.
 - `RandomForestConfig` and `ExtraTreesConfig` default to `max_depth` 8, was 10,
   as in R and Python. Results differ on the defaults.
 - `calc_tom` allocates one matrix instead of two. Results are unchanged.

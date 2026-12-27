@@ -10,87 +10,110 @@ Worked through in [A guide to single-cell plotting functions](../vignettes/singl
 
 ## Embeddings
 
-::: bixverse.pl
+::: bixverse.pl.embedding_plot
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - embedding_plot
-        - extract_embedding_data
+
+::: bixverse.pl.extract_embedding_data
+    options:
+      heading_level: 3
 
 ## Genes on an embedding
 
-::: bixverse.pl
+::: bixverse.pl.feature_plot
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - feature_plot
-        - extract_feature_plot_data
+
+::: bixverse.pl.extract_feature_plot_data
+    options:
+      heading_level: 3
 
 ## Markers across groups
 
-::: bixverse.pl
+::: bixverse.pl.dot_plot
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - dot_plot
-        - extract_dot_plot_data
-        - stacked_violin_plot
-        - extract_gene_violin_data
-        - heatmap_plot
-        - extract_gene_expression
+
+::: bixverse.pl.extract_dot_plot_data
+    options:
+      heading_level: 3
+
+::: bixverse.pl.stacked_violin_plot
+    options:
+      heading_level: 3
+
+::: bixverse.pl.extract_gene_violin_data
+    options:
+      heading_level: 3
+
+::: bixverse.pl.heatmap_plot
+    options:
+      heading_level: 3
+
+::: bixverse.pl.extract_gene_expression
+    options:
+      heading_level: 3
 
 ## Two genes against each other
 
-::: bixverse.pl
+::: bixverse.pl.feature_scatter_plot
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - feature_scatter_plot
-        - extract_feature_pair
+
+::: bixverse.pl.extract_feature_pair
+    options:
+      heading_level: 3
 
 ## Quality control
 
-::: bixverse.pl
+::: bixverse.pl.violin_plot
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - violin_plot
-        - density_plot
-        - joint_plot
-        - tss_profile_plot
-        - fragment_length_plot
-        - lsi_depth_plot
+
+::: bixverse.pl.density_plot
+    options:
+      heading_level: 3
+
+::: bixverse.pl.joint_plot
+    options:
+      heading_level: 3
+
+::: bixverse.pl.tss_profile_plot
+    options:
+      heading_level: 3
+
+::: bixverse.pl.fragment_length_plot
+    options:
+      heading_level: 3
+
+::: bixverse.pl.lsi_depth_plot
+    options:
+      heading_level: 3
 
 ## Graphs over an embedding
 
-::: bixverse.pl
+::: bixverse.pl.paga_plot
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - paga_plot
-        - extract_paga_plot_data
-        - milo_nhood_plot
-        - extract_milo_plot_data
-        - GraphPlotData
+
+::: bixverse.pl.extract_paga_plot_data
+    options:
+      heading_level: 3
+
+::: bixverse.pl.milo_nhood_plot
+    options:
+      heading_level: 3
+
+::: bixverse.pl.extract_milo_plot_data
+    options:
+      heading_level: 3
+
+::: bixverse.pl.GraphPlotData
+    options:
+      heading_level: 3
 
 ## Palettes
 
-::: bixverse.pl
+::: bixverse.pl.bx_colors
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - bx_colors

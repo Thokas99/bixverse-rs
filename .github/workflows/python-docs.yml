@@ -25,7 +25,8 @@ permissions:
 
 jobs:
   docs:
-    uses: bixverse/actions/.github/workflows/python-docs.yml@v1
+    uses: bixverse/actions/.github/workflows/python-docs.yml@cfc7d5b58e8702aeeaf061fd153bedfb0e529fa0
     with:
-      # mkdocs-jupyter renders the executed vignette notebooks (no execution)
-      docs-deps: 'mkdocs mkdocs-material mkdocstrings[python] mkdocs-jupyter'
+      generator: 'zensical'
+      # nbconvert and jupytext render the executed vignette notebooks (no execution)
+      docs-deps: 'zensical==0.1.7 mkdocstrings[python] ruff nbconvert jupytext'

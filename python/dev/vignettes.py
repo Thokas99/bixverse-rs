@@ -2,7 +2,7 @@
 
 The jupytext percent `.py` in `docs/vignettes/` is the source. `execute` runs
 it in a fresh kernel and writes the paired `.ipynb` with its outputs, which
-mkdocs-jupyter renders without executing. Run from `python/`:
+Zensical renders without executing. Run from `python/`:
 
     uv run --no-sync python dev/vignettes.py execute pbmc_single_cell
     uv run --no-sync python dev/vignettes.py check

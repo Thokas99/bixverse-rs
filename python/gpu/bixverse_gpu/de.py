@@ -36,7 +36,7 @@ def nebula(
     coef: int | str | None = None,
     contrast: np.ndarray | Sequence[float] | None = None,
     genes_to_use: Selection | None = None,
-    cells_to_use: Sequence[str] | None = None,
+    cells_to_use: Selection | None = None,
     offset: np.ndarray | Sequence[float] | None = None,
     nebula_params: NebulaGpuParams | None = None,
     verbose: Verbose = True,
@@ -53,7 +53,8 @@ def nebula(
             or its name. `None` takes the last column.
         contrast: One weight per design column. Exclusive with `coef`.
         genes_to_use: 0-based gene indices or ids. `None` fits every gene.
-        cells_to_use: Cell ids to fit. `None` takes the kept cells.
+        cells_to_use: 0-based cell indices or ids to fit. `None` takes the kept
+            cells.
         offset: Strictly positive scaling per cell. `None` uses the library
             sizes.
         nebula_params: The parameters. `None` uses the defaults.

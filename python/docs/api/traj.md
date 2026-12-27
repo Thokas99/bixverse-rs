@@ -10,50 +10,58 @@ Worked through in [Trajectory inference with Palantir and PAGA](../vignettes/tra
 
 ## Palantir
 
-::: bixverse.traj
+::: bixverse.traj.run_palantir
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_palantir
-        - PalantirRes
+
+::: bixverse.traj.PalantirRes
+    options:
+      heading_level: 3
 
 ## PAGA
 
-::: bixverse.traj
+::: bixverse.traj.run_paga
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_paga
-        - PagaRes
+
+::: bixverse.traj.PagaRes
+    options:
+      heading_level: 3
 
 ## Gene trends
 
-::: bixverse.traj
+::: bixverse.traj.run_gene_trends
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_gene_trends
-        - GeneTrendsRes
+
+::: bixverse.traj.GeneTrendsRes
+    options:
+      heading_level: 3
 
 ## Sample trajectories (scSLIDE)
 
 Worked through in [Sample-level trajectories](../vignettes/sample_trajectories.ipynb).
 
-::: bixverse.traj
+::: bixverse.traj.run_scslide
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - run_scslide
-        - ScSlideRes
-        - scslide_landmark_counts
-        - ScSlideCountsRes
-        - sample_diffusion_map
-        - SampleDiffusionRes
+
+::: bixverse.traj.ScSlideRes
+    options:
+      heading_level: 3
+
+::: bixverse.traj.scslide_landmark_counts
+    options:
+      heading_level: 3
+
+::: bixverse.traj.ScSlideCountsRes
+    options:
+      heading_level: 3
+
+::: bixverse.traj.sample_diffusion_map
+    options:
+      heading_level: 3
+
+::: bixverse.traj.SampleDiffusionRes
+    options:
+      heading_level: 3

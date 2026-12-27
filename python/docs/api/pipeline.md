@@ -10,51 +10,68 @@ Worked through in [Sub-clustering and per-group pipelines](../vignettes/single_c
 
 ## Applying a pipeline
 
-::: bixverse.pipeline
+::: bixverse.pipeline.Pipeline
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - Pipeline
-        - Step
-        - apply_pipeline
-        - apply_pipeline_per_group
-        - validate_pipeline
+
+::: bixverse.pipeline.Step
+    options:
+      heading_level: 3
+
+::: bixverse.pipeline.apply_pipeline
+    options:
+      heading_level: 3
+
+::: bixverse.pipeline.apply_pipeline_per_group
+    options:
+      heading_level: 3
+
+::: bixverse.pipeline.validate_pipeline
+    options:
+      heading_level: 3
 
 ## Preprocessing steps
 
-::: bixverse.pipeline
+::: bixverse.pipeline.step_hvg
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - step_hvg
-        - step_pca
-        - step_neighbours
-        - step_clusters
+
+::: bixverse.pipeline.step_pca
+    options:
+      heading_level: 3
+
+::: bixverse.pipeline.step_neighbours
+    options:
+      heading_level: 3
+
+::: bixverse.pipeline.step_clusters
+    options:
+      heading_level: 3
 
 ## Integration steps
 
-::: bixverse.pipeline
+::: bixverse.pipeline.step_harmony
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - step_harmony
-        - step_harmony_v1
-        - step_bbknn
-        - step_fast_mnn
+
+::: bixverse.pipeline.step_harmony_v1
+    options:
+      heading_level: 3
+
+::: bixverse.pipeline.step_bbknn
+    options:
+      heading_level: 3
+
+::: bixverse.pipeline.step_fast_mnn
+    options:
+      heading_level: 3
 
 ## Meta cells
 
-::: bixverse.pipeline
+::: bixverse.pipeline.step_metacells
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - step_metacells
-        - meta_cells_per_group
+
+::: bixverse.pipeline.meta_cells_per_group
+    options:
+      heading_level: 3

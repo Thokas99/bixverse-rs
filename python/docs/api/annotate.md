@@ -10,56 +10,88 @@ Worked through in [Clustering, cell type annotation and reference mapping](../vi
 
 ## ScType
 
-::: bixverse.annotate
+::: bixverse.annotate.prepare_cell_markers
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - prepare_cell_markers
-        - CellMarkers
-        - calc_sc_type_scores
-        - ScTypeResults
-        - get_scores
-        - score_clusters
-        - assign_sc_type
-        - ScTypeCellResults
+
+::: bixverse.annotate.CellMarkers
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.calc_sc_type_scores
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.ScTypeResults
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.get_scores
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.score_clusters
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.assign_sc_type
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.ScTypeCellResults
+    options:
+      heading_level: 3
 
 ## Symphony reference
 
-::: bixverse.annotate
+::: bixverse.annotate.build_symphony_ref
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - build_symphony_ref
-        - SymphonyReference
-        - add_symphony_labels
-        - get_symphony_loadings
-        - get_symphony_z_corr
-        - get_symphony_hvg_names
-        - get_symphony_labels
+
+::: bixverse.annotate.SymphonyReference
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.add_symphony_labels
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.get_symphony_loadings
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.get_symphony_z_corr
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.get_symphony_hvg_names
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.get_symphony_labels
+    options:
+      heading_level: 3
 
 ## Mapping a query
 
-::: bixverse.annotate
+::: bixverse.annotate.map_symphony_query
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - map_symphony_query
-        - transfer_labels_symphony
-        - transfer_labels_seurat
+
+::: bixverse.annotate.transfer_labels_symphony
+    options:
+      heading_level: 3
+
+::: bixverse.annotate.transfer_labels_seurat
+    options:
+      heading_level: 3
 
 ## Saving and loading
 
-::: bixverse.annotate
+::: bixverse.annotate.save_symphony_ref
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - save_symphony_ref
-        - load_symphony_ref
+
+::: bixverse.annotate.load_symphony_ref
+    options:
+      heading_level: 3

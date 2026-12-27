@@ -10,35 +10,38 @@ Worked through in [KNN searches for single cell](../vignettes/knn_searches.ipynb
 
 ## Neighbour graph
 
-::: bixverse.graph
+::: bixverse.graph.find_neighbours
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - find_neighbours
-        - get_connectivities
+
+::: bixverse.graph.get_connectivities
+    options:
+      heading_level: 3
 
 ## Clustering
 
-::: bixverse.graph
+::: bixverse.graph.find_clusters
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - find_clusters
-        - fast_cluster
-        - FastClusters
+
+::: bixverse.graph.fast_cluster
+    options:
+      heading_level: 3
+
+::: bixverse.graph.FastClusters
+    options:
+      heading_level: 3
 
 ## kNN searches and their quality
 
-::: bixverse.graph
+::: bixverse.graph.generate_knn
     options:
-      show_root_heading: false
-      show_root_toc_entry: false
       heading_level: 3
-      members:
-        - generate_knn
-        - calc_knn_metrics
-        - KnnMetrics
+
+::: bixverse.graph.calc_knn_metrics
+    options:
+      heading_level: 3
+
+::: bixverse.graph.KnnMetrics
+    options:
+      heading_level: 3
