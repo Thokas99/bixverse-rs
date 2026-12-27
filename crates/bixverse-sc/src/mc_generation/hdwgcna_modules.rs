@@ -165,7 +165,7 @@ impl Layout {
 }
 
 /// `data` layer entries of one cell on the slotted genes, `norm_value(x, total, target_size)` with
-/// the total over all genes, sorted by slot. A cell without counts has no entries.
+/// the total over all genes, in gene order. A cell without counts has no entries.
 ///
 /// The value is the store's single definition of the normalised layer (`f64` `log1p` rounded to
 /// `f32`, library size as stored), so on a log-CPM store these entries equal what `read_cell`
@@ -203,7 +203,6 @@ fn data_entries<S: SingleCellReading>(
             out.push((s, f64::from(norm_value(x, total, target))));
         }
     }
-    out.sort_unstable_by_key(|e| e.0);
     Ok(())
 }
 
@@ -374,6 +373,8 @@ fn cross_products<S: SingleCellReading>(
             tile[..n].par_iter_mut().zip(tile_cells).try_for_each(
                 |(entries, &cell)| -> Result<(), ScErrors> {
                     data_entries(reader, cell, &layout.slot, target_size, entries)?;
+                    // modules and triangle rows are found by binary search on the slot
+                    entries.sort_unstable_by_key(|e| e.0);
                     entries.iter_mut().for_each(|e| e.1 = shift(e.0, e.1));
                     Ok(())
                 },
@@ -812,9 +813,10 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
     )?;
 
     // Top right singular vectors of every module (`n_pcs` of them, largest first) and their
-    // centring constants. `loading[k]` holds PC k's loading on every slot; `constant[p][k]` is the
-    // value a cell without non-zero entries projects to.
-    let mut loading = vec![vec![0.0; n_slots]; n_pcs.iter().copied().max().unwrap_or(1).max(1)];
+    // centring constants. `loading[j * stride + k]` is PC k's loading on slot j, so the PCs of one
+    // gene are adjacent; `constant[p][k]` is the value a cell without non-zero entries projects to.
+    let stride = n_pcs.iter().copied().max().unwrap_or(1).max(1);
+    let mut loading = vec![0.0; n_slots * stride];
     let mut constant: Vec<Vec<f64>> = n_pcs.iter().map(|&d| vec![0.0; d]).collect();
     let mut flat = vec![false; n_programmes];
     // sparse modules first, so their matrices are dropped before any dense solve
@@ -838,9 +840,9 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
                 None,
             )?;
             flat[module] = svd.s.first().is_none_or(|s| s * s <= CONSTANT_TOL * n);
-            for (k, loading) in loading.iter_mut().enumerate().take(svd.v.ncols()) {
+            for k in 0..svd.v.ncols() {
                 for a in 0..m {
-                    loading[offset + a] = svd.v[(a, k)];
+                    loading[(offset + a) * stride + k] = svd.v[(a, k)];
                 }
             }
         } else {
@@ -867,13 +869,13 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
             flat[module] = eig.S()[order[0]] <= CONSTANT_TOL * n;
             for (k, &col) in order.iter().take(n_pcs[module]).enumerate() {
                 for a in 0..m {
-                    loading[k][offset + a] = eig.U()[(a, col)];
+                    loading[(offset + a) * stride + k] = eig.U()[(a, col)];
                 }
             }
         }
         for k in 0..n_pcs[module] {
             constant[module][k] = (0..m)
-                .map(|a| zero[offset + a] * loading[k][offset + a])
+                .map(|a| zero[offset + a] * loading[(offset + a) * stride + k])
                 .sum();
         }
     }
@@ -925,8 +927,9 @@ pub fn single_cell_module_eigengenes<S: SingleCellReading>(
                         }
                         let at = row_start[module] - base;
                         let s = shift(j, x);
-                        for k in 0..n_pcs[module] {
-                            row[at + k] += s * loading[k][j as usize];
+                        let gene = &loading[j as usize * stride..][..n_pcs[module]];
+                        for (score, &l) in row[at..].iter_mut().zip(gene) {
+                            *score += s * l;
                         }
                         row[at + n_pcs[module]] += x / sizes[module] as f64;
                     }
@@ -1055,6 +1058,12 @@ pub fn kme_from_store<S: SingleCellReading>(
         .map(|q| var_e[q] + n * mean_e[q] * mean_e[q])
         .collect();
 
+    // Cells x programmes, one cell's centred eigengenes adjacent.
+    let centred: Vec<f64> = (0..n_cells)
+        .flat_map(|c| (0..p).map(move |q| (c, q)))
+        .map(|(c, q)| eigengenes[(c, q)] - mean_e[q])
+        .collect();
+
     // Accumulator: sum, sum of squares, then the gene x eigengene cross-products.
     let acc = fold_cells(
         reader,
@@ -1067,8 +1076,9 @@ pub fn kme_from_store<S: SingleCellReading>(
                 let j = j as usize;
                 acc[j] += x;
                 acc[k + j] += x * x;
-                for e in 0..p {
-                    acc[2 * k + j * p + e] += x * (eigengenes[(i, e)] - mean_e[e]);
+                let cross = &mut acc[2 * k + j * p..][..p];
+                for (sum, &e) in cross.iter_mut().zip(&centred[i * p..]) {
+                    *sum += x * e;
                 }
             }
         },
@@ -1285,6 +1295,7 @@ mod tests {
         let mut entries = Vec::new();
         for &cell in &cells {
             data_entries(&reader, cell, &layout.slot, 1e4, &mut entries).unwrap();
+            entries.sort_unstable_by_key(|e| e.0);
             for (i, &(a, x)) in entries.iter().enumerate() {
                 let module = layout.module_of[a as usize] as usize;
                 let offset = layout.start[module];
