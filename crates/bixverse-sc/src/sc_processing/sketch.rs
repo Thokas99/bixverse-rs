@@ -18,6 +18,7 @@ use rayon::prelude::*;
 
 use crate::prelude::*;
 use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -237,10 +238,12 @@ where
             1.0,
             faer_parallelism(),
         );
+        clear_upper_vector_state(faer_parallelism());
     }
     let eig = gram
         .self_adjoint_eigen(faer::Side::Lower)
         .map_err(|_| CoreErrors::FaerEigenError)?;
+    clear_upper_vector_state(faer_parallelism());
     let (vals, vecs) = (eig.S(), eig.U());
 
     let mut order: Vec<usize> = (0..p).collect();
@@ -346,6 +349,7 @@ where
         proj.as_mut(),
         faer_parallelism(),
     );
+    clear_upper_vector_state(faer_parallelism());
     // back to feature order; dropped features get zero rows
     let mut full = Mat::<f64>::zeros(p, proj.ncols());
     for k in 0..rank {

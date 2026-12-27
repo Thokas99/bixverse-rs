@@ -23,7 +23,8 @@ use ann_search_rs::{utils::dist::Dist, utils::k_means_utils::train_centroids};
 use crate::prelude::*;
 use crate::sc_batch_correction::harmony::BatchInfo;
 use bixverse_core::ml::clustering::k_means::{KMeansParamsWrappers, KMeansSpec};
-use bixverse_core::utils::gemm::gemm;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::{clear_upper_vector_state, gemm};
 
 ///////////
 // Const //
@@ -1369,6 +1370,7 @@ pub fn solve_ridge(
             Some((cols, w))
         })
         .collect();
+    clear_upper_vector_state(faer_parallelism());
 
     // correction tables C_v [n_levels, k, d], zero where a level is not in the
     // cluster's system, plus the intercepts

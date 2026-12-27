@@ -54,6 +54,8 @@ use crate::linalg::sparse_operator_gpu::{
 use crate::prelude::*;
 use bixverse_core::core::math::pca_svd::SvdResults;
 use bixverse_core::core::math::*;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Params //
@@ -315,6 +317,7 @@ where
     let svd = z_mat
         .thin_svd()
         .map_err(|e| CoreErrors::FaerSvdError(format!("{e:?}")))?;
+    clear_upper_vector_state(faer_parallelism());
 
     let v_z = svd.V();
     let v_z_trunc: Vec<T> = (0..s)

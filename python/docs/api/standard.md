@@ -60,8 +60,16 @@
     options:
       heading_level: 3
 
-## Markers
+## Differential testing
 
 ::: bixverse.standard.markers
+    options:
+      heading_level: 3
+
+::: bixverse.standard.pseudobulk_de
+    options:
+      heading_level: 3
+
+::: bixverse.standard.nebula
     options:
       heading_level: 3

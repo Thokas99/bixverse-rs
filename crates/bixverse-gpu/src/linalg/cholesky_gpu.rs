@@ -49,6 +49,7 @@ use cubecl_utils_rs::prelude::*;
 
 use crate::prelude::*;
 use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -213,6 +214,7 @@ where
     let r = l.transpose().to_owned();
     let mut r_inv = Mat::<T>::identity(s, s);
     solve_upper_triangular_in_place(r.as_ref(), r_inv.as_mut(), faer_parallelism());
+    clear_upper_vector_state(faer_parallelism());
 
     // Flatten into row-major for upload.
     let mut out = vec![T::zero(); s * s];

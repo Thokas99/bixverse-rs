@@ -26,7 +26,8 @@ use crate::sc_batch_correction::harmony_v2::{HarmonyParamsV2, harmony_v2_with_st
 use crate::sc_processing::pca::{
     SingleCellPcaParams, clr_offsets_on_store, pca_on_sc_sparse_stats,
 };
-use bixverse_core::utils::gemm::gemm;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::{clear_upper_vector_state, gemm};
 
 ////////////
 // Consts //
@@ -476,6 +477,7 @@ fn moe_correct_query(
             Mat::<f32>::from_fn(p, d, |i, j| w_f64[(i, j)] as f32)
         })
         .collect();
+    clear_upper_vector_state(faer_parallelism());
 
     // z_corr = z - sum_v R^T W_v[level_v], one GEMM per run of same-level cells
     let mut out = z_rm;
@@ -790,6 +792,7 @@ pub fn symphony_map_query<S: SingleCellReading>(
 
     // 2. Project: Z_pca = scaled * loadings  (N_q x d)
     let z_pca: Mat<f32> = scaled.as_ref() * reference.loadings.as_ref();
+    clear_upper_vector_state(faer_parallelism());
 
     // 3. Soft cluster against reference centroids in cosine space.
     let z_pca_cos = cosine_normalise(&z_pca);
@@ -897,6 +900,7 @@ pub fn symphony_map_query_parts<S: SingleCellReading>(
     )?;
 
     let z_pca: Mat<f32> = scaled.as_ref() * ref_loadings;
+    clear_upper_vector_state(faer_parallelism());
 
     let z_pca_cos = cosine_normalise(&z_pca);
     let dist = compute_cosine_distances(ref_centroids, z_pca_cos.as_ref());

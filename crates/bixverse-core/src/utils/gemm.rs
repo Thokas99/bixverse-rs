@@ -2,12 +2,17 @@
 //! `matmul` that routes through Apple Accelerate under the `accelerate`
 //! feature on macOS. `gram` covers the symmetric products that would otherwise
 //! go through faer's triangular matmul.
+//!
+//! Both clear the vector state that faer's x86 kernels leave behind. Any other
+//! faer call that multiplies matrices (the `*` operator, SVD, QR, eigen, LU,
+//! Cholesky, triangular solves) needs [`clear_upper_vector_state`] before the
+//! next plain Rust loop, or that loop runs slower on x86-64. Speed only.
 
 use faer::linalg::matmul::triangular::BlockStructure;
 use faer::{Accum, MatMut, MatRef, Par};
 use faer_traits::ComplexField;
 
-pub use ann_search_rs::utils::gemm::gemm;
+pub use ann_search_rs::utils::gemm::{clear_upper_vector_state, gemm};
 
 /// Symmetric product such as `X^T X` or `X X^T`, written into one triangle
 ///
@@ -42,15 +47,18 @@ pub fn gram<T: ComplexField>(
     }
 
     #[cfg(not(all(feature = "accelerate", target_os = "macos")))]
-    faer::linalg::matmul::triangular::matmul(
-        dst,
-        structure,
-        accum,
-        lhs,
-        BlockStructure::Rectangular,
-        rhs,
-        BlockStructure::Rectangular,
-        alpha,
-        par,
-    );
+    {
+        faer::linalg::matmul::triangular::matmul(
+            dst,
+            structure,
+            accum,
+            lhs,
+            BlockStructure::Rectangular,
+            rhs,
+            BlockStructure::Rectangular,
+            alpha,
+            par,
+        );
+        clear_upper_vector_state(par);
+    }
 }

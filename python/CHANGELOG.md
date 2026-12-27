@@ -5,12 +5,19 @@ reports the crate it vendored as `bixverse.__core_version__`.
 
 ## 0.7.0
 
-Builds against the `bixverse-rs` workspace at 0.16.0. SCENIC results differ at
-the same seed for all three learners, and cisTarget results differ. `load_h5ad`
-from `raw.X` returns all raw genes.
+Builds against the `bixverse-rs` workspace at 0.16.0 (ann-search-rs 0.15.1).
+SCENIC results differ at the same seed for all three learners, and cisTarget
+results differ. `load_h5ad` from `raw.X` returns all raw genes.
 
 **Features**
 
+- `bixverse.standard`, also `bv.st`: the usual workflow with one call per step,
+  from `load` to `markers`, plus `pseudobulk_de` and `nebula` to compare
+  conditions.
+- `bv.io.add_to_anndata` puts the results of an experiment on an existing
+  `AnnData`. Nothing already on it is replaced.
+- `bv.io.to_anndata` takes `cells=`, a `SingleCellsSubset`, and `lazy=True` for
+  dask-backed counts. The `anndata` extra now pulls in dask.
 - `bv.io.read_mtx_csr` reads a plain or gzipped mtx into an in-memory cells x
   genes `CsrMatrix`, without QC or a store.
 - `bv.io.get_array_dtype` returns the on-disk dtype of an array in an h5ad file
@@ -31,6 +38,12 @@ from `raw.X` returns all raw genes.
 
 **Changed**
 
+- `load_multi_h5ad`, `load_multi_tenx_h5` and `load_multi_mtx` keep the gene
+  columns of the files in `var`, which held `gene_id` only. Genes are still
+  matched on `gene_id`. Where files disagree, text keeps the first value,
+  numbers and flags are dropped, and a warning names the columns.
+- The AnnData exports write every column `find_clusters` wrote as categories,
+  whatever its name. They went by the names `leiden*` and `louvain*`.
 - An experiment object raises once another load has replaced the files in its
   directory. It mixed the old counts with the new `obs`.
 - A failed load leaves the experiment that was in the directory untouched.
@@ -39,6 +52,9 @@ from `raw.X` returns all raw genes.
 - Integer columns of `obs` and `var` beyond 32 bits are kept as 64-bit integers.
   They were null before. A column with values beyond 64 bits is skipped.
 - The `bv.nmf` fits are faster. Results do not change.
+- `bv.pathways.lm_activity` is faster and needs less memory. Results do not
+  change. It warns when no gene id matches or a `mor` column is ignored, and MLM
+  names the collinear sources.
 - `bv.pathways.scenic_grn` is faster for all three learners, and so is the GPU
   wheel's for random forests and ExtraTrees.
 - `ScenicGradientBoostingDefaults` with `n_features_split=0` tries a tenth of
@@ -66,6 +82,12 @@ from `raw.X` returns all raw genes.
   `min_samples_leaf`.
 - The GPU wheel's `scenic_grn` no longer drops nodes that could still split, and
   draws each TF at most once per node. Results differ.
+- NaN labels count as missing, as nulls do, in the cell QC, the per-group
+  pipelines and the DE designs.
+- The DE functions raise on non-finite covariates and contrasts, empty groups and
+  design columns that share a name.
+- A failed rewrite of a gene activity store leaves the old one untouched, and an
+  interrupted `bv.io.save` no longer leaves files that load as valid.
 - `bv.io.save` raises `FileExistsError` instead of replacing saved results the
   object never loaded, as on one opened with `bv.SingleCells(dir)`. Reopen a
   saved experiment with `bv.io.load_existing`.

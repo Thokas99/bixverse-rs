@@ -4,6 +4,7 @@ import gzip
 import inspect
 import subprocess
 import sys
+import warnings
 
 import h5py
 import numpy as np
@@ -206,6 +207,22 @@ def test_neighbours_wants_a_choice_after_harmony(fresh):
     np.testing.assert_array_equal(ours, sc.cache.embeddings["umap"])
 
 
+def test_neighbours_takes_the_knn_method(fresh, monkeypatch):
+    sc = fresh("knn_method")
+    bv.st.hvg(sc, n_top_genes=40, verbose=False)
+    bv.st.pca(sc, n_comps=10, verbose=False)
+    seen = []
+    monkeypatch.setattr(
+        "bixverse._core.standard.find_neighbours",
+        lambda sc, **kw: seen.append(kw["neighbours_params"]),
+    )
+    bv.st.neighbours(sc)
+    bv.st.neighbours(sc, knn_method="hnsw", neighbours_params=NeighboursParams(m=32))
+    bv.st.neighbours(sc, neighbours_params=NeighboursParams(knn_method="annoy"))
+    assert [p.knn_method for p in seen] == ["kmknn", "hnsw", "annoy"]
+    assert seen[1].m == 32
+
+
 def test_filter_cells_narrows_and_clears_the_hvgs(fresh):
     sc = fresh("filter")
     bv.st.hvg(sc, n_top_genes=40, verbose=False)
@@ -367,6 +384,70 @@ def test_qc_and_scdblfinder_keep_what_is_there(fresh):
     assert sc.obs().filter(out)[new].equals(first.filter(out)[new])
     assert not sc.obs().filter(~out)[new].equals(first.filter(~out)[new])
     assert sc.obs()[new].null_count().sum_horizontal().item() == 0
+
+
+def test_cluster_only_replaces_a_clustering(fresh):
+    sc = fresh("claim")
+    v = {"verbose": False}
+    bv.st.hvg(sc, n_top_genes=40, **v)
+    bv.st.pca(sc, n_comps=10, **v)
+    bv.st.neighbours(sc, **v)
+    before = sc.obs()["batch"]
+    with pytest.raises(ValueError, match="'batch' was not written by clustering"):
+        bv.st.cluster(sc, key_added="batch")
+    assert sc.obs()["batch"].equals(before)
+    bv.st.cluster(sc)
+    bv.st.cluster(sc)
+    res = bv.st.markers(sc, "leiden", min_prop=0, **v)
+    assert {"grp", "gene_id", "lfc", "p_values", "fdr"} <= set(res.columns)
+    assert res.filter(pl.col("lfc") < 0)["p_values"].median() > 0.5  # one-sided
+    with pytest.raises(ValueError, match="is a float column"):
+        bv.st.markers(sc, "lib_size")
+    with pytest.raises(ValueError, match=r"holds leiden\. Pass another"):
+        bv.st.cluster(sc, key_added="Leiden")
+    with pytest.raises(ValueError, match=r"n_top_genes must be in \[1, 200\]"):
+        bv.st.hvg(sc, n_top_genes=0)
+    with pytest.warns(UserWarning, match="Run bv.st.pca"):
+        bv.st.hvg(sc, n_top_genes=30, **v)
+    with warnings.catch_warnings():  # back on the genes the PCA was built on
+        warnings.simplefilter("error")
+        bv.st.hvg(sc, n_top_genes=40, **v)
+
+
+def test_load_takes_any_case_of_the_suffix(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        bv.st.load(tmp_path / "sc", tmp_path / "PBMC.H5AD")
+
+
+def test_the_docstring_example_runs_and_reopens(tmp_path):
+    pytest.importorskip("bixverse.embed", exc_type=ImportError)
+    pytest.importorskip("matplotlib")
+    data = bv.io.generate_single_cell_test_data(
+        SyntheticDataParams(n_cells=1200, n_genes=2500), seed=3
+    )
+    row = pl.int_range(pl.len())
+    sc = bv.io.load_csr(
+        tmp_path / "sc",
+        data.counts,
+        data.obs.with_columns(
+            donor=pl.format("d{}", row % 3), lane=pl.format("l{}", row % 2)
+        ),
+        data.var.with_columns(
+            symbol=pl.when(row < 10)
+            .then(pl.format("MT-{}", row))
+            .otherwise(pl.format("g{}", row))
+        ),
+        qc=MinQualityParams(min_unique_genes=1, min_lib_size=1, min_cells=1),
+    )
+    code = bv.st.__doc__.split("```python\n")[1].split("```")[0]
+    lines = [x for x in code.splitlines() if not x.startswith("sc = bv.st.load")]
+    exec("\n".join(lines), {"sc": sc})
+
+    bv.io.save(sc)
+    again = bv.io.load_existing(tmp_path / "sc")
+    assert again.map.hvg is not None and "umap" in again.cache.embeddings
+    bv.st.neighbours(again, use_rep="harmony", verbose=False)
+    bv.st.cluster(again)
 
 
 def test_cluster_does_not_clear_other_cells(fresh):

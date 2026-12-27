@@ -59,6 +59,9 @@ the experiment first and write into it, and the cache tracks what has gone stale
 Need it in ScanPy? `bv.io.save_h5ad(sc, "out.h5ad")` (or `save_zarr`) streams
 the kept cells out of the store in batches, so the matrix never sits in memory
 whole. `genes=` takes indices or ids and writes only those, in that order.
+`bv.io.to_anndata(sc)` builds the object in memory, and
+`bv.io.add_to_anndata(sc, adata)` puts the results on one you already have
+(`anndata` extra).
 
 Everything reports progress by default. `verbose` takes `0` (`False`) for silent,
 `1` (`True`) for progress and `2` for extra detail where the method has it.
@@ -69,6 +72,7 @@ lines but not what Rust prints.
 
 | Module | Contents |
 | --- | --- |
+| `bv.st` | the usual workflow, one call per step, from loading to comparing conditions |
 | `bv.io` | h5ad, anndata Zarr, 10x h5, MTX and in-memory loaders, saving, h5ad, Zarr and Cell Ranger writers, store upgrades, archives, example data |
 | `bv.qc` | gene set proportions, MAD outlier calls, fixed thresholds |
 | `bv.pp` | HVGs, PCA, Pearson residuals and scTransform, MAGIC |

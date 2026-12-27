@@ -8,6 +8,8 @@ use faer::{
 };
 
 use crate::prelude::*;
+use crate::utils::faer_parallelism;
+use crate::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Consts //
@@ -188,6 +190,7 @@ fn sylvester_solver_iterative<T: BixverseFloat>(
             break;
         }
     }
+    clear_upper_vector_state(faer_parallelism());
 
     x
 }
@@ -242,6 +245,7 @@ fn sylvester_solver_direct<T: BixverseFloat>(
 
     let lu = PartialPivLu::new(coeff_matrix.as_ref());
     let solved = lu.solve(&c_vec);
+    clear_upper_vector_state(faer_parallelism());
 
     let mut res = Mat::zeros(m, n);
     for i in 0..m {
@@ -328,6 +332,7 @@ pub fn ols_residualise<T: BixverseFloat>(
     let lu: PartialPivLu<f64> = dtd.partial_piv_lu();
     let beta = lu.solve(&dty);
     let fitted = &design * &beta;
+    clear_upper_vector_state(faer_parallelism());
 
     Ok(Mat::<T>::from_fn(n, k, |i, j| {
         T::from_f64(y_f64[(i, j)] - fitted[(i, j)]).unwrap_or_else(T::nan)

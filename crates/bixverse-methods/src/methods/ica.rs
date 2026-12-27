@@ -14,7 +14,7 @@ use crate::prelude::*;
 use bixverse_core::core::math::matrix_helpers::scale_matrix_col;
 use bixverse_core::core::math::pca_svd::randomised_svd;
 use bixverse_core::utils::faer_parallelism;
-use bixverse_core::utils::gemm::gemm;
+use bixverse_core::utils::gemm::{clear_upper_vector_state, gemm};
 
 ///////////
 // Types //
@@ -139,6 +139,8 @@ pub fn prepare_whitening<T: BixverseFloat>(
         d * u_t
     };
 
+    clear_upper_vector_state(faer_parallelism());
+
     Ok((centered.cloned(), k))
 }
 
@@ -166,7 +168,9 @@ fn update_mix_mat<T: BixverseFloat>(w: MatRef<T>) -> Result<Mat<T>, MethodsError
         .collect::<Vec<_>>();
     let d = faer_diagonal_from_vec(s);
 
-    Ok(u * d * u.transpose() * w)
+    let updated = u * d * u.transpose() * w;
+    clear_upper_vector_state(faer_parallelism());
+    Ok(updated)
 }
 
 /// Generate a random mixing matrix

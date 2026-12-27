@@ -16,6 +16,7 @@ use crate::core::base::info::*;
 use crate::core::math::matrix_helpers::*;
 use crate::prelude::*;
 use crate::utils::faer_parallelism;
+use crate::utils::gemm::clear_upper_vector_state;
 
 ///////////
 // Types //
@@ -181,7 +182,9 @@ where
     let mat_a = scale_matrix_col(&mat_a.as_ref(), true);
     let mat_b = scale_matrix_col(&mat_b.as_ref(), true);
 
-    mat_a.transpose() * &mat_b * Scale(T::one() / (nrow - T::one()))
+    let cor = mat_a.transpose() * &mat_b * Scale(T::one() / (nrow - T::one()));
+    clear_upper_vector_state(faer_parallelism());
+    cor
 }
 
 /// Calculate the correlation matrix from the co-variance matrix

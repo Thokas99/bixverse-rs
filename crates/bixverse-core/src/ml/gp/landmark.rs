@@ -37,7 +37,7 @@
 //! Quiñonero-Candela and Rasmussen, JMLR, 2005 (subset of regressors).
 //! Otto, Zhou, et al., bioRxiv, 2023 (mellon).
 
-use crate::utils::gemm::{gemm, gram};
+use crate::utils::gemm::{clear_upper_vector_state, gemm, gram};
 use faer::linalg::matmul::triangular::BlockStructure;
 use faer::linalg::triangular_solve::{
     solve_lower_triangular_in_place, solve_upper_triangular_in_place,
@@ -296,6 +296,7 @@ fn factorise_landmarks(
             kp[(i, i)] += jitter;
         }
         if let Ok(factorisation) = kp.llt(Side::Lower) {
+            clear_upper_vector_state(faer_parallelism());
             return Ok((factorisation, jitter));
         }
         last_tried = jitter;
@@ -502,6 +503,7 @@ where
     solve_lower_triangular_in_place(lb, weights.as_mut(), par);
     solve_upper_triangular_in_place(lb.transpose(), weights.as_mut(), par);
     solve_upper_triangular_in_place(lp.transpose(), weights.as_mut(), par);
+    clear_upper_vector_state(par);
 
     Ok(LandmarkGpFit {
         landmarks: landmarks.to_vec(),

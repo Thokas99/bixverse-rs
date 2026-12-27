@@ -9,7 +9,7 @@ description: How to USE the bixverse Python package (`import bixverse as bv`), a
 bixverse-rs Rust crates. An experiment lives on disk, so a million cells on a
 laptop is the design target.
 
-The API has about 420 public names across 23 modules. Do not guess at
+The API has about 470 public names across 26 modules. Do not guess at
 signatures. Check `references/api-index.md` for whether something exists, then
 `help(bv.<module>.<name>)` or `inspect.signature()` for how to call it.
 
@@ -42,6 +42,11 @@ bv.graph.find_neighbours(
     sc, neighbours_params=bv.params.NeighboursParams(k=20, knn_method="hnsw")
 )
 ```
+
+For the usual workflow `bv.st` (`bixverse.standard`) has one call per step, from
+`bv.st.load` to `bv.st.markers`, plus `pseudobulk_de` and `nebula`. It stores its
+results in the same places, so it mixes with the explicit calls. Read
+`help(bv.st)` first: some arguments have other names there.
 
 **3. Print the object.** `print(sc)` shows what the cache holds (HVG, PCA,
 kNN, graph, embeddings) and what has gone stale after a change to the cells to

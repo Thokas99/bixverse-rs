@@ -7,6 +7,8 @@ use rayon::prelude::*;
 use crate::prelude::*;
 use bixverse_core::core::math::stats::*;
 use bixverse_core::core::math::{matrix_helpers::*, vector_helpers::*};
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 //////////////////
 // Type aliases //
@@ -80,9 +82,11 @@ impl<T: BixverseFloat> MitchTotals<T> {
     /// The cached totals, to reuse across all pathways of this matrix.
     pub fn new(x: MatRef<T>) -> Self {
         let x_centered = scale_matrix_col(&x.as_ref(), false);
+        let sscp_total = x_centered.transpose() * &x_centered;
+        clear_upper_vector_state(faer_parallelism());
         Self {
             overall_mean: col_means(x),
-            sscp_total: x_centered.transpose() * &x_centered,
+            sscp_total,
         }
     }
 }
@@ -164,6 +168,7 @@ pub fn manova_mitch_cached<T: BixverseFloat>(
 
     let sscp_within =
         x0_centered.transpose() * &x0_centered + x1_centered.transpose() * &x1_centered;
+    clear_upper_vector_state(faer_parallelism());
     let sscp_total = totals.sscp_total.clone();
     let sscp_between = &sscp_total - &sscp_within;
 

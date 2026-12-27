@@ -14,6 +14,8 @@ use crate::graph::graph_structures::{adjacency_to_laplacian, get_knn_graph_adj};
 use crate::prelude::*;
 use bixverse_core::core::base::cors_similarity::column_pairwise_cos;
 use bixverse_core::core::math::linear_algebra::sylvester_solver;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Params //
@@ -299,6 +301,7 @@ impl<T: BixverseFloat> DgrdlObjectives<T> {
     /// The trace of that part of equation. The lower, the better.
     fn calculate_trace_ddl(dictionary: &Mat<T>, sample_laplacian: &Mat<T>) -> T {
         let dt_l = dictionary.transpose() * sample_laplacian;
+        clear_upper_vector_state(faer_parallelism());
 
         let mut trace = T::zero();
         for i in 0..dictionary.ncols() {
@@ -402,6 +405,7 @@ pub fn grsc_admm<T: BixverseFloat>(
 
     let gram = dictionary.transpose() * dictionary;
     let dt_y = dictionary.transpose() * data;
+    clear_upper_vector_state(faer_parallelism());
 
     #[allow(unused_assignments)]
     let mut x: Mat<T> = Mat::zeros(k, m);
@@ -594,6 +598,7 @@ fn update_dictionary<T: BixverseFloat>(
             },
         )
         .collect();
+    clear_upper_vector_state(faer_parallelism());
     let mut dictionary = Mat::zeros(n_contexts, k);
     for (atom_idx, atom_col) in atom_columns.iter().enumerate() {
         for (i, &val) in atom_col.iter().enumerate() {

@@ -17,6 +17,8 @@ use crate::sc_batch_correction::seurat_anchors::{
 use crate::sc_batch_correction::seurat_cca::load_hvg_standardised;
 use crate::sc_processing::pca::{SingleCellPcaParams, clr_offsets_on_store, pca_on_sc_sparse};
 use bixverse_core::core::math::pca_svd::randomised_svd;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 use serde::Deserialize;
 
 ////////////
@@ -130,6 +132,7 @@ fn per_batch_pca_standardised(
 fn project_into_basis(loadings_a: MatRef<f32>, x_b: MatRef<f32>, l2_norm: bool) -> Mat<f32> {
     // (loadings_a^T x_b)^T computed directly, shape (n_b, dims)
     let projected = x_b.transpose() * loadings_a;
+    clear_upper_vector_state(faer_parallelism());
     if l2_norm {
         cosine_normalise(&projected)
     } else {

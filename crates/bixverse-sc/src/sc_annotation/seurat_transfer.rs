@@ -28,6 +28,8 @@ use crate::sc_batch_correction::seurat_anchors::{
 };
 use crate::sc_processing::pca::scale_csc_chunk;
 use bixverse_core::core::math::vector_helpers::mean_sd_f64;
+use bixverse_core::utils::faer_parallelism;
+use bixverse_core::utils::gemm::clear_upper_vector_state;
 
 ////////////
 // Params //
@@ -184,6 +186,7 @@ fn cross_product_svd(
     let k = k.min(svd.S().dim());
     let u = qr1.compute_thin_Q() * svd.U().subcols(0, k);
     let v = qr2.compute_thin_Q() * svd.V().subcols(0, k);
+    clear_upper_vector_state(faer_parallelism());
     Ok((u, v))
 }
 
