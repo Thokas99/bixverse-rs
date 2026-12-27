@@ -1,7 +1,7 @@
 target/
 
-# mkdocs build output
+# Zensical build output
 site/
 
-# mkdocs-jupyter conversion cache
+# Zensical build and notebook conversion cache
 .cache/

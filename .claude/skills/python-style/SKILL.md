@@ -91,7 +91,7 @@ match fdr_weighting:
 - Never swallow exceptions silently. If you intend to ignore one, log it and explain why in a comment.
 
 ## Docstrings
-Google-style (`Args:`, `Returns:`, `Raises:`); mkdocstrings renders the `Args:` as a table, so write one line per parameter. Example from `_validate.py`:
+Google-style (`Args:`, `Returns:`, `Raises:`); mkdocstrings renders the `Args:` as a list, so write one line per parameter. Example from `_validate.py`:
 
 ```python
 def check_indices(indices: Any, *, n_cells: int, name: str = "indices") -> np.ndarray:

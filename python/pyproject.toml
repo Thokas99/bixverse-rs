@@ -62,12 +62,13 @@ dev = [
     "matplotlib>=3.8",
 ]
 # mkdocstrings reads the installed package, so a docs build needs the compiled
-# extension present: `maturin develop --release` before `mkdocs build`.
+# extension present: `maturin develop --release` before `zensical build`.
+# Zensical renders the vignette notebooks itself, through nbconvert and jupytext.
 docs = [
-    "mkdocs>=1.6",
-    "mkdocs-jupyter>=0.25",
-    "mkdocs-material>=9.5",
+    "zensical==0.1.7",
     "mkdocstrings[python]>=0.27",
+    "nbconvert>=7",
+    "jupytext>=1.16",
 ]
 # The scVI reference oracle. Never a runtime dependency, and not installed by
 # CI: the parity tests skip without it. `uv sync --group validation`.
