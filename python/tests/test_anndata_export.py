@@ -22,6 +22,7 @@ from beartype.roar import BeartypeCallHintParamViolation
 
 import bixverse as bv
 from bixverse import atac, graph, pp
+from bixverse._core import anndata_io
 from bixverse.params import MinQualityParams, SyntheticDataParams
 
 ad = pytest.importorskip("anndata")
@@ -87,11 +88,7 @@ def _same_uns(a, b, where: str = "uns") -> None:
 
 
 def assert_equal(a, b) -> None:
-    """Two AnnData objects hold the same data in every slot.
-
-    `anndata.tests.helpers.assert_equal` needs dask, which the `anndata`
-    extra does not install, so CI would skip every test that uses it.
-    """
+    """Two AnnData objects hold the same data in every slot."""
     assert a.shape == b.shape
     pd.testing.assert_frame_equal(a.obs, b.obs)
     pd.testing.assert_frame_equal(a.var, b.var)
@@ -119,6 +116,7 @@ def _typed_obs(data) -> pl.DataFrame:
         ),
         pl.Series("big", [2**60 + i for i in range(n)], dtype=pl.Int64),
         pl.Series("flag", [i % 2 == 0 for i in range(n)]),
+        pl.Series("leiden", [i % 12 for i in range(n)], dtype=pl.Int32),
         pl.Series("flag_null", [None if i % 5 == 0 else i % 2 == 0 for i in range(n)]),
         pl.Series(
             "score",
@@ -170,13 +168,15 @@ def sc(data, tmp_path_factory):
 @pytest.fixture(scope="module")
 def typed(data, tmp_path_factory):
     """An experiment whose obs holds every column kind."""
-    return bv.io.load_csr(
+    sc = bv.io.load_csr(
         tmp_path_factory.mktemp("typed") / "sc",
         data.counts,
         _typed_obs(data),
         data.var,
         qc=QC,
     )
+    sc._mark_clusters(["leiden"])
+    return sc
 
 
 @pytest.fixture(scope="module")
@@ -407,6 +407,212 @@ def test_to_anndata_without_anndata_names_the_extra(sc, monkeypatch):
     monkeypatch.setitem(sys.modules, "anndata", None)
     with pytest.raises(ImportError, match=r"bixverse\[anndata\]"):
         bv.io.to_anndata(sc)
+
+
+def test_to_anndata_cells_keeps_those_rows_and_drops_the_graph(analysed):
+    full = bv.io.to_anndata(analysed)
+    ids = full.obs_names[[3, 7, 100]].tolist()
+    for cells in ([100, 3, 7], ids[::-1]):
+        got = bv.io.to_anndata(analysed, cells=cells)
+        assert got.obs_names.tolist() == ids
+        np.testing.assert_array_equal(_dense(got.X), _dense(full[ids].X))
+        np.testing.assert_array_equal(got.obsm["X_pca"], full[ids].obsm["X_pca"])
+        assert not got.obsp and "neighbors" not in got.uns
+
+
+def test_to_anndata_takes_a_subset(typed):
+    got = bv.io.to_anndata(bv.SingleCellsSubset(typed, "tag", "c1"))
+    full = bv.io.to_anndata(typed)
+    assert got.n_obs == N_CELLS // 3 and set(got.obs["tag"]) == {"c1"}
+    np.testing.assert_array_equal(_dense(got.X), _dense(full[got.obs_names].X))
+
+
+def test_to_anndata_lazy_equals_eager(analysed, monkeypatch):
+    da = pytest.importorskip("dask.array")
+    monkeypatch.setattr(anndata_io, "_LAZY_CHUNK", 7)
+    want = bv.io.to_anndata(analysed, genes=[30, 2, 17])
+    got = bv.io.to_anndata(analysed, genes=[30, 2, 17], lazy=True)
+    assert isinstance(got.X, da.Array) and got.X.numblocks[0] > 1
+    # a filter changed after the object was built must not change its rows
+    monkeypatch.setattr(analysed.map, "cells_to_keep", analysed.cells_to_keep[:5])
+    assert_equal(got.to_memory(), want)
+
+
+def test_to_anndata_marks_highly_variable_genes(analysed):
+    a = bv.io.to_anndata(analysed)
+    assert a.var_names[a.var["highly_variable"]].tolist() == list(
+        analysed.gene_ids(np.sort(analysed.map.hvg))
+    )
+
+
+def test_to_anndata_cluster_ids_are_categories_in_number_order(typed):
+    col = bv.io.to_anndata(typed).obs["leiden"]
+    assert col.cat.categories.tolist() == [str(i) for i in range(12)]
+    assert col.astype(int).tolist() == [i % 12 for i in range(N_CELLS)]
+
+
+def _clustered(tmp_path):
+    """An experiment of its own, for tests that write to obs."""
+    data = bv.io.generate_single_cell_test_data(
+        SyntheticDataParams(n_cells=200, n_genes=60, n_batches=1), seed=5
+    )
+    obs = data.obs.with_columns(leiden_score=pl.int_range(pl.len()))
+    sc = bv.io.load_csr(tmp_path / "sc", data.counts, obs, data.var, qc=QC)
+    pp.find_hvg(sc, hvg_no=30, verbose=False)
+    pp.calculate_pca(sc, no_pcs=5, verbose=False)
+    graph.find_neighbours(sc, verbose=False)
+    graph.find_clusters(sc, name="groups")
+    return sc
+
+
+def _is_category(sc, col: str) -> bool:
+    return isinstance(bv.io.to_anndata(sc).obs[col].dtype, pd.CategoricalDtype)
+
+
+def test_cluster_columns_are_told_by_record_not_by_name(tmp_path):
+    sc = _clustered(tmp_path)
+    assert _is_category(sc, "groups") and not _is_category(sc, "leiden_score")
+    # the record follows a rename and a reopen, without a save
+    sc.rename_obs_col("groups", "Final clusters")
+    sc = bv.SingleCells(tmp_path / "sc")
+    assert _is_category(sc, "Final clusters")
+    # numbers written over the labels are not clusters
+    sc.add_obs(pl.DataFrame({"Final clusters": np.arange(sc.n_cells)}))
+    assert not _is_category(sc, "Final clusters")
+
+
+def test_subsets_carry_the_cluster_record_both_ways(tmp_path):
+    sc = _clustered(tmp_path)
+    group = sc.obs(filtered=True)["cell_grp"][0]
+    sub = bv.SingleCellsSubset(sc, "cell_grp", group)
+    assert _is_category(sub, "groups")
+    sub.add_obs(pl.DataFrame({"groups": np.arange(sub.n_cells)}))
+    assert not _is_category(sub, "groups")
+
+    pp.find_hvg(sub, hvg_no=30, verbose=False)
+    pp.calculate_pca(sub, no_pcs=5, verbose=False)
+    graph.find_neighbours(sub, verbose=False)
+    graph.find_clusters(sub, name="fine")
+    bv.merge_subset_obs(sc, sub, cols=["fine"], new_names=["sub_fine"], verbose=False)
+    assert _is_category(sc, "sub_fine")
+
+
+##################
+# add_to_anndata #
+##################
+
+
+def _bare(a, rows, genes):
+    """The caller's own object: ids and counts only, in its own order."""
+    return ad.AnnData(
+        X=a.layers["counts"][rows][:, genes].copy(),
+        obs=pd.DataFrame(index=a.obs_names[rows]),
+        var=pd.DataFrame(index=a.var_names[genes]),
+    )
+
+
+def test_add_to_anndata_matches_cells_and_genes_by_id(analysed):
+    full = bv.io.to_anndata(analysed)
+    rng = np.random.default_rng(0)
+    rows, genes = rng.permutation(full.n_obs), rng.permutation(full.n_vars)
+    adata = _bare(full, rows, genes)
+    x = adata.X.copy()
+    bv.io.add_to_anndata(analysed, adata)
+    want = full[adata.obs_names, adata.var_names].copy()
+    pd.testing.assert_frame_equal(adata.obs, want.obs)
+    pd.testing.assert_frame_equal(adata.var, want.var)
+    np.testing.assert_array_equal(adata.obsm["X_pca"], want.obsm["X_pca"])
+    np.testing.assert_array_equal(adata.varm["PCs"], want.varm["PCs"])
+    np.testing.assert_array_equal(
+        _dense(adata.obsp["connectivities"]), _dense(want.obsp["connectivities"])
+    )
+    assert adata.uns["neighbors"] == {"connectivities_key": "connectivities"}
+    assert "log1p" not in adata.uns
+    assert (x != adata.X).nnz == 0
+
+
+def test_add_to_anndata_leaves_unmatched_cells_and_genes_missing(typed, tmp_path):
+    full = bv.io.to_anndata(typed)
+    adata = _bare(full, np.arange(10), np.arange(5))
+    adata.obs_names = [*full.obs_names[:9], "stranger"]
+    adata.var_names = [*full.var_names[:4], "unknown"]
+    bv.io.add_to_anndata(typed, adata)
+    assert adata.obs.loc["stranger"].isna().all()
+    assert adata.obs["leiden"].iloc[:9].tolist() == [str(i) for i in range(9)]
+    assert adata.obs["flag"].iloc[:2].tolist() == [True, False]
+    adata.write_h5ad(tmp_path / "o.h5ad")
+
+
+def test_add_to_anndata_partial_cells_get_no_graph(analysed):
+    full = bv.io.to_anndata(analysed)
+    adata = _bare(full, np.arange(50), np.arange(full.n_vars))
+    bv.io.add_to_anndata(analysed, adata)
+    assert "X_pca" in adata.obsm
+    assert not adata.obsp and "neighbors" not in adata.uns
+
+
+def test_add_to_anndata_keeps_existing_columns(typed):
+    full = bv.io.to_anndata(typed)
+    adata = _bare(full, np.arange(full.n_obs), np.arange(full.n_vars))
+    adata.obs["tag"] = "mine"
+    adata.obs["nameNull"] = "mine"  # snake_cases to `name_null`
+    with pytest.warns(UserWarning, match=r"obs\[.tag.\], obs\[.nameNull.\]"):
+        bv.io.add_to_anndata(typed, adata)
+    assert set(adata.obs["tag"]) == {"mine"} and "name_null" not in adata.obs
+
+
+@pytest.mark.parametrize("values", [["a", "b"], [True, None]])
+def test_add_to_anndata_copies_a_non_boolean_highly_variable(data, values, tmp_path):
+    """A source file's own column of that name, before bixverse picked genes."""
+    var = data.var.with_columns(pl.Series("highly_variable", values * (N_GENES // 2)))
+    sc = bv.io.load_csr(tmp_path / "sc", data.counts, data.obs, var, qc=QC)
+    adata = ad.AnnData(
+        obs=pd.DataFrame(index=sc.cell_ids()),
+        var=pd.DataFrame(index=[*sc.gene_ids()[:3], "unknown"]),
+    )
+    bv.io.add_to_anndata(sc, adata)
+    assert adata.var["highly_variable"].isna().iloc[-1]
+    adata.write_h5ad(tmp_path / "o.h5ad")
+
+
+@pytest.mark.parametrize("slot, key", [("obsm", "X_pca"), ("varm", "PCs")])
+def test_add_to_anndata_never_mixes_its_pca_with_yours(analysed, slot, key):
+    full = bv.io.to_anndata(analysed)
+    adata = _bare(full, np.arange(full.n_obs), np.arange(full.n_vars))
+    n = adata.n_obs if slot == "obsm" else adata.n_vars
+    getattr(adata, slot)[key] = np.zeros((n, 3))
+    with pytest.warns(UserWarning, match=key):
+        bv.io.add_to_anndata(analysed, adata)
+    assert [*adata.obsm, *adata.varm] == [key]
+
+
+def test_to_anndata_leaves_an_empty_cluster_column_alone(data, tmp_path):
+    obs = data.obs.with_columns(pl.lit(None, pl.Int32).alias("leiden"))
+    sc = bv.io.load_csr(tmp_path / "sc", data.counts, obs, data.var, qc=QC)
+    sc._mark_clusters(["leiden"])
+    assert bv.io.to_anndata(sc).obs["leiden"].isna().all()
+
+
+def test_add_to_anndata_keeps_a_column_whose_name_has_capitals(analysed):
+    graph.find_clusters(analysed, name="Leiden_2")
+    full = bv.io.to_anndata(analysed)
+    adata = _bare(full, np.arange(full.n_obs), np.arange(full.n_vars))
+    adata.obs["Leiden_2"] = "mine"
+    with pytest.warns(UserWarning, match="Leiden_2"):
+        bv.io.add_to_anndata(analysed, adata)
+    assert set(adata.obs["Leiden_2"]) == {"mine"}
+
+
+@pytest.mark.parametrize(
+    "names, match",
+    [(["a", "b"], "no cell"), (["a", "a"], "unique")],
+)
+def test_add_to_anndata_rejects_ids_it_cannot_match(sc, names, match):
+    adata = ad.AnnData(
+        obs=pd.DataFrame(index=names), var=pd.DataFrame(index=sc.gene_ids()[:2])
+    )
+    with pytest.raises(ValueError, match=match):
+        bv.io.add_to_anndata(sc, adata)
 
 
 def test_import_bixverse_does_not_import_anndata_or_pandas():

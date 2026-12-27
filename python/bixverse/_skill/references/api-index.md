@@ -47,6 +47,7 @@ Getting counts into an experiment directory, and back out.
 - `SyntheticData`: Synthetic counts with their obs and var tables.
 - `SyntheticDialogueData`: Synthetic counts with a planted multicellular programme.
 - `TenxH5Meta`: Layout and dimensions of a 10x h5 file, as `get_tenx_h5_metadata()`.
+- `add_to_anndata`: Put the results of an experiment on an AnnData object you already have.
 - `archive_sc_exp`: Archive the counts for cold storage.
 - `convert`: Convert a saved experiment directory to an h5ad file or Zarr store.
 - `detect_raw_count_slot`: Detect which slot of an h5ad file or Zarr store holds raw integer counts.
@@ -99,6 +100,22 @@ Getting counts into an experiment directory, and back out.
 - `write_cellranger_output`: Write counts as a CellRanger style trio.
 - `write_h5ad_sc`: Write in-memory counts to a sparse h5ad file.
 - `write_tenx_h5_sc`: Write in-memory counts to a 10x h5 file.
+
+## bv.standard
+
+The usual single-cell analysis, one call per step. Also reachable as `bv.st`.
+
+- `cluster`: Leiden clusters of the neighbour graph, in obs column `key_added`.
+- `filter_cells`: Keep only the cells for which an obs expression is true.
+- `hvg`: Select highly variable genes into `sc.map.hvg`.
+- `load`: Load one h5ad, Zarr, 10x h5 or Cell Ranger directory by its format.
+- `markers`: Marker genes of every group against the rest, by Wilcoxon test.
+- `neighbours`: The kNN and the neighbour graph over an embedding.
+- `pca`: PCA over the kept cells and the selected genes.
+- `qc`: Flag low-quality cells.
+- `scdblfinder`: Flag doublets with scDblFinder.
+- `scrublet`: Flag doublets with Scrublet.
+- `umap`: UMAP of the cached neighbours, in `sc.cache.embeddings[key_added]`.
 
 ## bv.qc
 
@@ -319,10 +336,10 @@ Ligand-receptor analysis, two ways: CellPhoneDB on the expression in your
 Non-negative matrix factorisation of the counts into gene programmes.
 
 - `ConsensusNmfResult`: Consensus HALS NMF.
-- `MetaProgramsResult`: Gene programmes that recur across samples.
+- `MetaProgrammesResult`: Gene programmes that recur across samples.
 - `NmfKSweepResult`: A consensus NMF k sweep.
 - `NmfResult`: A single HALS NMF run.
-- `ProgramMatchResult`: The programmes of two fits matched to each other.
+- `ProgrammeMatchResult`: The programmes of two fits matched to each other.
 - `SpectraScoreResult`: Gene scores and TPM spectra of the programmes of one NMF fit.
 - `StabilisedNmfResult`: Randomly initialised HALS NMF restarts.
 - `UsageTestResult`: Programme usage compared between two groups of samples.
@@ -335,8 +352,8 @@ Non-negative matrix factorisation of the counts into gene programmes.
 - `get_stability`: The consensus diagnostics.
 - `get_top_genes`: The top scoring genes of every programme, best first.
 - `get_w`: The gene loadings: `gene_id` and one column per
-- `match_programs`: Match the programmes of two NMF fits by their gene scores.
-- `meta_programs`: Build meta-programmes, the gene programmes that recur across samples.
+- `match_programmes`: Match the programmes of two NMF fits by their gene scores.
+- `meta_programmes`: Build meta-programmes, the gene programmes that recur across samples.
 - `nmf`: One HALS NMF run.
 - `nmf_k_sweep`: Consensus NMF over a range of k.
 - `spectra_score`: Score every gene against the programmes of an NMF fit, as cNMF does.

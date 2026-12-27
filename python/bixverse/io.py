@@ -30,10 +30,11 @@ obs, var and the embeddings and graph that still match to an h5ad file,
 `save_zarr` the same to an AnnData Zarr store. Both follow the scanpy
 convention: `X` is log1p-normalised and `layers["counts"]` holds the raw
 counts (`assay=` and `layers=` change that). With the `anndata` extra,
-`to_anndata` hands you the `anndata.AnnData` directly, and `convert` turns a
-saved experiment directory into an h5ad file or Zarr store without keeping it
-open. `write_h5ad_sc`, `write_tenx_h5_sc` and `write_cellranger_output` write
-in-memory counts as files other tools read.
+`to_anndata` hands you the `anndata.AnnData` directly (`lazy=True` for dask
+arrays), `add_to_anndata` puts the results on an object you already have, and
+`convert` turns a saved experiment directory into an h5ad file or Zarr store
+without keeping it open. `write_h5ad_sc`, `write_tenx_h5_sc` and
+`write_cellranger_output` write in-memory counts as files other tools read.
 
 **Test data.** `generate_single_cell_test_data` plants cell types in synthetic
 counts. The `generate_*` twins serve the ADT, CellSweep and DIALOGUE examples.
@@ -64,7 +65,7 @@ finds the three files for you. The h5ad readers take an anndata Zarr store
 with a warning; a v3 store no longer opens. `upgrade_sc_store` converts both.
 """
 
-from bixverse._core.anndata_io import convert, to_anndata
+from bixverse._core.anndata_io import add_to_anndata, convert, to_anndata
 from bixverse._core.atac import load_atac_fragments, load_atac_tenx
 from bixverse._core.download import (
     download_ahern_covid,
@@ -138,6 +139,7 @@ __all__ = [
     "SyntheticData",
     "SyntheticDialogueData",
     "TenxH5Meta",
+    "add_to_anndata",
     "archive_sc_exp",
     "convert",
     "detect_raw_count_slot",

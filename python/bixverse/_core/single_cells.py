@@ -52,6 +52,16 @@ Selection = np.ndarray | Sequence[int] | Sequence[str]
 ##########
 
 
+@beartype
+def _file_id(path: Path) -> tuple[int, int] | None:
+    """Device and inode of a file, `None` when it does not exist."""
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return None
+    return stat.st_dev, stat.st_ino
+
+
 class ScBase:
     """State access shared by `SingleCells` and `SingleCellsSubset`.
 
@@ -72,6 +82,7 @@ class ScBase:
 
     dir: Path
     reader: _bixverse.CellReader
+    _cells_id: tuple[int, int] | None
     map: ScMap
     cache: ScCache
     root_modality: str = "rna"
@@ -80,15 +91,32 @@ class ScBase:
     # Paths #
     #########
 
+    def _live_dir(self) -> Path:
+        """The directory, checked to still hold the experiment opened here.
+
+        Raises:
+            RuntimeError: If another load replaced the experiment since it was
+                opened.
+        """
+        # the reader maps the cell file, so its inode is not reused while this
+        # object lives; a missing file is an archived store
+        now = _file_id(self.dir / CELLS_BIN)
+        if now is not None and now != self._cells_id:
+            raise RuntimeError(
+                f"The experiment in '{self.dir}' was replaced after this object "
+                "opened it. Open it again with bv.io.load_existing()."
+            )
+        return self.dir
+
     @property
     def cells_path(self) -> Path:
         """The cell-major store."""
-        return self.dir / CELLS_BIN
+        return self._live_dir() / CELLS_BIN
 
     @property
     def genes_path(self) -> Path:
         """The gene-major store."""
-        return self.dir / GENES_BIN
+        return self._live_dir() / GENES_BIN
 
     @property
     def feature_kind(self) -> str:
@@ -167,7 +195,9 @@ class ScBase:
         """0-based cell indices from indices or ids."""
         arr = np.asarray(cells)
         if arr.dtype.kind in "USO":
-            return self.cell_indices([str(c) for c in arr])
+            # tolist() of a "U" array is already str, and far faster than str()
+            names = arr.tolist() if arr.dtype.kind == "U" else [str(c) for c in arr]
+            return self.cell_indices(names)
         return _check_range(arr, self.dims[0], "cells")
 
     @beartype
@@ -292,6 +322,7 @@ class SingleCells(ScBase):
                 the cell and gene files do not belong to one store.
         """
         self.dir = Path(directory).expanduser()
+        self._cells_id = _file_id(self.dir / CELLS_BIN)
         for path in (self.db_path, self.cells_path):
             if not path.is_file():
                 raise FileNotFoundError(f"{path} does not exist")
@@ -314,6 +345,8 @@ class SingleCells(ScBase):
             )
         self.map = ScMap(cell_ids, gene_ids, cells_to_keep)
         self.cache = ScCache()
+        # True once this object read or wrote the memory files; `save` needs it
+        self._owns_memory = False
 
     #########
     # Paths #
@@ -322,7 +355,7 @@ class SingleCells(ScBase):
     @property
     def db_path(self) -> Path:
         """The obs / var DuckDB."""
-        return db.db_path(self.dir)
+        return db.db_path(self._live_dir())
 
     ##############
     # obs / var #
@@ -393,6 +426,17 @@ class SingleCells(ScBase):
             )
         with db.connect(self.db_path) as con:
             db.add_data(con, "obs", frame)
+
+    def _cluster_columns(self) -> list[str]:
+        """The obs columns `find_clusters` wrote."""
+        with db.connect(self.db_path, read_only=True) as con:
+            return db.cluster_columns(con)
+
+    @beartype
+    def _mark_clusters(self, cols: list[str]) -> None:
+        """Record obs columns as cluster labels, until they are replaced."""
+        with db.connect(self.db_path) as con:
+            db.mark_clusters(con, cols)
 
     @beartype
     def add_var(self, frame: pl.DataFrame) -> None:

@@ -87,12 +87,14 @@ class SingleCellsSubset(ScBase):
                 f"No cells found for group '{group}' in column '{grouping_column}'."
             )
         self.dir = sc.dir
+        self._cells_id = sc._cells_id
         self.reader = sc.reader
         self.root_modality = sc.root_modality
         self.grouping_column = grouping_column
         self.group = group
         self.subset_to_original = obs["cell_idx"].to_numpy().astype(np.uint32)
         self._obs = obs
+        self._clusters = set(sc._cluster_columns())
         self._var = sc.var()
         parent_keep = sc.map.cells_to_keep
         self.map = ScMap(
@@ -241,6 +243,16 @@ class SingleCellsSubset(ScBase):
         self._obs = self._obs.drop([c for c in new if c in self._obs.columns]).join(
             frame, on="cell_idx", how="left", maintain_order="left"
         )
+        self._clusters -= set(new)
+
+    def _cluster_columns(self) -> list[str]:
+        """The obs columns `find_clusters` wrote, here or on the parent."""
+        return [c for c in self._obs.columns if c in self._clusters]
+
+    @beartype
+    def _mark_clusters(self, cols: list[str]) -> None:
+        """Record obs columns as cluster labels, until they are replaced."""
+        self._clusters |= set(cols)
 
     def __repr__(self) -> str:
         c = self.cache
@@ -375,6 +387,13 @@ def merge_subset_obs(
             "Duplicated cells across the subsets. Cells can be merged only once."
         )
     sc.add_obs(merged)
+    sc._mark_clusters(
+        [
+            name
+            for col, name in zip(cols, names, strict=True)
+            if all(col in sub._cluster_columns() for sub in subs)
+        ]
+    )
     if verbose:
         logger.info(
             "Merged %i column(s) for %i cells into obs (%i cells left as NULL).",

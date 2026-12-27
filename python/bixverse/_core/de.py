@@ -160,7 +160,9 @@ class ScSpecificMarkers:
         return compact_repr(
             "ScSpecificMarkers",
             n_references=len(refs),
-            n_genes=self.summary["gene_id"].n_unique(),
+            n_genes=self.summary[
+                "feature_id" if "feature_id" in self.summary.columns else "gene_id"
+            ].n_unique(),
             column=self.params["column_of_interest"],
             references=refs,
             alternative=self.params["alternative"],
@@ -368,30 +370,50 @@ def _formula_terms(formula: str) -> list[str]:
 
 
 @beartype(conf=_CONF)
-def _model_matrix(frame: pl.DataFrame, formula: str) -> tuple[np.ndarray, list[str]]:
+def _model_matrix(
+    frame: pl.DataFrame, formula: str, *, tests_last: bool = False
+) -> tuple[np.ndarray, list[str]]:
     """The design matrix for additive main effects with an intercept.
 
     Numeric columns enter as they are; any other column is treatment coded
     against its first level (Enum order, else sorted), one `<col><level>`
     column per other level present.
 
+    `tests_last` says the caller will test the last column.
+
     Returns:
         The `(n_rows, n_coef)` `float64` design and its column names.
+
+    Raises:
+        ValueError: If `tests_last` and the last term has one level: it adds no
+            column, so another term's would be tested instead.
     """
     cols = [np.ones(frame.height)]
     names = [INTERCEPT]
-    for term in _formula_terms(formula):
+    terms = _formula_terms(formula)
+    for term in terms:
         values = frame[term]
         if values.dtype.is_numeric():
-            cols.append(values.cast(pl.Float64).to_numpy())
+            col = values.cast(pl.Float64).to_numpy()
+            if not np.isfinite(col).all():
+                raise ValueError(f"'{term}' holds missing or non-finite values.")
+            cols.append(col)
             names.append(term)
             continue
         if values.dtype == pl.Boolean:
             values = values.cast(pl.String).str.to_uppercase()
         codes, levels = _factor_codes(values, term)
+        if tests_last and term == terms[-1] and len(levels) < 2:
+            raise ValueError(
+                f"'{term}' has one level ({levels[0]}) here, so there is nothing to "
+                "compare. Pass `coef` to test another column."
+            )
         for k, level in enumerate(levels[1:], start=1):
             cols.append((codes == k).astype(np.float64))
             names.append(f"{term}{level}")
+    # the coefficient tables are keyed by these names, next to `gene_id`
+    if len({*names, "gene_id"}) != len(names) + 1:
+        raise ValueError(f"Design columns share a name: {names}. Rename an obs column.")
     return np.ascontiguousarray(np.column_stack(cols)), names
 
 
@@ -448,10 +470,12 @@ def _tested(
     if contrast is not None:
         c = np.asarray(contrast, dtype=np.float64)
         c = c.reshape(-1, 1) if c.ndim == 1 else c
-        if c.shape[0] != n_coef or np.isnan(c).any():
+        if c.shape[0] != n_coef:
             raise ValueError(
                 f"The contrast has {c.shape[0]} rows against {n_coef} design columns."
             )
+        if not np.isfinite(c).all():
+            raise ValueError("The contrast weights must be finite.")
         return None, c
     return _coef_positions(n_coef - 1 if coef is None else coef, names, n_coef), None
 
@@ -467,7 +491,8 @@ def _de_store(sc: ScOrScSubset, modality: DeModality) -> tuple[str, str, np.ndar
         ValueError: If the object has no such store.
     """
     cells, features, ids = feature_store(sc, modality)
-    return str(cells), str(features), ids
+    # `str`, not object: polars types an empty object array as `Object`
+    return str(cells), str(features), ids.astype(str)
 
 
 @beartype(conf=_CONF)
@@ -565,6 +590,8 @@ def find_markers(
     check_range("min_prop", min_prop, 0, 1, False, False)
     cells_path, genes_path, ids = _de_store(sc, modality)
     c1, c2 = sc._resolve_cells(cells_1), sc._resolve_cells(cells_2)
+    if not (len(c1) and len(c2)):
+        raise ValueError("`cells_1` or `cells_2` holds no cells.")
     if _marker_method(sc, method, modality, tie_correct) == "lr":
         res = _bixverse.dge_lr(
             cells_path, genes_path, c1, c2, min_prop, alternative, verbose
@@ -639,8 +666,10 @@ def find_all_markers(
     """
     check_range("min_prop", min_prop, 0, 1, False, False)
     _require_columns(sc, [column_of_interest])
-    obs = sc.obs(cols=["cell_idx", column_of_interest], filtered=True).drop_nulls(
-        column_of_interest
+    obs = (
+        sc.obs(cols=["cell_idx", column_of_interest], filtered=True)
+        .with_columns(pl.col(pl.Float32, pl.Float64).fill_nan(None))
+        .drop_nulls(column_of_interest)
     )
     groups = obs[column_of_interest].unique(maintain_order=True)
     cells_path, genes_path, gene_ids = _de_store(sc, modality)
@@ -800,15 +829,17 @@ def find_specific_markers(
         )
         return None
 
-    genes = gene_ids[keep]
-    names = np.asarray(grp_names, dtype=object)
+    # one polars Series each, then gather: numpy strings are converted per row
+    genes = pl.Series(gene_ids[keep], dtype=pl.String)
+    names = pl.Series(grp_names, dtype=pl.String)
+    gene_row = np.arange(len(genes))
     summaries, comparisons = [], []
     for r, arm in zip(ref_idx, arms, strict=True):
         rivals = np.asarray([k for k in range(len(grp_names)) if k != r], dtype=np.intp)
         summaries.append(
             pl.DataFrame(
                 {
-                    "ref_grp": [grp_names[r]] * len(genes),
+                    "ref_grp": names.gather(np.full(len(genes), r)),
                     _id_col(sc, modality): genes,
                     **{
                         k: arm[k]
@@ -821,7 +852,7 @@ def find_specific_markers(
                             "max_auroc",
                         )
                     },
-                    "worst_rival": names[rivals[arm["worst_comparison"]]].astype(str),
+                    "worst_rival": names.gather(rivals[arm["worst_comparison"]]),
                     "min_rank": arm["min_rank"].astype(np.int32),
                     **{
                         k: arm[k]
@@ -834,9 +865,9 @@ def find_specific_markers(
         comparisons.append(
             pl.DataFrame(
                 {
-                    "ref_grp": [grp_names[r]] * (n_rivals * len(genes)),
-                    "rival_grp": np.repeat(names[rivals], len(genes)).astype(str),
-                    _id_col(sc, modality): np.tile(genes, n_rivals),
+                    "ref_grp": names.gather(np.full(n_rivals * len(genes), r)),
+                    "rival_grp": names.gather(np.repeat(rivals, len(genes))),
+                    _id_col(sc, modality): genes.gather(np.tile(gene_row, n_rivals)),
                     "auroc": arm["auroc"].ravel(),
                     "lfc": arm["lfc"].ravel(),
                     "prop_ref": np.tile(arm["prop_ref"], n_rivals),
@@ -1144,7 +1175,8 @@ def nebula(
 
     Raises:
         ValueError: On missing columns, no cells left, both `coef` and
-            `contrast`, or a bad offset.
+            `contrast`, a bad offset, or a last design term with one level and
+            neither `coef` nor `contrast`.
 
     References:
         He, et al., Commun Biol, 2021.
@@ -1208,6 +1240,8 @@ def _nebula(
             )
         obs = obs.filter(keep)
 
+    # NaN is a missing value: the null checks then see it
+    obs = obs.with_columns(pl.col(pl.Float32, pl.Float64).fill_nan(None))
     complete = obs.select(pl.all_horizontal(pl.col(needed).is_not_null())).to_series()
     if not complete.all():
         warnings.warn(
@@ -1221,22 +1255,16 @@ def _nebula(
             "No cells left after dropping missing design or subject values."
         )
 
-    mm, names = _model_matrix(obs, design)
+    mm, names = _model_matrix(obs, design, tests_last=coef is None and contrast is None)
     subject_codes, subjects = _factor_codes(
         _as_character(obs[subject_col]), subject_col
     )
-    if len(subjects) < 2:
-        warnings.warn(
-            "Only one subject found. The subject-level variance has nothing to "
-            "estimate from and NEBULA collapses to a plain negative binomial.",
-            stacklevel=2,
-        )
     if coef is not None and contrast is not None:
         raise ValueError("Supply either `coef` or `contrast`, not both.")
     tested: dict[str, object]
     if contrast is not None:
         c = np.asarray(contrast, dtype=np.float64)
-        if c.shape != (mm.shape[1],) or np.isnan(c).any():
+        if c.shape != (mm.shape[1],) or not np.isfinite(c).all():
             raise ValueError(f"The contrast needs {mm.shape[1]} finite weights.")
         tested = {"contrast": c.tolist()}
         label = "contrast"
@@ -1274,7 +1302,7 @@ def _nebula(
         off,
         verbose,
     )
-    gene_ids = sc.gene_ids(res["gene_idx"])
+    gene_ids = sc.gene_ids(res["gene_idx"]).astype(str)
     results = pl.DataFrame(
         {
             "gene_id": gene_ids,
@@ -1336,23 +1364,27 @@ def _nhood_csr(i: np.ndarray, j: np.ndarray, n_cells: int, n_nhoods: int) -> Csr
 
 @beartype(conf=_CONF)
 def _sample_design(
-    x: MiloR, design: str, design_df: pl.DataFrame, sample_col: str
+    x: MiloR,
+    design: str,
+    design_df: pl.DataFrame,
+    sample_col: str,
+    tests_last: bool,
 ) -> tuple[np.ndarray, list[str]]:
     """The design over the samples of `x`, rows in `x.samples` order.
 
     Raises:
         ValueError: If the design rows and the samples do not match.
     """
-    mm, names = _model_matrix(design_df, design)
     rows = _as_character(design_df[sample_col]).to_list()
     if len(rows) != len(x.samples):
         raise ValueError(
             f"Design matrix ({len(rows)}) and sample counts ({len(x.samples)}) "
             "dimensions don't match."
         )
+    if rows != list(x.samples) and not set(x.samples) <= set(rows):
+        raise ValueError("Sample names in counts and design matrix don't match.")
+    mm, names = _model_matrix(design_df, design, tests_last=tests_last)
     if rows != list(x.samples):
-        if not set(x.samples) <= set(rows):
-            raise ValueError("Sample names in counts and design matrix don't match.")
         warnings.warn("Reordering design matrix to match sample counts.", stacklevel=2)
         mm = mm[[rows.index(s) for s in x.samples]]
     return np.ascontiguousarray(mm), names
@@ -1542,7 +1574,8 @@ def test_nhoods(
         `logCPM`, `F`, `PValue`, `FDR` and `SpatialFDR`.
 
     Raises:
-        ValueError: If the design rows and the samples do not match.
+        ValueError: If the design rows and the samples do not match, or the last
+            design term has one level and neither `coef` nor `contrast` is given.
 
     References:
         Dann, et al., Nat Biotechnol, 2022; Chen, Lun and Smyth,
@@ -1554,7 +1587,9 @@ def test_nhoods(
         >>> milo = bv.de.test_nhoods(milo, "~ condition", design_df)
     """
     check_range("min_mean", min_mean, 0, None, False, True)
-    mm, names = _sample_design(x, design, design_df, sample_col)
+    mm, names = _sample_design(
+        x, design, design_df, sample_col, coef is None and contrast is None
+    )
     params = EdgerQlParams(
         norm_method="none" if norm_method == "logMS" else norm_method,
         filter=False,
@@ -1898,7 +1933,7 @@ def _group_dge(
     )
     return pl.DataFrame(
         {
-            "gene_id": sc.gene_ids(genes[res["features_to_keep"]]),
+            "gene_id": sc.gene_ids(genes[res["features_to_keep"]]).astype(str),
             "log_fc": res["log_fc"],
             "log_cpm": res["log_cpm"],
             "f_stat": res["f_stat"],
@@ -2006,8 +2041,9 @@ def test_nhood_group_dge(
         See `run_edger_ql`, with `gene_id`.
 
     Raises:
-        ValueError: If `group_nhoods` has not run, or the design rows and the
-            samples do not match.
+        ValueError: If `group_nhoods` has not run, the design rows and the
+            samples do not match, or the last design term has one level and
+            neither `coef` nor `contrast` is given.
         BixverseError: If the group does not exist or too few samples are
             left for residual degrees of freedom.
 
@@ -2017,7 +2053,9 @@ def test_nhood_group_dge(
     Examples:
         >>> res = bv.de.test_nhood_group_dge(sc, milo, 0, "~ condition", design_df)
     """
-    mm, names = _sample_design(x, design, design_df, sample_col)
+    mm, names = _sample_design(
+        x, design, design_df, sample_col, coef is None and contrast is None
+    )
     return _group_dge(
         sc,
         x,
@@ -2082,8 +2120,9 @@ def de_nhoods(
         The `MiloDe`.
 
     Raises:
-        ValueError: If the design rows and the samples do not match, or the
-            design is invalid.
+        ValueError: If the design rows and the samples do not match, the design
+            is invalid, or the last design term has one level and neither `coef`
+            nor `contrast` is given.
 
     References:
         Missarova, et al., Genome Biol, 2024.
@@ -2096,7 +2135,9 @@ def de_nhoods(
     """
     check_range("min_cells_per_sample", min_cells_per_sample, 1, None, False, True)
     check_range("min_count", min_count, 0, None, False, True)
-    mm, names = _sample_design(x, design, design_df, sample_col)
+    mm, names = _sample_design(
+        x, design, design_df, sample_col, coef is None and contrast is None
+    )
     coefs, c = _tested(names, mm.shape[1], coef, contrast)
     rows, cols, index_cell = _milo_arrays(x)
     cells, codes = _milo_store_axis(x)
@@ -2125,7 +2166,7 @@ def de_nhoods(
     results = pl.DataFrame(
         {
             "Nhood": res["gene_nhood"].astype(np.int64),
-            "gene_id": sc.gene_ids(res["gene"]),
+            "gene_id": sc.gene_ids(res["gene"]).astype(str),
             "logFC": res["log_fc"],
             "F": res["f_stat"],
             "PValue": res["p_values"],
@@ -2136,7 +2177,7 @@ def de_nhoods(
     status = pl.DataFrame(
         {
             "Nhood": res["nhood"].astype(np.int64),
-            "status": res["status"],
+            "status": pl.Series(res["status"], dtype=pl.String),
             "n_samples": res["n_samples"].astype(np.int64),
         }
     )
@@ -2199,7 +2240,8 @@ def test_proportions(
     Raises:
         ValueError: On missing columns or values, design columns or a
             denominator that vary within a sample, a denominator below the
-            cells counted, or design rows that do not match the samples.
+            cells counted, design rows that do not match the samples, or a last
+            design term with one level and neither `coef` nor `contrast`.
 
     References:
         Chen and Smyth, edgeR 5.0 (`binQLFit`); McCarthy and Smyth,
@@ -2261,7 +2303,9 @@ def test_proportions(
             how="left",
             maintain_order="left",
         )
-    mm, names = _model_matrix(sample_frame, design)
+    mm, names = _model_matrix(
+        sample_frame, design, tests_last=coef is None and contrast is None
+    )
 
     if denominator_col is None:
         total = table.sum(axis=0)

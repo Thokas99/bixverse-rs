@@ -54,6 +54,10 @@ PROTECTED_COLUMNS: dict[str, tuple[str, ...]] = {
     "var": ("gene_idx", "gene_id"),
 }
 
+# Column comment marking the cluster labels `find_clusters` wrote. DuckDB keeps it
+# through a rename and drops it when the column is dropped or replaced.
+CLUSTER_COMMENT: str = "bixverse:clusters"
+
 # Up to this many levels a categorical is cast with an inline ENUM literal;
 # above it the levels go in through a registered frame and a named type,
 # since parsing the literal dominates for millions of levels. Not tuned.
@@ -61,6 +65,7 @@ SC_ENUM_LITERAL_MAX: int = 10_000
 
 PARQUET_TYPES: tuple[str, ...] = (
     "integer",
+    "bigint",
     "double",
     "boolean",
     "string",
@@ -83,8 +88,8 @@ class ParquetFrameInfo:
 
     Attributes:
         names: Column names in file order.
-        types: One of `"integer"`, `"double"`, `"boolean"`, `"string"` or
-            `"categorical"` per column.
+        types: One of `"integer"`, `"bigint"`, `"double"`, `"boolean"`,
+            `"string"` or `"categorical"` per column.
         categories: The levels in order for a categorical column, `None`
             otherwise.
         skipped: Source columns the writer left out.
@@ -583,6 +588,30 @@ def add_data(
             )
         frame = frame.with_columns(pl.int_range(1, n + 1, dtype=pl.Int32).alias(key))
     _write_columns(con, table, key, frame)
+
+
+############
+# Clusters #
+############
+
+
+@beartype
+def mark_clusters(con: duckdb.DuckDBPyConnection, cols: list[str]) -> None:
+    """Record obs columns as cluster labels."""
+    for col in cols:
+        con.execute(f"COMMENT ON COLUMN obs.{_qi(col)} IS {_qs(CLUSTER_COMMENT)}")
+
+
+@beartype
+def cluster_columns(con: duckdb.DuckDBPyConnection) -> list[str]:
+    """The obs columns recorded as cluster labels, in table order."""
+    rows = con.execute(
+        "SELECT column_name FROM duckdb_columns() "
+        "WHERE database_name = current_database() AND table_name = 'obs' "
+        "AND comment = ? ORDER BY column_index",
+        [CLUSTER_COMMENT],
+    ).fetchall()
+    return [r[0] for r in rows]
 
 
 ##########
@@ -1176,6 +1205,7 @@ def obs_from_duckdb_subset(
     """
     with connect(source, read_only=True) as src:
         frame = _fetch(src, "SELECT * FROM obs ORDER BY cell_idx")
+        clusters = cluster_columns(src)
     if len(cell_idx) and int(cell_idx.max()) >= frame.height:
         raise ValueError(
             f"cell_idx goes up to {int(cell_idx.max())} but the source obs has "
@@ -1183,6 +1213,7 @@ def obs_from_duckdb_subset(
         )
     frame = frame.drop([c for c in ("cell_idx", "to_keep") if c in frame.columns])
     populate_from_frame(con, "obs", frame[cell_idx.astype(np.int64)])
+    mark_clusters(con, clusters)
 
 
 @beartype
