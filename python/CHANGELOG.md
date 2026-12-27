@@ -5,7 +5,8 @@ reports the crate it vendored as `bixverse.__core_version__`.
 
 ## 0.7.0
 
-Builds against the `bixverse-rs` workspace at 0.16.0 (ann-search-rs 0.15.1).
+Builds against the `bixverse-rs` workspace at 0.16.0 (ann-search-rs 0.15.1,
+edge-rs 0.6.1).
 SCENIC results differ at the same seed for all three learners, and cisTarget
 results differ. `load_h5ad` from `raw.X` returns all raw genes.
 
@@ -100,6 +101,10 @@ results differ. `load_h5ad` from `raw.X` returns all raw genes.
 - `bv.de.nebula` (and the GPU wheel's), `bv.de.test_proportions` and the Milo
   tests raise when the last design term has one level and neither `coef` nor
   `contrast` is given. They tested another column.
+- `bv.de.nebula` (and the GPU wheel's) shrinks the dispersions of all converged
+  genes. Robust edgeR and limma fits, `bv.de.de_nhoods` and
+  `bv.de.test_proportions` included, judge outliers as limma 4.0.1 does. Results
+  can differ.
 
 **Docs**
 
