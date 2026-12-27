@@ -297,7 +297,7 @@ def test_nebula_checks(sc):
         de.nebula(sc, "sample_id", "~ condition", offset=[1.0, 2.0])
     with pytest.raises(ValueError, match="finite weights"):
         de.nebula(sc, "sample_id", "~ condition", contrast=[1.0])
-    with pytest.raises(ValueError, match="could be matched"):
+    with pytest.raises(ValueError, match="cell_ids matched"):
         de.nebula(sc, "sample_id", "~ condition", cells_to_use=["nope"])
 
 

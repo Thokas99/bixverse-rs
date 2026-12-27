@@ -228,6 +228,31 @@ def test_de_results_carry_the_gene_name(sc):
         assert res.columns[:2] == ["gene_id", "gene_name"]
 
 
+def test_a_repeated_gene_id_adds_no_rows(sc, tmp_path):
+    """The name is NULL when the copies differ in it, kept when they agree."""
+    var = sc.var().select("gene_id", "symbol")
+    first = var["gene_id"][0]
+    row = pl.int_range(pl.len())
+    ids = pl.when(row == 1).then(pl.lit(first)).otherwise("gene_id")
+    ids = pl.when(row == 3).then(pl.lit(var["gene_id"][2])).otherwise(ids)
+    symbol = pl.when(row == 3).then(pl.lit("S2")).otherwise("symbol")
+    with pytest.warns(UserWarning, match="gene ids are not unique"):
+        twin = bv.io.load_csr(
+            tmp_path / "twin",
+            bv.get_counts(sc).scipy_csr(),
+            sc.obs().select("cell_id", "pop"),
+            var.with_columns(gene_id=ids, symbol=symbol),
+            qc=MinQualityParams(min_unique_genes=1, min_lib_size=1, min_cells=1),
+        )
+    res = bv.st.markers(twin, "pop", verbose=False)
+    assert res.drop("gene_name").equals(
+        bv.de.find_all_markers(twin, "pop", verbose=False)
+    )
+    names = dict(res.select("gene_id", "gene_name").rows())
+    assert names[first] is None
+    assert names[var["gene_id"][2]] == "S2"
+
+
 ##########
 # NEBULA #
 ##########
@@ -256,6 +281,27 @@ def test_nebula_is_the_explicit_nebula(sc, compare):
     assert sc.obs().equals(before) and repr(sc) == state
 
 
+def test_nebula_keeps_populations_apart_when_barcodes_repeat(sc, tmp_path):
+    """The same cells under barcodes that repeat between the populations."""
+    obs = sc.obs().drop("cell_idx", "to_keep", "lib_size", "nnz")
+    barcodes = pl.format("bc{}", pl.int_range(pl.len()).over("pop"))
+    with pytest.warns(UserWarning, match="cell ids are not unique"):
+        twin = bv.io.load_csr(
+            tmp_path / "twin",
+            bv.get_counts(sc).scipy_csr(),
+            obs.with_columns(cell_id=barcodes),
+            sc.var().select("gene_id", "symbol"),
+            qc=MinQualityParams(min_unique_genes=1, min_lib_size=1, min_cells=1),
+        )
+    args = {"compare": COMPARE, "groupby": "pop", "verbose": False}
+    with pytest.warns(UserWarning, match="Skipped c"):
+        want = bv.st.nebula(sc, "donor", **args)
+    with pytest.warns(UserWarning, match="Skipped c"):
+        assert bv.st.nebula(twin, "donor", **args).equals(want)
+    with pytest.raises(ValueError, match="ambiguous"):
+        bv.de.nebula(twin, "donor", "~ stim", cells_to_use=["bc0"])
+
+
 def test_nebula_counts_subjects(sc):
     kwargs = {"groupby": "pop", "verbose": False}
     with pytest.warns(UserWarning, match="Skipped c: 0 'stim' and 6 'ctrl' subjects"):
@@ -281,7 +327,7 @@ def test_nebula_offset_is_per_cell_in_obs_order(sc, monkeypatch):
     assert passed["offset"] is None
     bv.st.nebula(sc, "donor", compare=COMPARE, offset="adjusted", verbose=False)
     obs = sc.obs(filtered=True)
-    assert passed["cells_to_use"] == obs["cell_id"].to_list()
+    assert passed["cells_to_use"].tolist() == obs["cell_idx"].to_list()
     factor = obs.with_columns(f=pl.Series(passed["offset"]) / pl.col("lib_size"))
     per = factor.group_by("donor", "stim").agg(
         pl.col("f").first(), spread=pl.col("f").max() - pl.col("f").min()

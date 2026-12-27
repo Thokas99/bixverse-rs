@@ -763,12 +763,19 @@ def markers(
 
 @beartype
 def _add_gene_names(sc: ScOrScSubset, table: pl.DataFrame) -> pl.DataFrame:
-    """`gene_name` after `gene_id`, from the first of `SYMBOL_COLUMNS` in var."""
+    """`gene_name` after `gene_id`, from the first of `SYMBOL_COLUMNS` in var.
+
+    NULL for a gene id that occurs more than once with different symbols.
+    """
     var = sc.var()
     symbols = next((c for c in SYMBOL_COLUMNS if c in var.columns), None)
     if symbols is None:
         return table
-    names = var.select("gene_id", pl.col(symbols).alias("gene_name"))
+    names = (
+        var.select("gene_id", pl.col(symbols).alias("gene_name"))
+        .unique()
+        .filter(pl.len().over("gene_id") == 1)
+    )
     table = table.join(names, on="gene_id", how="left", maintain_order="left")
     at = table.columns.index("gene_id")
     return table.select(
