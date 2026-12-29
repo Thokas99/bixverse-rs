@@ -761,7 +761,14 @@ impl FromRList for ScDblFinderParams {
     /// `ScDblFinderParams` with all parameters set.
     fn from_r_list(r_list: List) -> Result<Self> {
         let knn_params = KnnParams::from_r_list(r_list.clone())?;
-        let fast_cluster_params = FastClusterParams::from_r_list(r_list.clone())?;
+        // `n_iterations` is the refinement rounds here, the community detection
+        // iterations in the fast clustering
+        let fast_cluster_pairs: Vec<(&str, Robj)> = r_list
+            .iter()
+            .filter(|(key, _)| *key != "n_iterations")
+            .collect();
+        let fast_cluster_params =
+            FastClusterParams::from_r_list(List::from_pairs(fast_cluster_pairs))?;
         let fast_cluster_kmeans = cpu_kmeans_from_r_list(r_list.clone(), "emeans")?;
         let map: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
@@ -5226,3 +5233,26 @@ mod bonsai_wrappers {
 
 #[cfg(feature = "bonsai")]
 pub use bonsai_wrappers::*;
+
+///////////
+// Tests //
+///////////
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scdblfinder_n_iterations_stays_out_of_fast_cluster() {
+        test! {
+            let params =
+                ScDblFinderParams::from_r_list(list!(n_iterations = 7, n_centroids = 50))?;
+            assert_eq!(params.n_iterations, 7);
+            assert_eq!(params.fast_cluster_params.n_centroids, 50);
+            assert_eq!(
+                params.fast_cluster_params.community.n_iterations,
+                FastClusterParams::default().community.n_iterations
+            );
+        }
+    }
+}
