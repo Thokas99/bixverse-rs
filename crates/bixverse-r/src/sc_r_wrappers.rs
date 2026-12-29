@@ -282,10 +282,7 @@ impl FromRList for MinCellQuality {
             .and_then(|v| v.as_integer())
             .unwrap_or(10) as usize;
 
-        let target_size = min_qc
-            .get("target_size")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1e5) as f32;
+        let target_size = r_list_real(&min_qc, "target_size")?.unwrap_or(1e5) as f32;
 
         Ok(MinCellQuality {
             min_unique_genes,
@@ -343,15 +340,9 @@ impl FromRList for KnnParams {
         let search_budget = r_list_count(&params_list, "search_budget")?;
 
         // nn descent
-        let diversify_prob = params_list
-            .get("diversify_prob")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.0) as f32;
+        let diversify_prob = r_list_real(&params_list, "diversify_prob")?.unwrap_or(0.0) as f32;
 
-        let delta = params_list
-            .get("delta")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.001) as f32;
+        let delta = r_list_real(&params_list, "delta")?.unwrap_or(0.001) as f32;
 
         let epsilon = r_list_real(&params_list, "epsilon")?.map(|v| v as f32);
 
@@ -467,16 +458,11 @@ impl FromRList for ScrubletParams {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let target_size = scrublet_list
-            .get("target_size")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let target_size = r_list_real(&scrublet_list, "target_size")?.map(|x| x as f32);
 
         // HVG detection parameters
-        let min_gene_var_pctl = scrublet_list
-            .get("min_gene_var_pctl")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.85) as f32;
+        let min_gene_var_pctl =
+            r_list_real(&scrublet_list, "min_gene_var_pctl")?.unwrap_or(0.85) as f32;
 
         let hvg_method = std::string::String::from(
             scrublet_list
@@ -485,15 +471,9 @@ impl FromRList for ScrubletParams {
                 .unwrap_or("vst"),
         );
 
-        let loess_span = scrublet_list
-            .get("loess_span")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.3);
+        let loess_span = r_list_real(&scrublet_list, "loess_span")?.unwrap_or(0.3);
 
-        let clip_max = scrublet_list
-            .get("clip_max")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let clip_max = r_list_real(&scrublet_list, "clip_max")?.map(|x| x as f32);
 
         let n_bins = scrublet_list
             .get("n_bins")
@@ -519,20 +499,14 @@ impl FromRList for ScrubletParams {
         };
 
         // Doublet simulation parameters
-        let sim_doublet_ratio = scrublet_list
-            .get("sim_doublet_ratio")
-            .and_then(|v| v.as_real())
-            .unwrap_or(2.0) as f32;
+        let sim_doublet_ratio =
+            r_list_real(&scrublet_list, "sim_doublet_ratio")?.unwrap_or(2.0) as f32;
 
-        let expected_doublet_rate = scrublet_list
-            .get("expected_doublet_rate")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.1) as f32;
+        let expected_doublet_rate =
+            r_list_real(&scrublet_list, "expected_doublet_rate")?.unwrap_or(0.1) as f32;
 
-        let stdev_doublet_rate = scrublet_list
-            .get("stdev_doublet_rate")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.02) as f32;
+        let stdev_doublet_rate =
+            r_list_real(&scrublet_list, "stdev_doublet_rate")?.unwrap_or(0.02) as f32;
 
         // Doublet calling parameters. `params_scrublet()` emits
         // `n_bins_histogram`; `n_bins_hist` is the Rust field name and stays
@@ -544,10 +518,7 @@ impl FromRList for ScrubletParams {
             .and_then(|v| v.as_integer())
             .unwrap_or(50) as usize;
 
-        let manual_threshold = scrublet_list
-            .get("manual_threshold")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let manual_threshold = r_list_real(&scrublet_list, "manual_threshold")?.map(|x| x as f32);
 
         Ok(Self {
             // norm
@@ -617,16 +588,11 @@ impl FromRList for BoostParams {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let target_size = params_list
-            .get("target_size")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let target_size = r_list_real(&params_list, "target_size")?.map(|x| x as f32);
 
         // hvg
-        let min_gene_var_pctl = params_list
-            .get("min_gene_var_pctl")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.85) as f32;
+        let min_gene_var_pctl =
+            r_list_real(&params_list, "min_gene_var_pctl")?.unwrap_or(0.85) as f32;
 
         let hvg_method = std::string::String::from(
             params_list
@@ -635,15 +601,9 @@ impl FromRList for BoostParams {
                 .unwrap_or("vst"),
         );
 
-        let loess_span = params_list
-            .get("loess_span")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.3);
+        let loess_span = r_list_real(&params_list, "loess_span")?.unwrap_or(0.3);
 
-        let clip_max = params_list
-            .get("clip_max")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let clip_max = r_list_real(&params_list, "clip_max")?.map(|x| x as f32);
 
         let n_bins = params_list
             .get("n_bins")
@@ -669,20 +629,14 @@ impl FromRList for BoostParams {
         };
 
         // doublet detection params
-        let boost_rate = params_list
-            .get("boost_rate")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.25) as f32;
+        let boost_rate = r_list_real(&params_list, "boost_rate")?.unwrap_or(0.25) as f32;
 
         let replace = params_list
             .get("replace")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        let resolution = params_list
-            .get("resolution")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0) as f32;
+        let resolution = r_list_real(&params_list, "resolution")?.unwrap_or(1.0) as f32;
 
         let louvain_iters = params_list
             .get("louvain_iters")
@@ -694,15 +648,9 @@ impl FromRList for BoostParams {
             .and_then(|v| v.as_integer())
             .unwrap_or(10) as usize;
 
-        let p_thresh = params_list
-            .get("p_thresh")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1e-7) as f32;
+        let p_thresh = r_list_real(&params_list, "p_thresh")?.unwrap_or(1e-7) as f32;
 
-        let voter_thresh = params_list
-            .get("voter_thresh")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.9) as f32;
+        let voter_thresh = r_list_real(&params_list, "voter_thresh")?.unwrap_or(0.9) as f32;
 
         let fast_cluster = params_list
             .get("fast_cluster")
@@ -761,7 +709,14 @@ impl FromRList for ScDblFinderParams {
     /// `ScDblFinderParams` with all parameters set.
     fn from_r_list(r_list: List) -> Result<Self> {
         let knn_params = KnnParams::from_r_list(r_list.clone())?;
-        let fast_cluster_params = FastClusterParams::from_r_list(r_list.clone())?;
+        // `n_iterations` is the refinement rounds here, the community detection
+        // iterations in the fast clustering
+        let fast_cluster_pairs: Vec<(&str, Robj)> = r_list
+            .iter()
+            .filter(|(key, _)| *key != "n_iterations")
+            .collect();
+        let fast_cluster_params =
+            FastClusterParams::from_r_list(List::from_pairs(fast_cluster_pairs))?;
         let fast_cluster_kmeans = cpu_kmeans_from_r_list(r_list.clone(), "emeans")?;
         let map: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
@@ -780,22 +735,15 @@ impl FromRList for ScDblFinderParams {
                 .get("normalise_variance")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.normalise_variance),
-            target_size: map
-                .get("target_size")
-                .and_then(|v| v.as_real())
-                .map(|x| x as f32),
+            target_size: r_list_real(&map, "target_size")?.map(|x| x as f32),
             n_genes: map
                 .get("n_genes")
                 .and_then(|v| v.as_integer())
                 .unwrap_or(defaults.n_genes as i32) as usize,
             // Simulation
-            doublet_ratio: map
-                .get("doublet_ratio")
-                .and_then(|v| v.as_real())
+            doublet_ratio: r_list_real(&map, "doublet_ratio")?
                 .unwrap_or(defaults.doublet_ratio as f64) as f32,
-            heterotypic_bias: map
-                .get("heterotypic_bias")
-                .and_then(|v| v.as_real())
+            heterotypic_bias: r_list_real(&map, "heterotypic_bias")?
                 .unwrap_or(defaults.heterotypic_bias as f64) as f32,
             sim_params: ScDblSimParams::default(),
             // PCA
@@ -810,9 +758,7 @@ impl FromRList for ScDblFinderParams {
                 None => defaults.svd_solver,
             },
             // Clustering
-            cluster_resolution: map
-                .get("cluster_resolution")
-                .and_then(|v| v.as_real())
+            cluster_resolution: r_list_real(&map, "cluster_resolution")?
                 .unwrap_or(defaults.cluster_resolution as f64)
                 as f32,
             cluster_iters: map
@@ -841,17 +787,13 @@ impl FromRList for ScDblFinderParams {
                 .get("max_depth")
                 .and_then(|v| v.as_integer())
                 .unwrap_or(defaults.max_depth as i32) as usize,
-            learning_rate: map
-                .get("learning_rate")
-                .and_then(|v| v.as_real())
+            learning_rate: r_list_real(&map, "learning_rate")?
                 .unwrap_or(defaults.learning_rate as f64) as f32,
             min_samples_leaf: map
                 .get("min_samples_leaf")
                 .and_then(|v| v.as_integer())
                 .unwrap_or(defaults.min_samples_leaf as i32) as usize,
-            subsample_rate: map
-                .get("subsample_rate")
-                .and_then(|v| v.as_real())
+            subsample_rate: r_list_real(&map, "subsample_rate")?
                 .unwrap_or(defaults.subsample_rate as f64) as f32,
             cv_folds: map
                 .get("cv_folds")
@@ -861,10 +803,8 @@ impl FromRList for ScDblFinderParams {
                 .get("cv_early_stop")
                 .and_then(|v| v.as_integer())
                 .unwrap_or(defaults.cv_early_stop as i32) as usize,
-            se_fraction: map
-                .get("se_fraction")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.se_fraction as f64) as f32,
+            se_fraction: r_list_real(&map, "se_fraction")?.unwrap_or(defaults.se_fraction as f64)
+                as f32,
             // Feature engineering
             include_pcs: map
                 .get("include_pcs")
@@ -879,15 +819,9 @@ impl FromRList for ScDblFinderParams {
                 .and_then(|v| v.as_integer())
                 .map(|x| x as usize),
             // Expected doublet rate
-            expected_doublet_rate: map
-                .get("expected_doublet_rate")
-                .and_then(|v| v.as_real())
-                .map(|x| x as f32),
+            expected_doublet_rate: r_list_real(&map, "expected_doublet_rate")?.map(|x| x as f32),
             // Thresholding
-            manual_threshold: map
-                .get("manual_threshold")
-                .and_then(|v| v.as_real())
-                .map(|x| x as f32),
+            manual_threshold: r_list_real(&map, "manual_threshold")?.map(|x| x as f32),
         })
     }
 }
@@ -1032,10 +966,7 @@ impl FromRList for SingleCellPcaParams {
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.clr);
 
-        let size_factor = params
-            .get("size_factor")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1e4) as f32;
+        let size_factor = r_list_real(&params, "size_factor")?.unwrap_or(1e4) as f32;
 
         Ok(Self {
             mean_center,
@@ -1074,15 +1005,10 @@ impl FromRList for BbknnParams {
             .and_then(|v| v.as_integer())
             .unwrap_or(3) as usize;
 
-        let set_op_mix_ratio = bbknn_list
-            .get("set_op_mix_ratio")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0) as f32;
+        let set_op_mix_ratio = r_list_real(&bbknn_list, "set_op_mix_ratio")?.unwrap_or(1.0) as f32;
 
-        let local_connectivity = bbknn_list
-            .get("local_connectivity")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0) as f32;
+        let local_connectivity =
+            r_list_real(&bbknn_list, "local_connectivity")?.unwrap_or(1.0) as f32;
 
         let trim = bbknn_list
             .get("trim")
@@ -1122,10 +1048,7 @@ impl FromRList for FastMnnParams {
         let pca_params = SingleCellPcaParams::from_r_list(r_list.clone())?;
         let fastmnn_list: HashMap<&str, Robj> = r_list_to_map(r_list)?;
 
-        let ndist = fastmnn_list
-            .get("ndist")
-            .and_then(|v| v.as_real())
-            .unwrap_or(3.0) as f32;
+        let ndist = r_list_real(&fastmnn_list, "ndist")?.unwrap_or(3.0) as f32;
         let cos_norm = fastmnn_list
             .get("cos_norm")
             .and_then(|v| v.as_logical())
@@ -1209,7 +1132,7 @@ impl FromRList for SeuratCcaParams {
             .and_then(|v| v.as_logical())
             .map(|rb| rb.is_true())
             .unwrap_or(true);
-        let sd = cca_list.get("sd").and_then(|v| v.as_real()).unwrap_or(1.0) as f32;
+        let sd = r_list_real(&cca_list, "sd")?.unwrap_or(1.0) as f32;
 
         Ok(Self {
             num_cc,
@@ -1274,7 +1197,7 @@ impl FromRList for SeuratRpcaParams {
             .and_then(|v| v.as_logical())
             .map(|rb| rb.is_true())
             .unwrap_or(true);
-        let sd = rpca_list.get("sd").and_then(|v| v.as_real()).unwrap_or(1.0) as f32;
+        let sd = r_list_real(&rpca_list, "sd")?.unwrap_or(1.0) as f32;
 
         Ok(Self {
             dims,
@@ -1311,10 +1234,7 @@ impl FromRList for MiloRParams {
 
         let params_list: HashMap<&str, Robj> = r_list_to_map(r_list)?;
 
-        let prop = params_list
-            .get("prop")
-            .and_then(|v| v.as_real())
-            .unwrap_or(0.2);
+        let prop = r_list_real(&params_list, "prop")?.unwrap_or(0.2);
 
         let k_refine = params_list
             .get("k_refine")
@@ -1382,9 +1302,7 @@ impl FromRList for SEACellsParams {
             .unwrap_or(defaults.max_fw_iters);
 
         // convergence_epsilon: algorithm converges when RSS change < epsilon * RSS(0)
-        let convergence_epsilon = seacells_list
-            .get("convergence_epsilon")
-            .and_then(|v| v.as_real())
+        let convergence_epsilon = r_list_real(&seacells_list, "convergence_epsilon")?
             .map(|v| v as f32)
             .unwrap_or(defaults.convergence_epsilon);
 
@@ -1417,9 +1335,7 @@ impl FromRList for SEACellsParams {
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.pruning);
 
-        let pruning_threshold = seacells_list
-            .get("pruning_threshold")
-            .and_then(|v| v.as_real())
+        let pruning_threshold = r_list_real(&seacells_list, "pruning_threshold")?
             .map(|v| v as f32)
             .unwrap_or(defaults.pruning_threshold);
 
@@ -1514,10 +1430,7 @@ impl FromRList for SuperCellParams {
             .and_then(|v| v.as_integer())
             .unwrap_or(3) as usize;
 
-        let graining_factor = params
-            .get("graining_factor")
-            .and_then(|v| v.as_real())
-            .unwrap_or(50.0);
+        let graining_factor = r_list_real(&params, "graining_factor")?.unwrap_or(50.0);
 
         let use_kernel = params
             .get("use_kernel")
@@ -1620,9 +1533,7 @@ impl FromRList for HotSpotParams {
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.weighted_graph);
 
-        let neighborhood_factor = params_list
-            .get("neighborhood_factor")
-            .and_then(|v| v.as_real())
+        let neighborhood_factor = r_list_real(&params_list, "neighborhood_factor")?
             .map(|v| v as f32)
             .filter(|v| *v > 0.0)
             .unwrap_or(defaults.neighborhood_factor);
@@ -1684,9 +1595,7 @@ impl FromRList for HarmonyParams {
             .map(|v| v.iter().map(|&x| x as f32).collect())
             .unwrap_or(defaults.lambda);
 
-        let block_size = params_list
-            .get("block_size")
-            .and_then(|v| v.as_real())
+        let block_size = r_list_real(&params_list, "block_size")?
             .map(|v| v as f32)
             .unwrap_or(defaults.block_size);
 
@@ -1702,15 +1611,11 @@ impl FromRList for HarmonyParams {
             .map(|v| v as usize)
             .unwrap_or(defaults.max_iter_harmony);
 
-        let epsilon_kmeans = params_list
-            .get("epsilon_kmeans")
-            .and_then(|v| v.as_real())
+        let epsilon_kmeans = r_list_real(&params_list, "epsilon_kmeans")?
             .map(|v| v as f32)
             .unwrap_or(defaults.epsilon_kmeans);
 
-        let epsilon_harmony = params_list
-            .get("epsilon_harmony")
-            .and_then(|v| v.as_real())
+        let epsilon_harmony = r_list_real(&params_list, "epsilon_harmony")?
             .map(|v| v as f32)
             .unwrap_or(defaults.epsilon_harmony);
 
@@ -1784,9 +1689,7 @@ impl FromRList for HarmonyParamsV2 {
             .map(|v| v.iter().map(|&x| x as f32).collect())
             .unwrap_or(defaults.lambda);
 
-        let block_size = params_list
-            .get("block_size")
-            .and_then(|v| v.as_real())
+        let block_size = r_list_real(&params_list, "block_size")?
             .map(|v| v as f32)
             .unwrap_or(defaults.block_size);
 
@@ -1802,15 +1705,11 @@ impl FromRList for HarmonyParamsV2 {
             .map(|v| v as usize)
             .unwrap_or(defaults.max_iter_harmony);
 
-        let epsilon_kmeans = params_list
-            .get("epsilon_kmeans")
-            .and_then(|v| v.as_real())
+        let epsilon_kmeans = r_list_real(&params_list, "epsilon_kmeans")?
             .map(|v| v as f32)
             .unwrap_or(defaults.epsilon_kmeans);
 
-        let epsilon_harmony = params_list
-            .get("epsilon_harmony")
-            .and_then(|v| v.as_real())
+        let epsilon_harmony = r_list_real(&params_list, "epsilon_harmony")?
             .map(|v| v as f32)
             .unwrap_or(defaults.epsilon_harmony);
 
@@ -1820,21 +1719,15 @@ impl FromRList for HarmonyParamsV2 {
             .map(|v| v as usize)
             .unwrap_or(defaults.window_size);
 
-        let alpha = params_list
-            .get("alpha")
-            .and_then(|v| v.as_real())
+        let alpha = r_list_real(&params_list, "alpha")?
             .map(|v| v as f32)
             .unwrap_or(defaults.alpha);
 
-        let tau = params_list
-            .get("tau")
-            .and_then(|v| v.as_real())
+        let tau = r_list_real(&params_list, "tau")?
             .map(|v| v as f32)
             .unwrap_or(defaults.tau);
 
-        let batch_proportion_cutoff = params_list
-            .get("batch_proportion_cutoff")
-            .and_then(|v| v.as_real())
+        let batch_proportion_cutoff = r_list_real(&params_list, "batch_proportion_cutoff")?
             .map(|v| v as f32)
             .unwrap_or(defaults.batch_proportion_cutoff);
 
@@ -1888,14 +1781,10 @@ impl FromRList for SymphonyMapParams {
         let params_list: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = SymphonyMapParams::default();
 
-        let sigma = params_list
-            .get("sigma")
-            .and_then(|v| v.as_real())
+        let sigma = r_list_real(&params_list, "sigma")?
             .map(|v| v as f32)
             .unwrap_or(defaults.sigma);
-        let lambda = params_list
-            .get("lambda")
-            .and_then(|v| v.as_real())
+        let lambda = r_list_real(&params_list, "lambda")?
             .map(|v| v as f32)
             .unwrap_or(defaults.lambda);
 
@@ -1938,9 +1827,7 @@ impl FromRList for RandomForestConfig {
             .and_then(|v| v.as_integer())
             .map(|v| v as usize)
             .unwrap_or(defaults.n_features_split);
-        let subsample_rate = params_list
-            .get("subsample_rate")
-            .and_then(|v| v.as_real())
+        let subsample_rate = r_list_real(&params_list, "subsample_rate")?
             .map(|v| v as f32)
             .unwrap_or(defaults.subsample_rate);
         let bootstrap = params_list
@@ -1952,9 +1839,7 @@ impl FromRList for RandomForestConfig {
             .and_then(|v| v.as_integer())
             .map(|v| Some(v as usize))
             .unwrap_or(defaults.max_depth);
-        let subsample_frac = params_list
-            .get("subsample_frac")
-            .and_then(|v| v.as_real())
+        let subsample_frac = r_list_real(&params_list, "subsample_frac")?
             .map(|v| Some(v as f32))
             .unwrap_or(defaults.subsample_frac);
 
@@ -2011,9 +1896,7 @@ impl FromRList for ExtraTreesConfig {
             .and_then(|v| v.as_integer())
             .map(|v| Some(v as usize))
             .unwrap_or(defaults.max_depth);
-        let subsample_frac = params_list
-            .get("subsample_frac")
-            .and_then(|v| v.as_real())
+        let subsample_frac = r_list_real(&params_list, "subsample_frac")?
             .map(|v| Some(v as f32))
             .unwrap_or(defaults.subsample_frac);
 
@@ -2049,9 +1932,7 @@ impl FromRList for GradientBoostingConfig {
             .and_then(|v| v.as_integer())
             .map(|v| v as usize)
             .unwrap_or(defaults.n_trees_max);
-        let learning_rate = params_list
-            .get("learning_rate")
-            .and_then(|v| v.as_real())
+        let learning_rate = r_list_real(&params_list, "learning_rate")?
             .map(|v| v as f32)
             .unwrap_or(defaults.learning_rate);
         let max_depth = params_list
@@ -2069,9 +1950,7 @@ impl FromRList for GradientBoostingConfig {
             .and_then(|v| v.as_integer())
             .map(|v| v as usize)
             .unwrap_or(defaults.early_stop_window);
-        let subsample_rate = params_list
-            .get("subsample_rate")
-            .and_then(|v| v.as_real())
+        let subsample_rate = r_list_real(&params_list, "subsample_rate")?
             .map(|v| v as f32)
             .unwrap_or(defaults.subsample_rate);
         let n_features_split = params_list
@@ -2132,9 +2011,7 @@ impl FromRList for ScenicParams {
             .map(|v| v as usize)
             .unwrap_or(defaults.min_counts);
 
-        let min_cells = params
-            .get("min_cells")
-            .and_then(|v| v.as_real())
+        let min_cells = r_list_real(&params, "min_cells")?
             .map(|v| v as f32)
             .unwrap_or(defaults.min_cells);
 
@@ -2489,29 +2366,19 @@ where
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = LigandTargetParams::default();
 
-        let lr_sig_hub = params
-            .get("lr_sig_hub")
-            .and_then(|x| x.as_real())
+        let lr_sig_hub = r_list_real(&params, "lr_sig_hub")?
             .and_then(|x| T::from_f64(x))
             .unwrap_or(defaults.lr_sig_hub);
-        let gr_hub = params
-            .get("gr_hub")
-            .and_then(|x| x.as_real())
+        let gr_hub = r_list_real(&params, "gr_hub")?
             .and_then(|x| T::from_f64(x))
             .unwrap_or(defaults.gr_hub);
-        let ltf_cutoff = params
-            .get("ltf_cutoff")
-            .and_then(|x| x.as_real())
+        let ltf_cutoff = r_list_real(&params, "ltf_cutoff")?
             .and_then(|x| T::from_f64(x))
             .unwrap_or(defaults.ltf_cutoff);
-        let damping_factor = params
-            .get("damping_factor")
-            .and_then(|x| x.as_real())
+        let damping_factor = r_list_real(&params, "damping_factor")?
             .and_then(|x| T::from_f64(x))
             .unwrap_or(defaults.damping_factor);
-        let tol = params
-            .get("tol")
-            .and_then(|x| x.as_real())
+        let tol = r_list_real(&params, "tol")?
             .and_then(|x| T::from_f64(x))
             .unwrap_or(defaults.tol);
         let max_iter = params
@@ -2567,9 +2434,7 @@ where
             .and_then(|x| x.as_integer())
             .map(|x| x as usize)
             .unwrap_or(defaults.n_perm);
-        let threshold = params
-            .get("threshold")
-            .and_then(|x| x.as_real())
+        let threshold = r_list_real(&params, "threshold")?
             .and_then(|x| T::from_f64(x))
             .unwrap_or(defaults.threshold);
         let seed = params
@@ -2612,15 +2477,11 @@ impl FromRList for SelectParams {
             .map(|v| v as u32)
             .unwrap_or(defaults.downsample_min_samples);
 
-        let downsample_min_cell_quantile = params
-            .get("downsample_min_cell_quantile")
-            .and_then(|v| v.as_real())
+        let downsample_min_cell_quantile = r_list_real(&params, "downsample_min_cell_quantile")?
             .map(|v| v as f32)
             .unwrap_or(defaults.downsample_min_cell_quantile);
 
-        let downsample_max_cell_quantile = params
-            .get("downsample_max_cell_quantile")
-            .and_then(|v| v.as_real())
+        let downsample_max_cell_quantile = r_list_real(&params, "downsample_max_cell_quantile")?
             .map(|v| v as f32)
             .unwrap_or(defaults.downsample_max_cell_quantile);
 
@@ -2636,9 +2497,7 @@ impl FromRList for SelectParams {
             .map(|v| Some(v as u32))
             .unwrap_or(defaults.min_gene_top3);
 
-        let min_gene_relative_variance = params
-            .get("min_gene_relative_variance")
-            .and_then(|v| v.as_real())
+        let min_gene_relative_variance = r_list_real(&params, "min_gene_relative_variance")?
             .map(|v| Some(v as f32))
             .unwrap_or(defaults.min_gene_relative_variance);
 
@@ -2689,9 +2548,7 @@ impl FromRList for SimilarityParams {
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.log_data);
 
-        let value_regularisation = params
-            .get("value_regularisation")
-            .and_then(|v| v.as_real())
+        let value_regularisation = r_list_real(&params, "value_regularisation")?
             .map(|v| v as f32)
             .unwrap_or(defaults.value_regularisation);
 
@@ -2713,19 +2570,13 @@ impl FromRList for MC2KnnParams {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
 
-        let balanced_ranks_factor = params
-            .get("balanced_ranks_factor")
-            .and_then(|v| v.as_real())
+        let balanced_ranks_factor = r_list_real(&params, "balanced_ranks_factor")?
             .unwrap_or(defaults.balanced_ranks_factor);
 
-        let incoming_degree_factor = params
-            .get("incoming_degree_factor")
-            .and_then(|v| v.as_real())
+        let incoming_degree_factor = r_list_real(&params, "incoming_degree_factor")?
             .unwrap_or(defaults.incoming_degree_factor);
 
-        let outgoing_degree_factor = params
-            .get("outgoing_degree_factor")
-            .and_then(|v| v.as_real())
+        let outgoing_degree_factor = r_list_real(&params, "outgoing_degree_factor")?
             .unwrap_or(defaults.outgoing_degree_factor);
 
         let min_outgoing_degree = params
@@ -2734,15 +2585,11 @@ impl FromRList for MC2KnnParams {
             .map(|v| v as usize)
             .unwrap_or(defaults.min_outgoing_degree);
 
-        let k_size_factor = params
-            .get("k_size_factor")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.k_size_factor);
+        let k_size_factor =
+            r_list_real(&params, "k_size_factor")?.unwrap_or(defaults.k_size_factor);
 
-        let k_umis_quantile = params
-            .get("k_umis_quantile")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.k_umis_quantile);
+        let k_umis_quantile =
+            r_list_real(&params, "k_umis_quantile")?.unwrap_or(defaults.k_umis_quantile);
 
         let min_knn_k = params
             .get("min_knn_k")
@@ -2779,34 +2626,22 @@ impl FromRList for PartitionParams {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
 
-        let cooldown_pass = params
-            .get("cooldown_pass")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.cooldown_pass);
+        let cooldown_pass =
+            r_list_real(&params, "cooldown_pass")?.unwrap_or(defaults.cooldown_pass);
 
-        let cooldown_node = params
-            .get("cooldown_node")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.cooldown_node);
+        let cooldown_node =
+            r_list_real(&params, "cooldown_node")?.unwrap_or(defaults.cooldown_node);
 
-        let cooldown_phase = params
-            .get("cooldown_phase")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.cooldown_phase);
+        let cooldown_phase =
+            r_list_real(&params, "cooldown_phase")?.unwrap_or(defaults.cooldown_phase);
 
-        let min_split_size_factor = params
-            .get("min_split_size_factor")
-            .and_then(|v| v.as_real())
+        let min_split_size_factor = r_list_real(&params, "min_split_size_factor")?
             .unwrap_or(defaults.min_split_size_factor);
 
-        let max_merge_size_factor = params
-            .get("max_merge_size_factor")
-            .and_then(|v| v.as_real())
+        let max_merge_size_factor = r_list_real(&params, "max_merge_size_factor")?
             .unwrap_or(defaults.max_merge_size_factor);
 
-        let max_split_min_cut_strength = params
-            .get("max_split_min_cut_strength")
-            .and_then(|v| v.as_real())
+        let max_split_min_cut_strength = r_list_real(&params, "max_split_min_cut_strength")?
             .unwrap_or(defaults.max_split_min_cut_strength);
 
         let min_cut_seed_cells = params
@@ -2815,15 +2650,11 @@ impl FromRList for PartitionParams {
             .map(|v| v as usize)
             .unwrap_or(defaults.min_cut_seed_cells);
 
-        let min_seed_size_quantile = params
-            .get("min_seed_size_quantile")
-            .and_then(|v| v.as_real())
+        let min_seed_size_quantile = r_list_real(&params, "min_seed_size_quantile")?
             .map(|v| v as f32)
             .unwrap_or(defaults.min_seed_size_quantile);
 
-        let max_seed_size_quantile = params
-            .get("max_seed_size_quantile")
-            .and_then(|v| v.as_real())
+        let max_seed_size_quantile = r_list_real(&params, "max_seed_size_quantile")?
             .map(|v| v as f32)
             .unwrap_or(defaults.max_seed_size_quantile);
 
@@ -2851,21 +2682,15 @@ impl FromRList for DeviantsParams {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
 
-        let min_gene_fold_factor = params
-            .get("min_gene_fold_factor")
-            .and_then(|v| v.as_real())
+        let min_gene_fold_factor = r_list_real(&params, "min_gene_fold_factor")?
             .map(|v| v as f32)
             .unwrap_or(defaults.min_gene_fold_factor);
 
-        let min_noisy_gene_fold_factor = params
-            .get("min_noisy_gene_fold_factor")
-            .and_then(|v| v.as_real())
+        let min_noisy_gene_fold_factor = r_list_real(&params, "min_noisy_gene_fold_factor")?
             .map(|v| v as f32)
             .unwrap_or(defaults.min_noisy_gene_fold_factor);
 
-        let max_cell_fraction = params
-            .get("max_cell_fraction")
-            .and_then(|v| v.as_real())
+        let max_cell_fraction = r_list_real(&params, "max_cell_fraction")?
             .map(|v| v as f32)
             .unwrap_or(defaults.max_cell_fraction);
 
@@ -2881,21 +2706,15 @@ impl FromRList for DeviantsParams {
             .map(|v| v as usize)
             .unwrap_or(defaults.max_gap_cells_count);
 
-        let max_gap_cells_fraction = params
-            .get("max_gap_cells_fraction")
-            .and_then(|v| v.as_real())
+        let max_gap_cells_fraction = r_list_real(&params, "max_gap_cells_fraction")?
             .map(|v| v as f32)
             .unwrap_or(defaults.max_gap_cells_fraction);
 
-        let min_compare_umis = params
-            .get("min_compare_umis")
-            .and_then(|v| v.as_real())
+        let min_compare_umis = r_list_real(&params, "min_compare_umis")?
             .map(|v| v as f32)
             .unwrap_or(defaults.min_compare_umis);
 
-        let cells_regularisation_quantile = params
-            .get("cells_regularisation_quantile")
-            .and_then(|v| v.as_real())
+        let cells_regularisation_quantile = r_list_real(&params, "cells_regularisation_quantile")?
             .map(|v| v as f32)
             .unwrap_or(defaults.cells_regularisation_quantile);
 
@@ -2923,17 +2742,14 @@ impl FromRList for DissolveParams {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
 
-        let min_robust_size_factor = params
-            .get("min_robust_size_factor")
-            .and_then(|v| v.as_real())
+        let min_robust_size_factor = r_list_real(&params, "min_robust_size_factor")?
             .map(|v| v as f32)
             .unwrap_or(defaults.min_robust_size_factor);
 
-        let min_convincing_gene_fold_factor = params
-            .get("min_convincing_gene_fold_factor")
-            .and_then(|v| v.as_real())
-            .map(|v| Some(v as f32))
-            .unwrap_or(defaults.min_convincing_gene_fold_factor);
+        let min_convincing_gene_fold_factor =
+            r_list_real(&params, "min_convincing_gene_fold_factor")?
+                .map(|v| Some(v as f32))
+                .unwrap_or(defaults.min_convincing_gene_fold_factor);
 
         Ok(Self {
             min_robust_size_factor,
@@ -2985,25 +2801,17 @@ impl FromRList for DacParams {
             .map(|v| Some(v as usize))
             .unwrap_or(defaults.target_pile_size);
 
-        let piles_knn_k_size_factor = params
-            .get("piles_knn_k_size_factor")
-            .and_then(|v| v.as_real())
+        let piles_knn_k_size_factor = r_list_real(&params, "piles_knn_k_size_factor")?
             .unwrap_or(defaults.piles_knn_k_size_factor);
 
-        let piles_min_split_size_factor = params
-            .get("piles_min_split_size_factor")
-            .and_then(|v| v.as_real())
+        let piles_min_split_size_factor = r_list_real(&params, "piles_min_split_size_factor")?
             .unwrap_or(defaults.piles_min_split_size_factor);
 
-        let piles_min_robust_size_factor = params
-            .get("piles_min_robust_size_factor")
-            .and_then(|v| v.as_real())
+        let piles_min_robust_size_factor = r_list_real(&params, "piles_min_robust_size_factor")?
             .map(|v| v as f32)
             .unwrap_or(defaults.piles_min_robust_size_factor);
 
-        let piles_max_merge_size_factor = params
-            .get("piles_max_merge_size_factor")
-            .and_then(|v| v.as_real())
+        let piles_max_merge_size_factor = r_list_real(&params, "piles_max_merge_size_factor")?
             .unwrap_or(defaults.piles_max_merge_size_factor);
 
         let groups_method = match params
@@ -3020,9 +2828,7 @@ impl FromRList for DacParams {
                 .get("groups_log_data")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.groups_similarity.log_data),
-            value_regularisation: params
-                .get("groups_value_regularisation")
-                .and_then(|v| v.as_real())
+            value_regularisation: r_list_real(&params, "groups_value_regularisation")?
                 .map(|v| v as f32)
                 .unwrap_or(defaults.groups_similarity.value_regularisation),
         };
@@ -3078,8 +2884,9 @@ impl FromRList for RareParams {
                 .map(|v| v as usize)
                 .unwrap_or(default)
         };
-        let real =
-            |key: &str, default: f64| params.get(key).and_then(|v| v.as_real()).unwrap_or(default);
+        let real = |key: &str, default: f64| -> Result<f64> {
+            Ok(r_list_real(&params, key)?.unwrap_or(default))
+        };
 
         let similarity = match params
             .get("rare_genes_similarity_method")
@@ -3097,18 +2904,17 @@ impl FromRList for RareParams {
                 .ok_or_else(|| Error::Other(format!("Invalid rare cluster method: {s}")))?,
             None => defaults.cluster_method,
         };
-        let dissolve_min_convincing_gene_fold_factor = params
-            .get("rare_dissolve_min_convincing_gene_fold_factor")
-            .and_then(|v| v.as_real())
-            .map(|v| Some(v as f32))
-            .unwrap_or(defaults.dissolve_min_convincing_gene_fold_factor);
+        let dissolve_min_convincing_gene_fold_factor =
+            r_list_real(&params, "rare_dissolve_min_convincing_gene_fold_factor")?
+                .map(|v| Some(v as f32))
+                .unwrap_or(defaults.dissolve_min_convincing_gene_fold_factor);
 
         Ok(Self {
             max_genes: int("rare_max_genes", defaults.max_genes),
             max_gene_cell_fraction: real(
                 "rare_max_gene_cell_fraction",
                 defaults.max_gene_cell_fraction,
-            ),
+            )?,
             min_gene_maximum: int("rare_min_gene_maximum", defaults.min_gene_maximum as usize)
                 as u32,
             similarity,
@@ -3118,19 +2924,19 @@ impl FromRList for RareParams {
             max_cells_factor_of_random_pile: real(
                 "rare_max_cells_factor_of_random_pile",
                 defaults.max_cells_factor_of_random_pile,
-            ),
+            )?,
             min_module_correlation: real(
                 "rare_min_module_correlation",
                 defaults.min_module_correlation,
-            ),
+            )?,
             min_related_gene_fold_factor: real(
                 "rare_min_related_gene_fold_factor",
                 defaults.min_related_gene_fold_factor,
-            ),
+            )?,
             max_related_gene_increase_factor: real(
                 "rare_max_related_gene_increase_factor",
                 defaults.max_related_gene_increase_factor,
-            ),
+            )?,
             min_cell_module_total: int(
                 "rare_min_cell_module_total",
                 defaults.min_cell_module_total as usize,
@@ -3138,11 +2944,11 @@ impl FromRList for RareParams {
             deviants_max_cell_fraction: real(
                 "rare_deviants_max_cell_fraction",
                 defaults.deviants_max_cell_fraction as f64,
-            ) as f32,
+            )? as f32,
             dissolve_min_robust_size_factor: real(
                 "rare_dissolve_min_robust_size_factor",
                 defaults.dissolve_min_robust_size_factor as f64,
-            ) as f32,
+            )? as f32,
             dissolve_min_convincing_gene_fold_factor,
         })
     }
@@ -3180,9 +2986,7 @@ impl FromRList for MetacellsParams {
             .unwrap_or(defaults.min_metacell_size);
 
         // u64 — read as real to dodge R's i32 limit.
-        let target_metacell_umis = params
-            .get("target_metacell_umis")
-            .and_then(|v| v.as_real())
+        let target_metacell_umis = r_list_real(&params, "target_metacell_umis")?
             .map(|v| v as u64)
             .unwrap_or(defaults.target_metacell_umis);
 
@@ -3273,15 +3077,11 @@ impl FromRList for SctypeRes {
             .ok_or_else(|| Error::Other("scores missing or not a real vector".into()))?
             .r_float_convert();
 
-        let n_cells: usize = data
-            .get("n_cells")
-            .and_then(|v| v.as_real())
+        let n_cells: usize = r_list_real(&data, "n_cells")?
             .map(|v| v as usize)
             .ok_or_else(|| Error::Other("n_cells missing or not an integer".into()))?;
 
-        let n_cell_types: usize = data
-            .get("n_cell_types")
-            .and_then(|v| v.as_real())
+        let n_cell_types: usize = r_list_real(&data, "n_cell_types")?
             .map(|v| v as usize)
             .ok_or_else(|| Error::Other("n_cell_types missing or not an integer".into()))?;
 
@@ -3320,22 +3120,14 @@ impl FromRList for ScTypeCellParams {
             };
 
         Ok(Self::new(
-            data.get("alpha")
-                .and_then(|v| v.as_real())
-                .map(|x| x as f32),
+            r_list_real(&data, "alpha")?.map(|x| x as f32),
             data.get("iterations")
                 .and_then(|v| v.as_integer())
                 .map(|x| x as usize),
-            data.get("tolerance")
-                .and_then(|v| v.as_real())
-                .map(|x| x as f32),
+            r_list_real(&data, "tolerance")?.map(|x| x as f32),
             calibration,
-            data.get("score_floor")
-                .and_then(|v| v.as_real())
-                .map(|x| x as f32),
-            data.get("purity_threshold")
-                .and_then(|v| v.as_real())
-                .map(|x| x as f32),
+            r_list_real(&data, "score_floor")?.map(|x| x as f32),
+            r_list_real(&data, "purity_threshold")?.map(|x| x as f32),
         ))
     }
 }
@@ -3360,21 +3152,15 @@ impl FromRList for MeldParams {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
 
-        let beta = params
-            .get("beta")
-            .and_then(|v| v.as_real())
+        let beta = r_list_real(&params, "beta")?
             .map(|v| v as f32)
             .unwrap_or(defaults.beta);
 
-        let offset = params
-            .get("offset")
-            .and_then(|v| v.as_real())
+        let offset = r_list_real(&params, "offset")?
             .map(|v| v as f32)
             .unwrap_or(defaults.offset);
 
-        let order = params
-            .get("order")
-            .and_then(|v| v.as_real())
+        let order = r_list_real(&params, "order")?
             .map(|v| v as f32)
             .unwrap_or(defaults.order);
 
@@ -3438,9 +3224,7 @@ impl FromRList for AucellParams {
             None => defaults.auc_type,
         };
 
-        let max_rank = params
-            .get("max_rank")
-            .and_then(|v| v.as_real())
+        let max_rank = r_list_real(&params, "max_rank")?
             .map(|v| v as usize)
             .or(defaults.max_rank);
 
@@ -3572,20 +3356,13 @@ impl FromRList for BinariseParams {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults = Self::default();
 
-        let bw_adjust = params
-            .get("bw_adjust")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.bw_adjust);
+        let bw_adjust = r_list_real(&params, "bw_adjust")?.unwrap_or(defaults.bw_adjust);
 
-        let n_grid = params
-            .get("n_grid")
-            .and_then(|v| v.as_real())
+        let n_grid = r_list_real(&params, "n_grid")?
             .map(|v| v as usize)
             .unwrap_or(defaults.n_grid);
 
-        let n_bins = params
-            .get("n_bins")
-            .and_then(|v| v.as_real())
+        let n_bins = r_list_real(&params, "n_bins")?
             .map(|v| v as usize)
             .unwrap_or(defaults.n_bins);
 
@@ -3648,9 +3425,7 @@ impl FromRList for PalantirParams {
         let max_iterations =
             r_list_count(&palantir_list, "max_iterations")?.unwrap_or(defaults.max_iterations);
 
-        let branch_prob_threshold = palantir_list
-            .get("branch_prob_threshold")
-            .and_then(|v| v.as_real())
+        let branch_prob_threshold = r_list_real(&palantir_list, "branch_prob_threshold")?
             .map(|v| v as f32)
             .unwrap_or(defaults.branch_prob_threshold);
 
@@ -3696,9 +3471,7 @@ impl FromRList for MagicParams {
 
         let n_steps = r_list_count_allow_zero(&params, "n_steps")?.unwrap_or(defaults.n_steps);
 
-        let clip_threshold = params
-            .get("clip_threshold")
-            .and_then(|v| v.as_real())
+        let clip_threshold = r_list_real(&params, "clip_threshold")?
             .map(|v| v as f32)
             .unwrap_or(defaults.clip_threshold);
 
@@ -3747,15 +3520,9 @@ impl FromRList for BranchSelectionParams {
         let defaults = Self::default();
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
 
-        let q = params
-            .get("q")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.q);
+        let q = r_list_real(&params, "q")?.unwrap_or(defaults.q);
 
-        let eps = params
-            .get("eps")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.eps);
+        let eps = r_list_real(&params, "eps")?.unwrap_or(defaults.eps);
 
         let resolution = r_list_count(&params, "resolution")?.unwrap_or(defaults.resolution);
 
@@ -3783,20 +3550,11 @@ impl FromRMap for LandmarkGpParams {
     fn from_r_map(params: &HashMap<&str, Robj>) -> Result<Self> {
         let defaults = Self::default();
 
-        let length_scale = params
-            .get("length_scale")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.length_scale);
+        let length_scale = r_list_real(params, "length_scale")?.unwrap_or(defaults.length_scale);
 
-        let sigma = params
-            .get("sigma")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.sigma);
+        let sigma = r_list_real(params, "sigma")?.unwrap_or(defaults.sigma);
 
-        let jitter = params
-            .get("jitter")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.jitter);
+        let jitter = r_list_real(params, "jitter")?.unwrap_or(defaults.jitter);
 
         let max_jitter_retries = r_list_count_allow_zero(params, "max_jitter_retries")?
             .unwrap_or(defaults.max_jitter_retries);
@@ -3888,20 +3646,14 @@ impl FromRMap for PmdParams {
         // it contributed.
         let abn_c = r_list_count_allow_zero(params, "abn_c")?.unwrap_or(defaults.abn_c);
 
-        let p_anova = params
-            .get("p_anova")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.p_anova);
+        let p_anova = r_list_real(params, "p_anova")?.unwrap_or(defaults.p_anova);
 
         let centre = params
             .get("centre")
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.centre);
 
-        let cap = params
-            .get("cap")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.cap);
+        let cap = r_list_real(params, "cap")?.unwrap_or(defaults.cap);
 
         let spatial = params
             .get("spatial")
@@ -3910,10 +3662,7 @@ impl FromRMap for PmdParams {
 
         let n_genes = r_list_count(params, "n_genes")?.unwrap_or(defaults.n_genes);
 
-        let min_ci = params
-            .get("min_ci")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.min_ci);
+        let min_ci = r_list_real(params, "min_ci")?.unwrap_or(defaults.min_ci);
 
         // An unrecognised string errors rather than falling back: collapsing
         // with something other than what was asked for hides the typo.
@@ -3923,16 +3672,11 @@ impl FromRMap for PmdParams {
             None => defaults.averaging,
         };
 
-        let mcp_assignment_p = params
-            .get("mcp_assignment_p")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.mcp_assignment_p);
+        let mcp_assignment_p =
+            r_list_real(params, "mcp_assignment_p")?.unwrap_or(defaults.mcp_assignment_p);
 
-        // u64: a double dodges R's i32 limit, but `params_dialogue_pmd()`
-        // hands over an integer, which `as_real` alone would drop.
-        let seed = params
-            .get("seed")
-            .and_then(|v| v.as_real().or_else(|| v.as_integer().map(f64::from)))
+        // u64: a double dodges R's i32 limit
+        let seed = r_list_real(params, "seed")?
             .map(|v| v as u64)
             .unwrap_or(defaults.seed);
 
@@ -4014,34 +3758,21 @@ impl FromRMap for RefineParams {
     fn from_r_map(params: &HashMap<&str, Robj>) -> Result<Self> {
         let defaults = Self::default();
 
-        let support_p = params
-            .get("support_p")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.support_p);
+        let support_p = r_list_real(params, "support_p")?.unwrap_or(defaults.support_p);
 
-        let min_support_fraction = params
-            .get("min_support_fraction")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.min_support_fraction);
+        let min_support_fraction =
+            r_list_real(params, "min_support_fraction")?.unwrap_or(defaults.min_support_fraction);
 
         // Zero is legal and lets any non-empty stratum through.
         let min_stratum =
             r_list_count_allow_zero(params, "min_stratum")?.unwrap_or(defaults.min_stratum);
 
-        let early_stop_cor = params
-            .get("early_stop_cor")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.early_stop_cor);
+        let early_stop_cor =
+            r_list_real(params, "early_stop_cor")?.unwrap_or(defaults.early_stop_cor);
 
-        let permissive_p = params
-            .get("permissive_p")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.permissive_p);
+        let permissive_p = r_list_real(params, "permissive_p")?.unwrap_or(defaults.permissive_p);
 
-        let strict_p = params
-            .get("strict_p")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.strict_p);
+        let strict_p = r_list_real(params, "strict_p")?.unwrap_or(defaults.strict_p);
 
         Ok(Self {
             support_p,
@@ -4092,11 +3823,8 @@ impl FromRMap for NebulaParams {
     fn from_r_map(params: &HashMap<&str, Robj>) -> Result<Self> {
         let defaults = Self::default();
 
-        let real = |key: &str, fallback: f64| -> f64 {
-            params
-                .get(key)
-                .and_then(|v| v.as_real())
-                .unwrap_or(fallback)
+        let real = |key: &str, fallback: f64| -> Result<f64> {
+            Ok(r_list_real(params, key)?.unwrap_or(fallback))
         };
 
         let method = match params.get("nebula_method").and_then(|v| v.as_str()) {
@@ -4107,17 +3835,17 @@ impl FromRMap for NebulaParams {
 
         Ok(Self {
             min: (
-                real("min_sigma", defaults.min.0),
-                real("min_phi", defaults.min.1),
+                real("min_sigma", defaults.min.0)?,
+                real("min_phi", defaults.min.1)?,
             ),
             max: (
-                real("max_sigma", defaults.max.0),
-                real("max_phi", defaults.max.1),
+                real("max_sigma", defaults.max.0)?,
+                real("max_phi", defaults.max.1)?,
             ),
             method,
-            cutoff_cell: real("cutoff_cell", defaults.cutoff_cell),
-            kappa: real("kappa", defaults.kappa),
-            cpc: real("cpc", defaults.cpc),
+            cutoff_cell: real("cutoff_cell", defaults.cutoff_cell)?,
+            kappa: real("kappa", defaults.kappa)?,
+            cpc: real("cpc", defaults.cpc)?,
             mincp: r_list_count(params, "mincp")?.unwrap_or(defaults.mincp),
             min_subjects: r_list_count_allow_zero(params, "min_subjects")?
                 .unwrap_or(defaults.min_subjects),
@@ -4125,7 +3853,7 @@ impl FromRMap for NebulaParams {
                 .get("reml")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.reml),
-            eps: real("eps", defaults.eps),
+            eps: real("eps", defaults.eps)?,
         })
     }
 }
@@ -4209,69 +3937,33 @@ impl FromRList for CellSweepParams {
                 .get("freeze_ambient_profile")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.freeze_ambient_profile),
-            init_alpha: params
-                .get("init_alpha")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.init_alpha),
-            init_beta: params
-                .get("init_beta")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.init_beta),
-            alpha_cap: params
-                .get("alpha_cap")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.alpha_cap),
-            repulsion_strength: params
-                .get("repulsion_strength")
-                .and_then(|v| v.as_real())
+            init_alpha: r_list_real(&params, "init_alpha")?.unwrap_or(defaults.init_alpha),
+            init_beta: r_list_real(&params, "init_beta")?.unwrap_or(defaults.init_beta),
+            alpha_cap: r_list_real(&params, "alpha_cap")?.unwrap_or(defaults.alpha_cap),
+            repulsion_strength: r_list_real(&params, "repulsion_strength")?
                 .map(|v| v as f32)
                 .unwrap_or(defaults.repulsion_strength),
-            max_frac_gene_repulsion: params
-                .get("max_frac_gene_repulsion")
-                .and_then(|v| v.as_real())
+            max_frac_gene_repulsion: r_list_real(&params, "max_frac_gene_repulsion")?
                 .map(|v| v as f32)
                 .unwrap_or(defaults.max_frac_gene_repulsion),
-            celltype_lambda: params
-                .get("celltype_lambda")
-                .and_then(|v| v.as_real())
+            celltype_lambda: r_list_real(&params, "celltype_lambda")?
                 .map(|v| v as f32)
                 .unwrap_or(defaults.celltype_lambda),
-            ambient_lambda: params
-                .get("ambient_lambda")
-                .and_then(|v| v.as_real())
+            ambient_lambda: r_list_real(&params, "ambient_lambda")?
                 .map(|v| v as f32)
                 .unwrap_or(defaults.ambient_lambda),
-            bulk_lambda: params
-                .get("bulk_lambda")
-                .and_then(|v| v.as_real())
+            bulk_lambda: r_list_real(&params, "bulk_lambda")?
                 .map(|v| v as f32)
                 .unwrap_or(defaults.bulk_lambda),
-            eps: params
-                .get("eps")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.eps),
-            log_eps: params
-                .get("log_eps")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.log_eps),
+            eps: r_list_real(&params, "eps")?.unwrap_or(defaults.eps),
+            log_eps: r_list_real(&params, "log_eps")?.unwrap_or(defaults.log_eps),
             max_iter: r_list_count(&params, "max_iter")?.unwrap_or(defaults.max_iter),
-            del0_ll_tol: params
-                .get("del0_ll_tol")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.del0_ll_tol),
-            min_ll_tol: params
-                .get("min_ll_tol")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.min_ll_tol),
-            tol_p: params
-                .get("tol_p")
-                .and_then(|v| v.as_real())
+            del0_ll_tol: r_list_real(&params, "del0_ll_tol")?.unwrap_or(defaults.del0_ll_tol),
+            min_ll_tol: r_list_real(&params, "min_ll_tol")?.unwrap_or(defaults.min_ll_tol),
+            tol_p: r_list_real(&params, "tol_p")?
                 .map(|v| v as f32)
                 .unwrap_or(defaults.tol_p),
-            tol_f: params
-                .get("tol_f")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.tol_f),
+            tol_f: r_list_real(&params, "tol_f")?.unwrap_or(defaults.tol_f),
             norm_from_rounded: params
                 .get("norm_from_rounded")
                 .and_then(|v| v.as_bool())
@@ -5068,7 +4760,7 @@ mod bonsai_wrappers {
     use std::collections::HashMap;
 
     use crate::FromRList;
-    use crate::r_rust_interface::r_list_to_map;
+    use crate::r_rust_interface::{r_list_real, r_list_to_map};
     use bixverse_rs::single_cell::sc_analysis::bonsai::{
         BonsaiScParams, BonsaiScResult, parse_bonsai_layout,
     };
@@ -5096,13 +4788,13 @@ mod bonsai_wrappers {
             let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
             let mut out = Self::default();
 
-            let real = |k: &str| params.get(k).and_then(|v| v.as_real());
+            let real = |k: &str| r_list_real(&params, k);
             let text = |k: &str| params.get(k).and_then(|v| v.as_str());
             let unknown = |k: &str, v: &str| Error::Other(format!("Invalid Bonsai {k}: {v}"));
 
             if let Some(v) = text("variance_rule") {
                 out.sanity.variance_rule = match v.to_lowercase().as_str() {
-                    "fixed" => VarianceRule::Fixed(real("fixed_variance").ok_or_else(|| {
+                    "fixed" => VarianceRule::Fixed(real("fixed_variance")?.ok_or_else(|| {
                         Error::Other(
                             "Bonsai variance_rule 'fixed' needs fixed_variance".to_string(),
                         )
@@ -5113,13 +4805,13 @@ mod bonsai_wrappers {
             if let Some(v) = params.get("variance_bins").and_then(|v| v.as_integer()) {
                 out.sanity.variance_bins = v as usize;
             }
-            if let Some(v) = real("variance_min") {
+            if let Some(v) = real("variance_min")? {
                 out.sanity.variance_min = v;
             }
-            if let Some(v) = real("variance_max") {
+            if let Some(v) = real("variance_max")? {
                 out.sanity.variance_max = v;
             }
-            if let Some(v) = real("min_signal_to_noise") {
+            if let Some(v) = real("min_signal_to_noise")? {
                 out.bonsai.ingest.min_signal_to_noise = v;
             }
             if let Some(v) = text("start") {
@@ -5226,3 +4918,26 @@ mod bonsai_wrappers {
 
 #[cfg(feature = "bonsai")]
 pub use bonsai_wrappers::*;
+
+///////////
+// Tests //
+///////////
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_scdblfinder_n_iterations_stays_out_of_fast_cluster() {
+        test! {
+            let params =
+                ScDblFinderParams::from_r_list(list!(n_iterations = 7, n_centroids = 50))?;
+            assert_eq!(params.n_iterations, 7);
+            assert_eq!(params.fast_cluster_params.n_centroids, 50);
+            assert_eq!(
+                params.fast_cluster_params.community.n_iterations,
+                FastClusterParams::default().community.n_iterations
+            );
+        }
+    }
+}

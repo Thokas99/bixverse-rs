@@ -60,21 +60,15 @@ impl<T: BixverseFloat> FromRMap for LoadingLogNormal<T> {
     fn from_r_map(params: &HashMap<&str, Robj>) -> Result<Self> {
         let defaults: LoadingLogNormal<T> = LoadingLogNormal::default();
 
-        let mu = params
-            .get("loading_mu")
-            .and_then(|v| v.as_real())
+        let mu = r_list_real(params, "loading_mu")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.mu);
 
-        let sigma = params
-            .get("loading_sigma")
-            .and_then(|v| v.as_real())
+        let sigma = r_list_real(params, "loading_sigma")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.sigma);
 
-        let hub_percentile = params
-            .get("hub_percentile")
-            .and_then(|v| v.as_real())
+        let hub_percentile = r_list_real(params, "hub_percentile")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.hub_percentile);
 
@@ -106,9 +100,7 @@ impl<T: BixverseFloat> FromRList for ModularConfig<T> {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults: ModularConfig<T> = ModularConfig::default();
 
-        let factor_std = params
-            .get("factor_std")
-            .and_then(|v| v.as_real())
+        let factor_std = r_list_real(&params, "factor_std")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.factor_std);
 
@@ -133,9 +125,7 @@ impl<T: BixverseFloat> FromRList for HubModularConfig<T> {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults: HubModularConfig<T> = HubModularConfig::default();
 
-        let factor_std = params
-            .get("factor_std")
-            .and_then(|v| v.as_real())
+        let factor_std = r_list_real(&params, "factor_std")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.factor_std);
 
@@ -166,15 +156,11 @@ impl<T: BixverseFloat> FromRList for NonNegativeFactorConfig<T> {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults: NonNegativeFactorConfig<T> = NonNegativeFactorConfig::default();
 
-        let factor_shape = params
-            .get("factor_shape")
-            .and_then(|v| v.as_real())
+        let factor_shape = r_list_real(&params, "factor_shape")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.factor_shape);
 
-        let factor_scale = params
-            .get("factor_scale")
-            .and_then(|v| v.as_real())
+        let factor_scale = r_list_real(&params, "factor_scale")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.factor_scale);
 
@@ -205,9 +191,7 @@ impl<T: BixverseFloat> FromRList for NonGaussianFactorConfig<T> {
         let params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
         let defaults: NonGaussianFactorConfig<T> = NonGaussianFactorConfig::default();
 
-        let factor_scale = params
-            .get("factor_scale")
-            .and_then(|v| v.as_real())
+        let factor_scale = r_list_real(&params, "factor_scale")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.factor_scale);
 
@@ -272,33 +256,23 @@ impl<T: BixverseFloat> FromRList for SyntheticRnaSeqParams<T> {
             .map(|s| s.iter().map(|&x| x as usize).collect::<Vec<_>>())
             .unwrap_or(defaults.module_sizes);
 
-        let mean_exp_gamma_shape = params
-            .get("mean_exp_gamma_shape")
-            .and_then(|v| v.as_real())
+        let mean_exp_gamma_shape = r_list_real(&params, "mean_exp_gamma_shape")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.mean_exp_gamma_shape);
 
-        let mean_exp_gamma_scale = params
-            .get("mean_exp_gamma_scale")
-            .and_then(|v| v.as_real())
+        let mean_exp_gamma_scale = r_list_real(&params, "mean_exp_gamma_scale")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.mean_exp_gamma_scale);
 
-        let disp_intercept = params
-            .get("disp_intercept")
-            .and_then(|v| v.as_real())
+        let disp_intercept = r_list_real(&params, "disp_intercept")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.disp_intercept);
 
-        let disp_slope = params
-            .get("disp_slope")
-            .and_then(|v| v.as_real())
+        let disp_slope = r_list_real(&params, "disp_slope")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.disp_slope);
 
-        let noise_std = params
-            .get("noise_std")
-            .and_then(|v| v.as_real())
+        let noise_std = r_list_real(&params, "noise_std")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.noise_std);
 
@@ -363,15 +337,11 @@ impl<T: BixverseFloat> FromRList for SparsityParams<T> {
             .and_then(parse_dropout_strategy)
             .unwrap_or(DropoutStrategy::SequencingDepth);
 
-        let target_library_size = params
-            .get("target_library_size")
-            .and_then(|v| v.as_real())
+        let target_library_size = r_list_real(&params, "target_library_size")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.target_library_size);
 
-        let capture_efficiency_sigma = params
-            .get("capture_efficiency_sigma")
-            .and_then(|v| v.as_real())
+        let capture_efficiency_sigma = r_list_real(&params, "capture_efficiency_sigma")?
             .map(|v| T::from_f64(v).unwrap())
             .unwrap_or(defaults.capture_efficiency_sigma);
 
@@ -422,10 +392,7 @@ impl FromRMap for LanczosParams {
         let max_restarts =
             r_list_count(params, "lanczos_max_restarts")?.unwrap_or(defaults.max_restarts);
 
-        let tol = params
-            .get("lanczos_tol")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.tol);
+        let tol = r_list_real(params, "lanczos_tol")?.unwrap_or(defaults.tol);
 
         Ok(LanczosParams {
             basis_size,
@@ -459,10 +426,7 @@ impl FromRList for PpcaParams {
         Ok(Self {
             n_pcs: r_list_count(&params, "n_pcs")?.unwrap_or(defaults.n_pcs),
             max_iter: r_list_count(&params, "max_iter")?.unwrap_or(defaults.max_iter),
-            tol: params
-                .get("tol")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.tol),
+            tol: r_list_real(&params, "tol")?.unwrap_or(defaults.tol),
             seed: r_list_count_allow_zero(&params, "seed")?
                 .map(|v| v as u64)
                 .unwrap_or(defaults.seed),
@@ -498,10 +462,7 @@ impl FromRList for BpcaParams {
         Ok(Self {
             n_pcs: r_list_count(&params, "n_pcs")?.unwrap_or(defaults.n_pcs),
             max_iter: r_list_count(&params, "max_iter")?.unwrap_or(defaults.max_iter),
-            tol: params
-                .get("tol")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.tol),
+            tol: r_list_real(&params, "tol")?.unwrap_or(defaults.tol),
             centre: params
                 .get("centre")
                 .and_then(|v| v.as_bool())

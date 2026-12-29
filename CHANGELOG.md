@@ -1,5 +1,20 @@
 # News
 
+## 0.16.1
+
+Fixes to the R parameter parsing in bixverse-r. The other crates do not change.
+
+### Fixes
+
+- bixverse-r: `n_iterations` of `ScDblFinderParams` no longer sets the iterations
+  of the fast clustering. scDblFinder results with `fast_cluster = TRUE` differ
+  at the same seed.
+- bixverse-r: numeric parameters given as R integers are used. They fell back to
+  the default before, so results differ where one was passed. A value that is not
+  a single number is now an error.
+- bixverse-r: `r_list_real`, `r_list_count` and `r_list_count_allow_zero` read
+  `NA` as absent, as documented.
+
 ## 0.16.0
 
 Faster SCENIC on the CPU and GPU, and fixes to its GRN step and to cisTarget.

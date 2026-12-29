@@ -64,9 +64,7 @@ pub fn get_gsva_gs_indices(gs_list: List) -> Result<Vec<Vec<usize>>> {
 pub fn prepare_gsea_params<T: BixverseFloat>(r_list: List) -> Result<GseaParams<T>> {
     let gsea_params: HashMap<&str, Robj> = r_list_to_map(r_list)?;
 
-    let gsea_param = gsea_params
-        .get("gsea_param")
-        .and_then(|v| v.as_real())
+    let gsea_param = r_list_real(&gsea_params, "gsea_param")?
         .map(|v| T::from_f64(v).unwrap())
         .unwrap_or_else(|| T::one());
 
@@ -169,10 +167,7 @@ impl FromRList for BlitzGseaParams {
         let flag = |key: &str| params_list.get(key).and_then(|v| v.as_bool());
 
         // R has no 64 bit integer type, so a seed arrives as a double
-        let seed = params_list
-            .get("seed")
-            .and_then(|v| v.as_real())
-            .map(|v| v as u64);
+        let seed = r_list_real(&params_list, "seed")?.map(|v| v as u64);
 
         Ok(Self::new(
             r_list_count(&params_list, "permutations")?,
@@ -241,13 +236,7 @@ pub fn blitzgsea_null_from_list(r_list: List) -> Result<BlitzGseaNull> {
             })
     };
 
-    let scalar = |key: &str| -> Result<f64> {
-        fields.get(key).and_then(|v| v.as_real()).ok_or_else(|| {
-            extendr_api::Error::Other(format!(
-                "The blitzGSEA null model is missing a scalar '{key}'."
-            ))
-        })
-    };
+    let scalar = |key: &str| r_list_required_real(&fields, key, "The blitzGSEA null model");
 
     let centred = fields
         .get("centred")

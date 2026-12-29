@@ -149,14 +149,8 @@ impl FromRList for DgrdlParams<f64> {
             .get("dict_size")
             .and_then(|v| v.as_integer())
             .unwrap_or(5) as usize;
-        let alpha = dgrdl_params
-            .get("alpha")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0);
-        let beta = dgrdl_params
-            .get("beta")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0);
+        let alpha = r_list_real(&dgrdl_params, "alpha")?.unwrap_or(1.0);
+        let beta = r_list_real(&dgrdl_params, "beta")?.unwrap_or(1.0);
         let max_iter = dgrdl_params
             .get("max_iter")
             .and_then(|v| v.as_integer())
@@ -169,10 +163,7 @@ impl FromRList for DgrdlParams<f64> {
             .get("admm_iter")
             .and_then(|v| v.as_integer())
             .unwrap_or(5) as usize;
-        let rho = dgrdl_params
-            .get("rho")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0);
+        let rho = r_list_real(&dgrdl_params, "rho")?.unwrap_or(1.0);
 
         Ok(DgrdlParams {
             sparsity,
@@ -210,14 +201,8 @@ impl FromRList for IcaParams<f64> {
             .get("maxit")
             .and_then(|v| v.as_integer())
             .unwrap_or(200) as usize;
-        let alpha = ica_params
-            .get("alpha")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0);
-        let tol = ica_params
-            .get("max_tol")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1e-4);
+        let alpha = r_list_real(&ica_params, "alpha")?.unwrap_or(1.0);
+        let tol = r_list_real(&ica_params, "max_tol")?.unwrap_or(1e-4);
         let verbose = ica_params
             .get("verbose")
             .and_then(|v| v.as_bool())
@@ -305,15 +290,11 @@ pub fn hals_opts_from_r_list<T: BixverseFloat>(r_list: List, seed: usize) -> Res
         .map(|v| v as usize)
         .unwrap_or(defaults.check_every);
 
-    let tol = params
-        .get("tol")
-        .and_then(|v| v.as_real())
+    let tol = r_list_real(&params, "tol")?
         .map(|v| T::from_f64(v).unwrap())
         .unwrap_or(defaults.tol);
 
-    let eps = params
-        .get("eps")
-        .and_then(|v| v.as_real())
+    let eps = r_list_real(&params, "eps")?
         .map(|v| T::from_f64(v).unwrap())
         .unwrap_or(defaults.eps);
 
@@ -649,10 +630,7 @@ impl FromRList for EdgeRQlParams {
                 .get("filter")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.filter),
-            min_mean: params
-                .get("min_mean")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.min_mean),
+            min_mean: r_list_real(&params, "min_mean")?.unwrap_or(defaults.min_mean),
             robust: params
                 .get("robust")
                 .and_then(|v| v.as_bool())
@@ -661,10 +639,7 @@ impl FromRList for EdgeRQlParams {
                 .get("legacy")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.legacy),
-            lfc: params
-                .get("lfc")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.lfc),
+            lfc: r_list_real(&params, "lfc")?.unwrap_or(defaults.lfc),
             upshot: params
                 .get("upshot")
                 .and_then(|v| v.as_bool())
@@ -745,27 +720,18 @@ impl FromRList for LimmaParams {
                 .get("filter")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.filter),
-            min_mean: params
-                .get("min_mean")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.min_mean),
+            min_mean: r_list_real(&params, "min_mean")?.unwrap_or(defaults.min_mean),
             robust: params
                 .get("robust")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.robust),
-            prior_count: params.get("prior_count").and_then(|v| v.as_real()),
+            prior_count: r_list_real(&params, "prior_count")?,
             adaptive_span: params
                 .get("adaptive_span")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(defaults.adaptive_span),
-            span: params
-                .get("span")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.span),
-            proportion: params
-                .get("proportion")
-                .and_then(|v| v.as_real())
-                .unwrap_or(defaults.proportion),
+            span: r_list_real(&params, "span")?.unwrap_or(defaults.span),
+            proportion: r_list_real(&params, "proportion")?.unwrap_or(defaults.proportion),
         })
     }
 }
