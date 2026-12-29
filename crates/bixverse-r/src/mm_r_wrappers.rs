@@ -62,27 +62,19 @@ impl FromRList for WnnParams {
             .map(|v| v as usize)
             .unwrap_or(defaults.s_nn);
 
-        let sd_scale = params
-            .get("sd_scale")
-            .and_then(|v| v.as_real())
+        let sd_scale = r_list_real(&params, "sd_scale")?
             .map(|v| v as f32)
             .unwrap_or(defaults.sd_scale);
 
-        let kernel_power = params
-            .get("kernel_power")
-            .and_then(|v| v.as_real())
+        let kernel_power = r_list_real(&params, "kernel_power")?
             .map(|v| v as f32)
             .unwrap_or(defaults.kernel_power);
 
-        let cross_const = params
-            .get("cross_const")
-            .and_then(|v| v.as_real())
+        let cross_const = r_list_real(&params, "cross_const")?
             .map(|v| v as f32)
             .unwrap_or(defaults.cross_const);
 
-        let sigma_floor = params
-            .get("sigma_floor")
-            .and_then(|v| v.as_real())
+        let sigma_floor = r_list_real(&params, "sigma_floor")?
             .map(|v| v as f32)
             .unwrap_or(defaults.sigma_floor);
 
@@ -134,13 +126,10 @@ pub fn dsb_params_from_r_list(
 
     let isotype_indices = isotype_indices.r_int_convert();
 
-    let pseudocount = params
-        .get("pseudocount")
-        .and_then(|v| v.as_real())
-        .unwrap_or(defaults.pseudocount);
+    let pseudocount = r_list_real(&params, "pseudocount")?.unwrap_or(defaults.pseudocount);
 
-    let quantile_low = params.get("quantile_low").and_then(|v| v.as_real());
-    let quantile_high = params.get("quantile_high").and_then(|v| v.as_real());
+    let quantile_low = r_list_real(&params, "quantile_low")?;
+    let quantile_high = r_list_real(&params, "quantile_high")?;
     let quantile_clip = match (quantile_low, quantile_high) {
         (Some(lo), Some(hi)) => Some((lo, hi)),
         _ => defaults.quantile_clip,

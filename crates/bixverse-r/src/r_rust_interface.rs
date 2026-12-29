@@ -355,14 +355,12 @@ fn r_list_bounded_count(
     let Some(value) = params.get(key) else {
         return Ok(None);
     };
-    if value.is_null() {
+    // extendr's scalar accessors return `None` for `NA`, as for a wrong type
+    if value.is_null() || value.is_na() {
         return Ok(None);
     }
 
     let raw = if let Some(v) = value.as_integer() {
-        if v == i32::MIN {
-            return Ok(None);
-        }
         v as f64
     } else if let Some(v) = value.as_real() {
         if v.is_nan() {
@@ -457,15 +455,12 @@ pub fn r_list_real(params: &HashMap<&str, Robj>, key: &str) -> extendr_api::Resu
     let Some(value) = params.get(key) else {
         return Ok(None);
     };
-    if value.is_null() {
+    // extendr's scalar accessors return `None` for `NA`, as for a wrong type
+    if value.is_null() || value.is_na() {
         return Ok(None);
     }
 
     if let Some(v) = value.as_integer() {
-        // extendr surfaces R's integer `NA` as `i32::MIN`.
-        if v == i32::MIN {
-            return Ok(None);
-        }
         return Ok(Some(v as f64));
     }
 
@@ -474,14 +469,6 @@ pub fn r_list_real(params: &HashMap<&str, Robj>, key: &str) -> extendr_api::Resu
             return Ok(None);
         }
         return Ok(Some(v));
-    }
-
-    // `as_real` rejects a length-1 `NA_real_` outright, so distinguish that
-    // from a genuinely wrong type rather than calling it an error.
-    if let Some(slice) = value.as_real_slice()
-        && slice.len() == 1
-    {
-        return Ok(None);
     }
 
     Err(Error::Other(format!(

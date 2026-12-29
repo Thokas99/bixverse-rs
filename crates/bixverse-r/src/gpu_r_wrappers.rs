@@ -6,9 +6,9 @@ use std::collections::HashMap;
 
 use crate::FromRList;
 use crate::ml_r_wrappers::kmeans_spec_from_r_map;
-use crate::r_rust_interface::r_list_to_map;
 #[cfg(feature = "single-cell")]
 use crate::r_rust_interface::{r_list_count, r_list_count_allow_zero};
+use crate::r_rust_interface::{r_list_real, r_list_to_map};
 #[cfg(feature = "single-cell")]
 use bixverse_rs::gpu::sc_gpu::bbknn_gpu::BbknnParamsGpu;
 use bixverse_rs::gpu::sc_gpu::fast_clusters_gpu::KMeansGpuSpec;
@@ -129,14 +129,10 @@ impl FromRList for HarmonyParamsV2Gpu {
             .and_then(|v| v.as_integer())
             .map(|v| v as usize)
             .unwrap_or(defaults.max_iter_harmony);
-        let epsilon_kmeans = params_list
-            .get("epsilon_kmeans")
-            .and_then(|v| v.as_real())
+        let epsilon_kmeans = r_list_real(&params_list, "epsilon_kmeans")?
             .map(|v| v as f32)
             .unwrap_or(defaults.epsilon_kmeans);
-        let epsilon_harmony = params_list
-            .get("epsilon_harmony")
-            .and_then(|v| v.as_real())
+        let epsilon_harmony = r_list_real(&params_list, "epsilon_harmony")?
             .map(|v| v as f32)
             .unwrap_or(defaults.epsilon_harmony);
         let window_size = params_list
@@ -144,19 +140,13 @@ impl FromRList for HarmonyParamsV2Gpu {
             .and_then(|v| v.as_integer())
             .map(|v| v as usize)
             .unwrap_or(defaults.window_size);
-        let alpha = params_list
-            .get("alpha")
-            .and_then(|v| v.as_real())
+        let alpha = r_list_real(&params_list, "alpha")?
             .map(|v| v as f32)
             .unwrap_or(defaults.alpha);
-        let tau = params_list
-            .get("tau")
-            .and_then(|v| v.as_real())
+        let tau = r_list_real(&params_list, "tau")?
             .map(|v| v as f32)
             .unwrap_or(defaults.tau);
-        let batch_proportion_cutoff = params_list
-            .get("batch_proportion_cutoff")
-            .and_then(|v| v.as_real())
+        let batch_proportion_cutoff = r_list_real(&params_list, "batch_proportion_cutoff")?
             .map(|v| v as f32)
             .unwrap_or(defaults.batch_proportion_cutoff);
         let use_dynamic_lambda = params_list
@@ -239,15 +229,10 @@ impl FromRList for KnnParamsGpu {
         let graph_k = r_list_count(&params_list, "graph_k")?;
         let k_build = r_list_count(&params_list, "k_build")?;
         let n_tree = r_list_count(&params_list, "n_tree")?;
-        let delta = params_list
-            .get("delta")
-            .and_then(|v| v.as_real())
+        let delta = r_list_real(&params_list, "delta")?
             .map(|v| v as f32)
             .unwrap_or(defaults.delta);
-        let rho = params_list
-            .get("rho")
-            .and_then(|v| v.as_real())
-            .map(|v| v as f32);
+        let rho = r_list_real(&params_list, "rho")?.map(|v| v as f32);
         let refine_knn = r_list_count(&params_list, "refine_knn")?;
         let pipnn_r = r_list_count(&params_list, "pipnn_r")?;
         let beam_width = r_list_count(&params_list, "beam_width")?;
@@ -303,15 +288,10 @@ impl FromRList for BbknnParamsGpu {
             .and_then(|v| v.as_integer())
             .unwrap_or(3) as usize;
 
-        let set_op_mix_ratio = bbknn_list
-            .get("set_op_mix_ratio")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0) as f32;
+        let set_op_mix_ratio = r_list_real(&bbknn_list, "set_op_mix_ratio")?.unwrap_or(1.0) as f32;
 
-        let local_connectivity = bbknn_list
-            .get("local_connectivity")
-            .and_then(|v| v.as_real())
-            .unwrap_or(1.0) as f32;
+        let local_connectivity =
+            r_list_real(&bbknn_list, "local_connectivity")?.unwrap_or(1.0) as f32;
 
         let trim = bbknn_list
             .get("trim")
@@ -355,9 +335,7 @@ impl FromRList for FastMnnParamsGpu {
 
         let fastmnn_list: HashMap<&str, Robj> = r_list_to_map(r_list)?;
 
-        let ndist = fastmnn_list
-            .get("ndist")
-            .and_then(|v| v.as_real())
+        let ndist = r_list_real(&fastmnn_list, "ndist")?
             .map(|v| v as f32)
             .unwrap_or(defaults.ndist);
 
@@ -439,15 +417,10 @@ impl FromRList for ScrubletParamsGpu {
             .get("normalise_variance")
             .and_then(|v| v.as_bool())
             .unwrap_or(defaults.normalise_variance);
-        let target_size = params_list
-            .get("target_size")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let target_size = r_list_real(&params_list, "target_size")?.map(|x| x as f32);
 
         // -- hvg --
-        let min_gene_var_pctl = params_list
-            .get("min_gene_var_pctl")
-            .and_then(|v| v.as_real())
+        let min_gene_var_pctl = r_list_real(&params_list, "min_gene_var_pctl")?
             .map(|x| x as f32)
             .unwrap_or(defaults.min_gene_var_pctl);
         let hvg_method = std::string::String::from(
@@ -456,14 +429,8 @@ impl FromRList for ScrubletParamsGpu {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&defaults.hvg_method),
         );
-        let loess_span = params_list
-            .get("loess_span")
-            .and_then(|v| v.as_real())
-            .unwrap_or(defaults.loess_span);
-        let clip_max = params_list
-            .get("clip_max")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let loess_span = r_list_real(&params_list, "loess_span")?.unwrap_or(defaults.loess_span);
+        let clip_max = r_list_real(&params_list, "clip_max")?.map(|x| x as f32);
         let binning_strategy = std::string::String::from(
             params_list
                 .get("binning_strategy")
@@ -476,28 +443,19 @@ impl FromRList for ScrubletParamsGpu {
         let no_pcs = r_list_count(&params_list, "no_pcs")?.unwrap_or(defaults.no_pcs);
 
         // -- scrublet --
-        let sim_doublet_ratio = params_list
-            .get("sim_doublet_ratio")
-            .and_then(|v| v.as_real())
+        let sim_doublet_ratio = r_list_real(&params_list, "sim_doublet_ratio")?
             .map(|x| x as f32)
             .unwrap_or(defaults.sim_doublet_ratio);
-        let expected_doublet_rate = params_list
-            .get("expected_doublet_rate")
-            .and_then(|v| v.as_real())
+        let expected_doublet_rate = r_list_real(&params_list, "expected_doublet_rate")?
             .map(|x| x as f32)
             .unwrap_or(defaults.expected_doublet_rate);
-        let stdev_doublet_rate = params_list
-            .get("stdev_doublet_rate")
-            .and_then(|v| v.as_real())
+        let stdev_doublet_rate = r_list_real(&params_list, "stdev_doublet_rate")?
             .map(|x| x as f32)
             .unwrap_or(defaults.stdev_doublet_rate);
         let n_bins_hist = r_list_count(&params_list, "n_bins_hist")?
             .or(r_list_count(&params_list, "n_bins_histogram")?)
             .unwrap_or(defaults.n_bins_hist);
-        let manual_threshold = params_list
-            .get("manual_threshold")
-            .and_then(|v| v.as_real())
-            .map(|x| x as f32);
+        let manual_threshold = r_list_real(&params_list, "manual_threshold")?.map(|x| x as f32);
 
         Ok(Self {
             log_transform,
