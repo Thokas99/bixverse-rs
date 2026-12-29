@@ -1158,7 +1158,7 @@ def heatmap_plot(
     labels = _relabel(feats, feature_labels)
     rows, row_grp_labels = _gene_groups(labels, feature_grouping)
     row_src = [feats[labels.index(lab)] for lab in rows]
-    row_levels = list(dict.fromkeys(row_grp_labels)) if feature_grouping else ["all"]
+    row_levels = [g for g in dict.fromkeys(row_grp_labels) if g is not None] or ["all"]
     row_grp = np.array(
         [row_levels.index(g) if g is not None else 0 for g in row_grp_labels]
     )
