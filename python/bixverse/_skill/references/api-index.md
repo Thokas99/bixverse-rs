@@ -294,6 +294,7 @@ Gene set scores, HotSpot gene modules and SCENIC regulons.
 - `aucell`: AUCell scores.
 - `binarise_regulon_activity`: On/off calls per regulon.
 - `build_regulons`: Regulons from the TF to gene links.
+- `compare_scores`: Test each score for a difference between two groups of samples.
 - `generate_hotspot_membership`: Gene modules from the pair Z-scores.
 - `generate_null_perm_gs`: Random signatures for the VISION autocorrelation null.
 - `get_cistarget_res`: The motif enrichment; empty with a warning
@@ -306,6 +307,7 @@ Gene set scores, HotSpot gene modules and SCENIC regulons.
 - `identify_tf_to_genes`: TF to gene links from the importances.
 - `lm_activity`: ULM / MLM activity scores (decoupler style).
 - `lm_activity_matrix`: ULM / MLM activity scores of a matrix or a named statistic vector.
+- `lm_network_coverage`: How many targets of each source the data holds.
 - `module_scores`: Module activity scores.
 - `prep_lm_network`: A source-target network as weighted gene sets.
 - `run_cistarget`: CisTarget motif enrichment of gene sets.
@@ -344,7 +346,7 @@ Non-negative matrix factorisation of the counts into gene programmes.
 - `ProgrammeMatchResult`: The programmes of two fits matched to each other.
 - `SpectraScoreResult`: Gene scores and TPM spectra of the programmes of one NMF fit.
 - `StabilisedNmfResult`: Randomly initialised HALS NMF restarts.
-- `UsageTestResult`: Programme usage compared between two groups of samples.
+- `UsageTestResult`: Programme usage or other scores compared between two sample groups.
 - `consensus_nmf`: Consensus HALS NMF (cNMF).
 - `get_best_run`: The lowest loss run as an `NmfResult`.
 - `get_data`: The cell usages as an obs frame for `add_obs`: one

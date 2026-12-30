@@ -3,7 +3,7 @@ hand-written `ScenicParams` and the object plumbing on synthetic data.
 """
 
 import dataclasses
-from dataclasses import fields
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -674,3 +674,63 @@ def test_ucell_params_reject_bad_values():
         UcellParams(missing_genes="drop")  # ty: ignore[invalid-argument-type]
     with pytest.raises(ValueError):
         AucellParams(w_neg=-1.0)
+
+
+def test_lm_network_coverage_counts_targets_in_the_data():
+    net = pl.DataFrame(
+        {
+            "source": ["a", "a", "a", "b", "b", "a"],
+            "target": ["x", "y", "nope", "gone", "x", "x"],
+        }
+    )
+    cov = pathways.lm_network_coverage(net, ["x", "y", "z"], tmin=2)
+    assert cov.rows() == [("a", 3, 2, True), ("b", 2, 1, False)]
+    for features in (np.array(["x", "y", "z"]), pl.Series(["x", "y", "z"])):
+        assert pathways.lm_network_coverage(net, features, tmin=2).equals(cov)
+
+
+@pytest.mark.parametrize("paired", [False, True])
+def test_compare_scores_tests_one_value_per_sample(sc, paired):
+    from scipy.stats import mannwhitneyu, wilcoxon
+
+    res = pathways.aucell(sc, GS, verbose=False)
+    # signed values without ties (scipy's exact rank test ignores ties)
+    res = replace(
+        res, values=np.random.default_rng(0).standard_normal(res.values.shape)
+    )
+    obs = sc.obs(cols=["cell_idx"], filtered=True).with_columns(
+        i=pl.int_range(pl.len())
+    )
+    if paired:
+        donor = pl.col("i") % 6
+        condition = (pl.col("i") // 6) % 2
+    else:
+        donor = pl.col("i") % 8
+        condition = (pl.col("i") % 8) // 4
+    obs = obs.select(
+        "cell_idx",
+        donor_t=pl.format("d{}", donor),
+        cond_t=pl.format("c{}", condition),
+    )
+    sc.add_obs(obs)
+    out = pathways.compare_scores(sc, res, "donor_t", "cond_t", paired=paired)
+
+    assert out.table["source"].to_list() == list(res.columns)
+    means = (
+        pl.DataFrame(res.values, schema=list(res.columns))
+        .with_columns(*sc.obs(cols=["donor_t", "cond_t"], filtered=True).iter_columns())
+        .group_by("cond_t", "donor_t")
+        .mean()
+        .sort("cond_t", "donor_t")
+    )
+    name = res.columns[0]
+    a, b = (means.filter(pl.col("cond_t") == c)[name].to_numpy() for c in ("c0", "c1"))
+    ref = wilcoxon(b, a) if paired else mannwhitneyu(b, a, method="exact")
+    np.testing.assert_allclose(out.table["p_value"][0], ref.pvalue)
+    np.testing.assert_allclose(out.table["difference"][0], b.mean() - a.mean())
+
+
+def test_compare_scores_rejects_scores_of_another_object(sc, mc):
+    res = pathways.aucell(mc, GS, verbose=False)
+    with pytest.raises(ValueError, match="not the cells"):
+        pathways.compare_scores(sc, res, "donor", "condition")

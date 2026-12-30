@@ -125,7 +125,8 @@ fn tied_ranks(values: &[f64]) -> Vec<f64> {
     rank_vector(&rounded)
 }
 
-/// Mean usage share of every programme per sample.
+/// Mean usage share of every programme per sample, or with `shares` off the
+/// plain mean of any finite score.
 ///
 /// ### Params
 ///
@@ -143,15 +144,25 @@ fn sample_shares(
     sample: &[usize],
     n: usize,
     clr: bool,
+    shares: bool,
 ) -> Result<Mat<f64>, MethodsErrors> {
     let k = usage.nrows();
     let mut sample_usage = Mat::<f64>::zeros(n, k);
     let mut n_used = vec![0_usize; n];
-    let valid = |u: &f64| *u >= 0.0 && u.is_finite();
+    let valid = |u: &f64| u.is_finite() && (!shares || *u >= 0.0);
     if !usage.col_iter().all(|col| col.iter().all(valid)) {
-        return Err(invalid("usage must be finite and non-negative"));
+        return Err(invalid(if shares {
+            "usage must be finite and non-negative"
+        } else {
+            "scores must be finite"
+        }));
     }
-    let totals = usage_totals(usage);
+    // a score is averaged as it is, so every cell counts with a total of one
+    let totals = if shares {
+        usage_totals(usage)
+    } else {
+        vec![1.0; usage.ncols()]
+    };
     for (i, (&s, &total)) in sample.iter().zip(&totals).enumerate() {
         if total > 0.0 {
             n_used[s] += 1;
@@ -283,6 +294,47 @@ pub fn usage_test(
     sample_pair: Option<&[usize]>,
     params: Option<UsageTestParams>,
 ) -> Result<UsageTest, MethodsErrors> {
+    compare_samples(usage, sample, sample_group, sample_pair, params, true)
+}
+
+/// [usage_test] for any per-cell score, such as a TF activity: the score of a
+/// sample is the plain mean over its cells, signs kept, no shares.
+///
+/// ### Params
+///
+/// * `scores` - `k x n_cells`, finite.
+/// * `sample`, `sample_group`, `sample_pair`, `params` - As in [usage_test];
+///   `params.clr` must be off.
+///
+/// ### Returns
+///
+/// The [UsageTest], with the sample means in `sample_usage`.
+pub fn score_test(
+    scores: MatRef<f64>,
+    sample: &[usize],
+    sample_group: &[usize],
+    sample_pair: Option<&[usize]>,
+    params: Option<UsageTestParams>,
+) -> Result<UsageTest, MethodsErrors> {
+    if params.is_some_and(|p| p.clr) {
+        return Err(invalid("clr needs shares, not scores"));
+    }
+    compare_samples(scores, sample, sample_group, sample_pair, params, false)
+}
+
+/// The test behind [usage_test] and [score_test]
+///
+/// ### Params
+///
+/// * `shares` - Turn every cell's values into shares before averaging.
+fn compare_samples(
+    usage: MatRef<f64>,
+    sample: &[usize],
+    sample_group: &[usize],
+    sample_pair: Option<&[usize]>,
+    params: Option<UsageTestParams>,
+    shares: bool,
+) -> Result<UsageTest, MethodsErrors> {
     let (k, n_cells) = (usage.nrows(), usage.ncols());
     let n = sample_group.len();
     let params = params.unwrap_or_default();
@@ -327,7 +379,7 @@ pub fn usage_test(
         }
     };
 
-    let sample_usage = sample_shares(usage, sample, n, params.clr)?;
+    let sample_usage = sample_shares(usage, sample, n, params.clr, shares)?;
 
     let (sets, exact) = match &pairs {
         Some(pairs) => paired_relabellings(pairs, &params),
@@ -593,5 +645,17 @@ mod tests {
             let res = usage_test(usage.as_ref(), &sample, &group, p, None).unwrap();
             assert_eq!(res.pval, vec![1.0, 1.0]);
         }
+    }
+
+    #[test]
+    fn test_score_test_keeps_the_sign_of_scores() {
+        // eight samples, one cell each, group 1 lower
+        let scores = Mat::from_fn(1, 8, |_, j| if j < 4 { j as f64 } else { -(j as f64) });
+        let sample: Vec<usize> = (0..8).collect();
+        let group = [0, 0, 0, 0, 1, 1, 1, 1];
+        let res = score_test(scores.as_ref(), &sample, &group, None, None).unwrap();
+        assert_eq!((res.mean_a[0], res.mean_b[0]), (1.5, -5.5));
+        assert!(res.pval[0] < 0.05);
+        assert!(usage_test(scores.as_ref(), &sample, &group, None, None).is_err());
     }
 }

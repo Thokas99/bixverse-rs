@@ -321,7 +321,10 @@ class SpectraScoreResult:
 @beartype
 @dataclass(frozen=True, repr=False)
 class UsageTestResult:
-    """Programme usage compared between two groups of samples.
+    """Programme usage or other scores compared between two sample groups.
+
+    From `bv.pathways.compare_scores` the first column is `source` and
+    `sample_usage` has one column per source.
 
     Attributes:
         table: One row per programme: `component`, `mean_a`, `mean_b`,
@@ -480,10 +483,20 @@ def _check_fitted_on(
         raise ValueError(
             f"The result was fitted on {res.source_class}, not on {_source(sc)}."
         )
+    _check_cells(sc, res.cell_indices, res.cell_ids)
+
+
+@beartype
+def _check_cells(
+    sc: ScOrMc, cell_indices: np.ndarray, cell_ids: np.ndarray | Sequence[str]
+) -> None:
+    """Raises:
+    ValueError: If the rows of a result are not those cells of `sc`.
+    """
     ids = sc.cell_ids() if isinstance(sc, MetaCells) else sc.map.cell_ids
-    rows = np.asarray(res.cell_indices, dtype=np.int64)
-    if (rows >= len(ids)).any() or ids[rows].tolist() != list(res.cell_ids):
-        raise ValueError("The cells of the NMF result are not the cells of `sc`.")
+    rows = np.asarray(cell_indices, dtype=np.int64)
+    if (rows >= len(ids)).any() or ids[rows].tolist() != list(cell_ids):
+        raise ValueError("The cells of the result are not the cells of `sc`.")
 
 
 @beartype
@@ -1470,17 +1483,53 @@ def usage_test(
         else _unit_usage(res)
     )
 
+    return _sample_test(
+        sc,
+        usage,
+        res.cell_indices,
+        _comp_names(usage.shape[0]),
+        "component",
+        sample_col,
+        group_col,
+        groups,
+        paired,
+        n_perm,
+        clr,
+        seed,
+        shares=True,
+    )
+
+
+@beartype
+def _sample_test(
+    sc: ScOrMc,
+    usage: np.ndarray,
+    cell_indices: np.ndarray,
+    names: list[str],
+    label: str,
+    sample_col: str,
+    group_col: str,
+    groups: tuple[str, str] | None,
+    paired: bool,
+    n_perm: int,
+    clr: bool,
+    seed: int,
+    shares: bool,
+) -> UsageTestResult:
+    """`usage_test` for any `(features, cells)` values, the features named by
+    `names` in the column `label` of the table. With `shares` off the values are
+    averaged per sample as they are."""
     cols = [sample_col, group_col]
     if isinstance(sc, MetaCells):
-        obs = sc.obs(indices=res.cell_indices, cols=cols)
+        obs = sc.obs(indices=cell_indices, cols=cols)
     else:
         obs = sc.obs(cols=list(dict.fromkeys(["cell_idx", *cols])))
-        keys = pl.DataFrame({"cell_idx": res.cell_indices}).cast(
+        keys = pl.DataFrame({"cell_idx": cell_indices}).cast(
             {"cell_idx": obs["cell_idx"].dtype}
         )
         obs = keys.join(obs, on="cell_idx", how="inner", maintain_order="left")
     if obs.height != usage.shape[1]:
-        raise ValueError("Some cells of the NMF result are not in the obs table.")
+        raise ValueError("Some cells of the result are not in the obs table.")
 
     text = _as_character(obs[group_col])
     if groups is None:
@@ -1526,11 +1575,11 @@ def usage_test(
         n_perm,
         clr,
         seed,
+        shares,
     )
-    names = _comp_names(usage.shape[0])
     table = pl.DataFrame(
         {
-            "component": names,
+            label: names,
             "mean_a": out["mean_a"],
             "mean_b": out["mean_b"],
             "difference": out["mean_b"] - out["mean_a"],

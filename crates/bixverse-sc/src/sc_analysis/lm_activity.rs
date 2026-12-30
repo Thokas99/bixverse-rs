@@ -58,7 +58,7 @@ pub fn calculate_lm_activity<S: SingleCellReading>(
     let n_cells = cells_to_keep.len();
     let total_chunks = n_cells.div_ceil(LM_ACTIVITY_CHUNK);
     let mut es: Vec<f32> = Vec::with_capacity(n_cells * net.n_sets);
-    let mut pv: Option<Vec<f32>> = params
+    let mut pv: Option<Vec<f64>> = params
         .p_values
         .then(|| Vec::with_capacity(n_cells * net.n_sets));
 
@@ -78,7 +78,7 @@ pub fn calculate_lm_activity<S: SingleCellReading>(
 
         es.extend(chunk_es.iter().map(|&x| x as f32));
         if let (Some(pv), Some(chunk_pv)) = (pv.as_mut(), chunk_pv) {
-            pv.extend(chunk_pv.iter().map(|&x| x as f32));
+            pv.extend(chunk_pv);
         }
 
         if verbosity.detailed_verbosity() {
@@ -99,10 +99,9 @@ pub fn calculate_lm_activity<S: SingleCellReading>(
     }
 
     let n_sets = net.n_sets;
-    let to_mat = |v: Vec<f32>| Mat::from_fn(n_cells, n_sets, |i, j| v[i * n_sets + j]);
     Ok(LmActivityRes {
-        es: to_mat(es),
-        p_values: pv.map(to_mat),
+        es: Mat::from_fn(n_cells, n_sets, |i, j| es[i * n_sets + j]),
+        p_values: pv.map(|v| Mat::from_fn(n_cells, n_sets, |i, j| v[i * n_sets + j])),
     })
 }
 
@@ -199,7 +198,7 @@ mod tests {
                         reference.es[(c, s)],
                         max_relative = 1e-6
                     );
-                    assert_relative_eq!(sc_p[(c, s)] as f64, ref_p[(c, s)], max_relative = 1e-5);
+                    assert_relative_eq!(sc_p[(c, s)], ref_p[(c, s)], max_relative = 1e-5);
                 }
             }
         }
@@ -217,5 +216,21 @@ mod tests {
                 MethodsErrors::LmActivityShapeMismatch { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn test_lm_activity_sc_keeps_p_values_below_f32_range() {
+        // one cell whose targets are its only expressed genes, at near equal counts
+        let cell: Vec<u32> = (0..60)
+            .map(|g| if g < 30 { 90 + g % 21 } else { 0 })
+            .collect();
+        let temp = NamedTempFile::with_suffix(".bin").unwrap().into_temp_path();
+        let reader = reader_for(&temp, &[cell]);
+        let net = FeatureSetWeights::new::<f64>(&[(0..30).collect()], None, 60).unwrap();
+
+        let params = LmActivityParams::new(LmMethod::Ulm, LmStat::TValue, true);
+        let res = calculate_lm_activity(&reader, &net, &[0], Some(params), 0).unwrap();
+        let p = res.p_values.unwrap()[(0, 0)];
+        assert!(p > 0.0 && p < 1e-45, "{p:e}");
     }
 }

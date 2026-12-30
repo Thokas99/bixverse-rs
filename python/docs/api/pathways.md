@@ -62,6 +62,14 @@ Worked through in [Gene set analysis and GRN inference on PBMCs](../vignettes/ba
     options:
       heading_level: 3
 
+::: bixverse.pathways.lm_network_coverage
+    options:
+      heading_level: 3
+
+::: bixverse.pathways.compare_scores
+    options:
+      heading_level: 3
+
 ::: bixverse.pathways.LmActivityRes
     options:
       heading_level: 3

@@ -35,6 +35,7 @@ from beartype import BeartypeConf, beartype
 from bixverse import _bixverse
 from bixverse._core.graph import _embedding, _first_dims
 from bixverse._core.metacells import MetaCells, mc_args
+from bixverse._core.nmf import UsageTestResult, _check_cells, _sample_test
 from bixverse._core.qc import _auto_streaming
 from bixverse._core.repr import compact_repr
 from bixverse._core.single_cells import check_rna_counts
@@ -561,6 +562,12 @@ def smooth_scores(
     `k` nearest neighbours, the r-th neighbour weighted `(1 - decay)^r` and the
     cell itself 1. Run `bv.graph.find_neighbours` first.
 
+    For spatial data, smooth over neighbouring positions instead: put the
+    coordinates, one row per kept cell in `cells_to_keep` order, in
+    `sc.cache.embeddings["spatial"]` and run
+    `bv.graph.find_neighbours(sc, embd_to_use="spatial")`. This replaces the
+    cached kNN and graph, so cluster first.
+
     Args:
         sc: The experiment, subset or meta cells the scores came from.
         res: The scores.
@@ -601,6 +608,72 @@ def smooth_scores(
     )
     return dataclasses.replace(
         res, values=values, columns=tuple(f"{c}{suffix}" for c in res.columns)
+    )
+
+
+@beartype
+def compare_scores(
+    sc: ScOrMc,
+    res: ScMatrixRes,
+    sample_col: str,
+    group_col: str,
+    *,
+    groups: tuple[str, str] | None = None,
+    paired: bool = False,
+    n_perm: int = 20_000,
+    seed: int = 42,
+) -> UsageTestResult:
+    """Test each score for a difference between two groups of samples.
+
+    The replicate is the sample (donor), never the cell: the scores of its cells
+    are averaged, and `bv.nmf.usage_test`'s Mann-Whitney (signed-rank when
+    `paired`) and permutation tests compare the two groups of samples. For any
+    `ScMatrixRes`: ULM / MLM activities (`res.es` with `p_values`), AUCell,
+    UCell, VISION or module scores. Score one cell type at a time (subset `sc`
+    before scoring), or a change in composition reads as a change in activity.
+
+    Args:
+        sc: The object the scores came from, with both columns in obs.
+        res: The scores.
+        sample_col: The obs column naming the sample (donor) of each cell.
+        group_col: The obs column naming the condition, one per sample.
+        groups: `(a, b)`, the two groups to compare; needed when `group_col`
+            holds more than two.
+        paired: `sample_col` names donors measured in both groups.
+        n_perm: Largest number of relabellings.
+        seed: Seed of the random relabellings.
+
+    Returns:
+        A `UsageTestResult`: `table` has `source`, `mean_a`, `mean_b`,
+        `difference` and the two p-values with their FDR; `sample_usage` the
+        value of every sample, one column per source.
+
+    Raises:
+        ValueError: If the cells of `res` are not those of `sc`, with a sample in
+            both groups of an unpaired test, or a missing group.
+        BixverseError: With fewer than four samples in a group or fewer than
+            six pairs.
+
+    Examples:
+        >>> res = bv.pathways.lm_activity(sc, net)
+        >>> test = bv.pathways.compare_scores(sc, res, "donor", "condition")
+        >>> test.table.sort("p_value")
+    """
+    _check_cells(sc, res.cell_indices, res.cell_ids)
+    return _sample_test(
+        sc,
+        np.asarray(res.values, dtype=np.float64).T,
+        res.cell_indices,
+        list(res.columns),
+        "source",
+        sample_col,
+        group_col,
+        groups,
+        paired,
+        n_perm,
+        False,
+        seed,
+        shares=False,
     )
 
 
@@ -1054,6 +1127,43 @@ def prep_lm_network(
     }
 
 
+@beartype
+def lm_network_coverage(
+    net: pl.DataFrame,
+    features: Sequence[str] | np.ndarray | pl.Series,
+    tmin: int = 5,
+) -> pl.DataFrame:
+    """How many targets of each source the data holds.
+
+    What `lm_activity` scores and what it leaves out, before running it.
+
+    Args:
+        net: `source` and `target`, as for `lm_activity`.
+        features: The gene ids of the data, e.g. `sc.gene_ids()`.
+        tmin: Minimum targets per source, as in `LmActivityParams`.
+
+    Returns:
+        One row per source: `source`, `n_targets` (in the network), `n_found`
+        (in the data) and `used` (`n_found >= tmin`), most targets found first.
+
+    Examples:
+        >>> cov = bv.pathways.lm_network_coverage(net, sc.gene_ids())
+        >>> cov.filter(~cov["used"])
+    """
+    return (
+        net.select(pl.col("source").cast(pl.String), pl.col("target").cast(pl.String))
+        .drop_nulls()
+        .unique()
+        .group_by("source")
+        .agg(
+            n_targets=pl.len(),
+            n_found=pl.col("target").is_in(list(features)).sum(),
+        )
+        .with_columns(used=pl.col("n_found") >= tmin)
+        .sort("n_found", "source", descending=[True, False])
+    )
+
+
 @contextmanager
 def _lm_named_errors(names: list[str]) -> Generator[None]:
     """Name the sources of a rank deficient MLM design, Rust only has indices."""
@@ -1122,6 +1232,15 @@ def lm_activity(
         return None
     sets = list(gs.values())
     names = list(gs)
+    if verbose:
+        dropped = net["source"].drop_nulls().n_unique() - len(names)
+        logger.info(
+            "Scoring %i sources; %i have fewer than tmin = %i targets in the data "
+            "(see lm_network_coverage).",
+            len(names),
+            dropped,
+            params.tmin,
+        )
     with _lm_named_errors(names):
         if isinstance(sc, MetaCells):
             res = _bixverse.mc_lm_activity(*mc_args(sc), sets, to_rust(params), verbose)

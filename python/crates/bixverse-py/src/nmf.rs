@@ -11,7 +11,7 @@
 use bixverse_methods::methods::nmf_programmes::{
     MetaProgrammeParams, match_programmes, meta_programmes,
 };
-use bixverse_methods::methods::nmf_usage_test::{UsageTestParams, usage_test};
+use bixverse_methods::methods::nmf_usage_test::{UsageTestParams, score_test, usage_test};
 use bixverse_sc::prelude::{CompressedSparseData2, ScErrors};
 use bixverse_sc::sc_analysis::nmf_sc::{
     nmf_consensus_run_sc, nmf_consensus_run_sparse, nmf_k_sweep_run_sc, nmf_k_sweep_run_sparse,
@@ -722,13 +722,17 @@ pub fn nmf_usage_test<'py>(
     n_perm: usize,
     clr: bool,
     seed: u64,
+    shares: bool,
 ) -> PyResult<Bound<'py, PyDict>> {
     let view = mat_view(&usage)?;
     let (sample, group) = (index_vec(&sample)?, index_vec(&sample_group)?);
     let pair = sample_pair.as_ref().map(index_vec).transpose()?;
     let params = UsageTestParams::new(n_perm, clr, seed);
     let res = py
-        .detach(|| usage_test(view, &sample, &group, pair.as_deref(), Some(params)))
+        .detach(|| {
+            let test = if shares { usage_test } else { score_test };
+            test(view, &sample, &group, pair.as_deref(), Some(params))
+        })
         .map_err(|e| BvErr::from(ScErrors::from(e)))?;
 
     let out = PyDict::new(py);

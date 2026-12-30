@@ -1,5 +1,17 @@
 # News
 
+## Unreleased
+
+### Breaking
+
+- `LmActivityRes::p_values` is `Mat<f64>` whatever the score type, so very small
+  p-values do not round to 0.
+
+### Features
+
+- `methods::nmf_usage_test::score_test`: the test of `usage_test` for scores of
+  either sign, such as TF activity.
+
 ## 0.16.1
 
 Fixes to the R parameter parsing in bixverse-r. The other crates do not change.

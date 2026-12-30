@@ -178,8 +178,10 @@ impl LmActivityParams {
 pub struct LmActivityRes<T> {
     /// The scores (t values or slopes).
     pub es: Mat<T>,
-    /// Two-sided p-values, if asked for. Not multiple testing corrected.
-    pub p_values: Option<Mat<T>>,
+    /// Two-sided p-values, if asked for. Not multiple testing corrected. `f64`
+    /// whatever `T` is: a strong set in a deeply sequenced cell goes below
+    /// `f32`'s smallest number.
+    pub p_values: Option<Mat<f64>>,
 }
 
 ///////////////////////
@@ -813,14 +815,11 @@ pub fn lm_activity<T: BixverseFloat>(
     let (es, pv) = scorer.score(&cp)?;
 
     let n_sets = net.n_sets;
-    let to_mat = |v: Vec<f64>| {
-        Mat::from_fn(mat.ncols(), n_sets, |i, j| {
-            T::from_f64(v[i * n_sets + j]).expect("f64 converts to float")
-        })
-    };
     Ok(LmActivityRes {
-        es: to_mat(es),
-        p_values: pv.map(to_mat),
+        es: Mat::from_fn(mat.ncols(), n_sets, |i, j| {
+            T::from_f64(es[i * n_sets + j]).expect("f64 converts to float")
+        }),
+        p_values: pv.map(|v| Mat::from_fn(mat.ncols(), n_sets, |i, j| v[i * n_sets + j])),
     })
 }
 

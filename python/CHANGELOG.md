@@ -3,6 +3,20 @@
 Versions here track the Python package, not the `bixverse-rs` crate. A wheel
 reports the crate it vendored as `bixverse.__core_version__`.
 
+## Unreleased
+
+**Features**
+
+- `bv.pathways.compare_scores` tests any per-cell score, such as TF activity,
+  between two groups of samples, with one mean per sample.
+- `bv.pathways.lm_network_coverage` lists how many targets of each source are in
+  the data, and which sources `tmin` drops. `lm_activity` logs how many it drops.
+
+**Fixes**
+
+- `bv.pathways.lm_activity` keeps p-values in double precision. Very small ones
+  were rounded to 0.
+
 ## 0.7.0
 
 Builds against the `bixverse-rs` workspace at 0.16.0 (ann-search-rs 0.15.1,

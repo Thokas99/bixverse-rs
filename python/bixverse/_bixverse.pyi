@@ -1393,6 +1393,7 @@ def nmf_usage_test(
     n_perm: int,
     clr: bool,
     seed: int,
+    shares: bool,
 ) -> dict[str, Any]: ...
 def nmf_match_programmes(a: np.ndarray, b: np.ndarray) -> dict[str, Any]: ...
 def nmf_meta_programmes(

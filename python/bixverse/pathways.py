@@ -8,7 +8,9 @@ Start with `aucell` or `ucell` for gene sets. Both also take signed sets,
 `{"pos": [...], "neg": [...]}`, and return the delta score
 `max(0, score(pos) - w_neg * score(neg))`; `vision` takes the same signed
 shape, `lm_activity` a weighted TF-target network. `smooth_scores` averages
-any of these scores over the cached kNN. For modules call `hotspot_autocor`,
+any of these scores over the cached kNN, and `compare_scores` tests them
+between two groups of samples, one value per sample. `lm_network_coverage`
+shows which sources of a network the data can score. For modules call `hotspot_autocor`,
 then `hotspot_gene_cor` on the genes that score, then
 `generate_hotspot_membership`. For regulons run `scenic_grn`,
 `identify_tf_to_genes`, `tf_to_genes_correlations`, optionally
@@ -77,6 +79,7 @@ from bixverse._core.pathways import (
     ScMatrixRes,
     VisionAutocorRes,
     aucell,
+    compare_scores,
     generate_hotspot_membership,
     generate_null_perm_gs,
     get_data,
@@ -85,6 +88,7 @@ from bixverse._core.pathways import (
     hotspot_gene_cor,
     lm_activity,
     lm_activity_matrix,
+    lm_network_coverage,
     module_scores,
     prep_lm_network,
     smooth_scores,
@@ -118,6 +122,7 @@ __all__ = [
     "aucell",
     "binarise_regulon_activity",
     "build_regulons",
+    "compare_scores",
     "generate_hotspot_membership",
     "generate_null_perm_gs",
     "get_cistarget_res",
@@ -130,6 +135,7 @@ __all__ = [
     "identify_tf_to_genes",
     "lm_activity",
     "lm_activity_matrix",
+    "lm_network_coverage",
     "module_scores",
     "prep_lm_network",
     "run_cistarget",
